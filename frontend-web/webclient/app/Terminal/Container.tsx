@@ -117,6 +117,12 @@ function jobIdFromPath(pathname: string): string | null {
     return null;
 }
 
+function isTerminalWorkspacePath(pathname: string, terminalV2Enabled: boolean): boolean {
+    if (pathname === "/terminals" || pathname.startsWith("/terminals/")) return true;
+    if (terminalV2Enabled && pathname.startsWith("/applications/shell/")) return true;
+    return false;
+}
+
 function isNewTerminalShortcut(event: KeyboardEvent): boolean {
     if (!event.altKey) return false;
 
@@ -211,6 +217,8 @@ export const TerminalContainer: React.FunctionComponent = () => {
     const state = useTerminalState();
     const dispatch = useDispatch();
     const location = useLocation();
+    useBackendFeatures();
+    const onTerminalWorkspacePage = isTerminalWorkspacePath(location.pathname, hasFeature(Feature.TERMINAL_V2));
 
     const termSizeSaved = useRef<number>(400);
     const isResizing = useRef(false);
@@ -282,7 +290,10 @@ export const TerminalContainer: React.FunctionComponent = () => {
     }, [dispatch, location.pathname, location.search, state.activeTab, state.pageContext, state.tabs]);
 
     useEffect(() => {
+        if (onTerminalWorkspacePage) return;
+
         const listener = (e: KeyboardEvent) => {
+            if (document.querySelector("[data-terminal-workspace]") !== null) return;
             if (!e.ctrlKey && !e.metaKey) return;
 
             if (isNewTerminalShortcut(e)) {
@@ -308,7 +319,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
 
         window.addEventListener("keydown", listener, true);
         return () => window.removeEventListener("keydown", listener, true);
-    }, [createNewTerminal, dispatch, state.activeTab, state.open, state.tabs.length]);
+    }, [createNewTerminal, dispatch, onTerminalWorkspacePage, state.activeTab, state.open, state.tabs.length]);
 
     useEffect(() => {
         const tabChanged = previousActiveTabId.current !== activeTabId;
@@ -393,6 +404,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                 }))}
                 activeId={activeTabId}
                 shortcutScope={terminalRoot}
+                disableShortcuts={onTerminalWorkspacePage}
                 onActivate={id => dispatch(terminalSelectTab({tabIdx: indexOfTab(id)}))}
                 onClose={id => closeTerminal(indexOfTab(id))}
                 onContextMenu={(id, position) => openTabOperations(indexOfTab(id), position)}

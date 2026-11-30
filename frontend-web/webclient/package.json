@@ -68,6 +68,7 @@
         "remark-gfm": "4.0.1",
         "remark-math": "^3.0.1",
         "rusha": "0.8.14",
+        "simple-icons": "16.39.0",
         "ua-parser-js": "1.0.41",
         "write-excel-file": "4.1.1",
         "yaml": "2.9.1"

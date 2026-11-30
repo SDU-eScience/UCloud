@@ -49,6 +49,7 @@ export function TabStrip({
     className,
     shortcutScope,
     allowUnfocusedShortcuts = false,
+    disableShortcuts = false,
     slim = false,
     autoSize = true,
 }: {
@@ -61,6 +62,7 @@ export function TabStrip({
     className?: string;
     shortcutScope?: React.RefObject<HTMLElement | null>;
     allowUnfocusedShortcuts?: boolean;
+    disableShortcuts?: boolean;
     slim?: boolean;
     autoSize?: boolean;
 }): React.ReactNode {
@@ -99,6 +101,7 @@ export function TabStrip({
     }, [activeId, drag !== null, itemOrder]);
 
     useEffect(() => {
+        if (disableShortcuts) return;
         const listener = (event: KeyboardEvent) => {
             if (event.defaultPrevented) return;
             const activeElement = document.activeElement;
@@ -140,7 +143,7 @@ export function TabStrip({
 
         window.addEventListener("keydown", listener, true);
         return () => window.removeEventListener("keydown", listener, true);
-    }, [activeId, allowUnfocusedShortcuts, items, onActivate, onClose, shortcutScope]);
+    }, [activeId, allowUnfocusedShortcuts, disableShortcuts, items, onActivate, onClose, shortcutScope]);
 
     const handleDragMove = useCallback((e: PointerEvent) => {
         const currentDrag = dragRef.current;

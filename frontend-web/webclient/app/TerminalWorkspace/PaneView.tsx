@@ -6,6 +6,8 @@ import {TooltipV2} from "@/ui-components/Tooltip";
 import {TerminalEngineHandle, TerminalFrameColors, useTerminalEngine} from "@/TerminalEngine/engine";
 import {TerminalSearchBar} from "@/TerminalEngine/SearchBar";
 import {terminalThemes} from "@/TerminalEngine/themes";
+import {ProcessIcon} from "@/TerminalWorkspace/processIcons";
+import {formatTerminalShortcut} from "@/TerminalWorkspace/ShortcutsModal";
 import {TerminalSessionPane, TerminalSessionSplitDirection} from "@/UCloud/TerminalSessionsApi";
 
 export interface PaneRuntimeInfo {
@@ -40,7 +42,9 @@ function isColorLight(color: string): boolean | null {
 
 export const TerminalPaneView = React.memo(function TerminalPaneView({
     pane,
+    command,
     displayTitle,
+    displayPath,
     replicas,
     isFocused,
     isMaximized,
@@ -62,7 +66,9 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     onClosePane,
 }: {
     pane: TerminalSessionPane;
+    command?: string;
     displayTitle?: string;
+    displayPath?: string;
     replicas: number;
     isFocused: boolean;
     isMaximized: boolean;
@@ -97,6 +103,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     const [frameColors, setFrameColors] = useState<TerminalFrameColors | null>(null);
     const [rankPickerDir, setRankPickerDir] = useState<TerminalSessionSplitDirection | null>(null);
     const controlsRef = useRef<HTMLDivElement | null>(null);
+    const titleEditCancelledRef = useRef(false);
 
     useEffect(() => {
         if (!rankPickerDir) return;
@@ -176,9 +183,13 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     >
         <div className="pane-header" style={headerStyle}>
             <div className="pane-header-left">
-                <TooltipV2 tooltip={hasWarning ? runtimeInfo?.warning : "Terminal pane"} triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={hasWarning ? runtimeInfo?.warning : (command || "Terminal pane")} triggerClassName="pane-icon-trigger">
                     <span className={`pane-icon ${hasWarning ? "warning" : ""}`}>
-                        <Icon name={hasWarning ? "heroExclamationTriangle" : "heroCommandLine"} size={14} />
+                        {hasWarning ? (
+                            <Icon name="heroExclamationTriangle" size={14} />
+                        ) : (
+                            <ProcessIcon command={command} size={14} />
+                        )}
                     </span>
                 </TooltipV2>
                 {editingTitle ? (
@@ -186,8 +197,15 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         className="title-edit-form"
                         onSubmit={e => {
                             e.preventDefault();
+                            titleEditCancelledRef.current = true;
                             const trimmed = titleDraft.trim();
-                            if (trimmed) onRenamePane(pane.id, trimmed);
+                            if (trimmed) {
+                                if (!pane.titlePinned || trimmed !== pane.title) {
+                                    onRenamePane(pane.id, trimmed);
+                                }
+                            } else if (pane.titlePinned) {
+                                onRenamePane(pane.id, "");
+                            }
                             setEditingTitle(false);
                             handle.focus();
                         }}
@@ -195,19 +213,29 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         <input
                             type="text"
                             className="title-input"
+                            placeholder="Pane title (empty to reset)"
                             value={titleDraft}
                             autoFocus
                             onChange={e => setTitleDraft(e.target.value)}
                             onBlur={() => {
+                                if (titleEditCancelledRef.current) {
+                                    titleEditCancelledRef.current = false;
+                                    return;
+                                }
                                 const trimmed = titleDraft.trim();
-                                if (trimmed && trimmed !== pane.title) {
-                                    onRenamePane(pane.id, trimmed);
+                                if (trimmed) {
+                                    if (!pane.titlePinned || trimmed !== pane.title) {
+                                        onRenamePane(pane.id, trimmed);
+                                    }
+                                } else if (pane.titlePinned) {
+                                    onRenamePane(pane.id, "");
                                 }
                                 setEditingTitle(false);
                             }}
                             onKeyDown={e => {
                                 if (e.key === "Escape") {
                                     e.stopPropagation();
+                                    titleEditCancelledRef.current = true;
                                     setEditingTitle(false);
                                     handle.focus();
                                 }
@@ -219,11 +247,15 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         <span
                             className="pane-title"
                             onDoubleClick={() => {
-                                setTitleDraft(displayTitle || pane.title);
+                                titleEditCancelledRef.current = false;
+                                setTitleDraft(pane.titlePinned ? pane.title : "");
                                 setEditingTitle(true);
                             }}
                         >
-                            {displayTitle || pane.title}
+                            {displayTitle ? <span>{displayTitle}</span> : null}
+                            {displayTitle && displayPath ? " " : null}
+                            {displayPath ? <span className="pane-title-path">{displayPath}</span> : null}
+                            {!displayTitle && !displayPath ? pane.title : null}
                         </span>
                     </TooltipV2>
                 )}
@@ -231,7 +263,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
             </div>
 
             <div className="pane-controls" ref={controlsRef}>
-                <TooltipV2 tooltip="Split right (Ctrl+Alt+D)" triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={`Split right (${formatTerminalShortcut(["ctrl", "shift"], "→")})`} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn"
@@ -247,7 +279,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         <Icon name="heroViewColumns" size={13} />
                     </button>
                 </TooltipV2>
-                <TooltipV2 tooltip="Split down (Ctrl+Alt+Shift+D)" triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={`Split down (${formatTerminalShortcut(["ctrl", "shift"], "↓")})`} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn"
@@ -265,7 +297,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         </span>
                     </button>
                 </TooltipV2>
-                <TooltipV2 tooltip={isMaximized ? "Restore split view (Ctrl+Alt+Enter)" : "Maximize pane (Ctrl+Alt+Enter)"} triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={isMaximized ? `Restore split view (${formatTerminalShortcut(["mod", "alt"], "Enter")})` : `Maximize pane (${formatTerminalShortcut(["mod", "alt"], "Enter")})`} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn"
@@ -277,7 +309,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         <Icon name={isMaximized ? "heroArrowsPointingIn" : "heroArrowsPointingOut"} size={13} />
                     </button>
                 </TooltipV2>
-                <TooltipV2 tooltip="Close pane (Ctrl+Alt+W)" triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={`Close pane (${formatTerminalShortcut(["mod", "alt"], "W")})`} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn close"
@@ -433,7 +465,6 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         justify-content: center;
         line-height: 0;
         color: inherit;
-        opacity: 0.78;
         flex: none;
     }
 
@@ -454,6 +485,11 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         text-overflow: ellipsis;
         font-weight: 500;
         cursor: text;
+    }
+
+    ${k} .pane-title-path {
+        color: var(--textSecondary);
+        font-weight: 400;
     }
 
     ${k} .title-edit-form {

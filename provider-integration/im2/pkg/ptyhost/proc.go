@@ -1,8 +1,10 @@
 package ptyhost
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -11,6 +13,7 @@ import (
 type PtyHostProcessInfo struct {
 	Command string
 	Cwd     string
+	Home    string
 	Busy    bool
 }
 
@@ -48,12 +51,53 @@ func PtyHostInspectProcess(session *PtyHostSession) PtyHostProcessInfo {
 	if cwd == "" && fgPid != shellPid {
 		cwd = ptyHostReadProcCwd(shellPid)
 	}
+	home := ptyHostReadProcEnv(fgPid, "HOME")
+	if home == "" && fgPid != shellPid {
+		home = ptyHostReadProcEnv(shellPid, "HOME")
+	}
+	if home == "" {
+		home = os.Getenv("HOME")
+	}
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
 
 	return PtyHostProcessInfo{
 		Command: command,
 		Cwd:     cwd,
+		Home:    home,
 		Busy:    busy,
 	}
+}
+
+func PtyHostFormatDisplayCwd(cwd string, home string) string {
+	if cwd == "" {
+		return ""
+	}
+	cleanHome := strings.TrimRight(home, "/")
+	if cleanHome == "" {
+		return cwd
+	}
+	if cwd == cleanHome {
+		return "~"
+	}
+	if strings.HasPrefix(cwd, cleanHome+"/") {
+		return "~" + cwd[len(cleanHome):]
+	}
+	if resolvedHome, err := filepath.EvalSymlinks(cleanHome); err == nil {
+		resolvedHome = strings.TrimRight(resolvedHome, "/")
+		if resolvedHome != "" && resolvedHome != cleanHome {
+			if cwd == resolvedHome {
+				return "~"
+			}
+			if strings.HasPrefix(cwd, resolvedHome+"/") {
+				return "~" + cwd[len(resolvedHome):]
+			}
+		}
+	}
+	return cwd
 }
 
 func PtyHostForegroundCwd(session *PtyHostSession) string {
@@ -74,4 +118,18 @@ func ptyHostReadProcCwd(pid int) string {
 		return ""
 	}
 	return link
+}
+
+func ptyHostReadProcEnv(pid int, key string) string {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return ""
+	}
+	prefix := key + "="
+	for _, entry := range bytes.Split(raw, []byte{0}) {
+		if len(entry) > len(prefix) && string(entry[:len(prefix)]) == prefix {
+			return string(entry[len(prefix):])
+		}
+	}
+	return ""
 }

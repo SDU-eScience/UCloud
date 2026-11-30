@@ -44,14 +44,9 @@ import {
 import {TerminalEngineHandle, TERMINAL_DEFAULT_FONT_SIZE} from "@/TerminalEngine/engine";
 import {TerminalSessionSwitcher} from "@/TerminalWorkspace/SessionSwitcher";
 import {PaneRuntimeInfo, TerminalPaneView} from "@/TerminalWorkspace/PaneView";
-import {TerminalShortcutsModal} from "@/TerminalWorkspace/ShortcutsModal";
-
-function cwdBasename(cwd: string): string {
-    const trimmed = cwd.replace(/\/+$/, "");
-    if (!trimmed) return "/";
-    const idx = trimmed.lastIndexOf("/");
-    return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
-}
+import {TabProcessIconCluster} from "@/TerminalWorkspace/processIcons";
+import {formatTerminalShortcut, TerminalShortcutsModal} from "@/TerminalWorkspace/ShortcutsModal";
+import {isLikelyMac} from "@/UtilityFunctions";
 
 interface PaneProcMeta {
     command: string;
@@ -59,16 +54,34 @@ interface PaneProcMeta {
     busy: boolean;
 }
 
+interface PaneDisplayTitle {
+    title: string;
+    path?: string;
+}
+
 function resolvePaneDisplayTitle(
     pane: TerminalSessionPane,
     procMeta: PaneProcMeta | undefined,
     oscTitle: string | undefined,
-): string {
-    if (pane.titlePinned) return pane.title;
-    if (procMeta?.busy && procMeta.command) return procMeta.command;
-    if (oscTitle) return oscTitle;
-    if (procMeta?.cwd) return cwdBasename(procMeta.cwd);
-    return pane.title;
+): PaneDisplayTitle {
+    if (pane.titlePinned && pane.title.trim()) {
+        return {title: pane.title.trim()};
+    }
+    const command = procMeta?.command.trim() ?? "";
+    const cwd = procMeta?.cwd.trim() ?? "";
+    if (command && cwd) {
+        return {title: command, path: cwd};
+    }
+    if (command) {
+        return {title: command};
+    }
+    if (cwd) {
+        return {title: "", path: cwd};
+    }
+    if (oscTitle) {
+        return {title: oscTitle};
+    }
+    return {title: pane.title};
 }
 
 function arrowKeyToDirection(code: string): PaneMoveDirection | null {
@@ -136,8 +149,10 @@ export const TerminalWorkspace: React.FunctionComponent<{
     const [tabMenuOps, setTabMenuOps] = useState<Operation<void>[]>([]);
     const openTabMenuRef = useRef<(x: number, y: number) => void>(noopCall);
     const pendingMenuPosRef = useRef<{x: number; y: number} | null>(null);
+    const shortcutsOpenRef = useRef(shortcutsOpen);
 
     sessionRef.current = session;
+    shortcutsOpenRef.current = shortcutsOpen;
 
     usePage(
         session ? `${session.title} — Terminals` : "Terminals",
@@ -674,13 +689,17 @@ export const TerminalWorkspace: React.FunctionComponent<{
     const handleRenamePane = useCallback((paneId: string, title: string) => {
         const current = sessionRef.current;
         if (!current) return;
+        const trimmed = title.trim();
+        const pinned = trimmed.length > 0;
         const nextTabs = current.tabs.map(tab => ({
             ...tab,
-            panes: tab.panes.map(pane => pane.id === paneId ? {...pane, title, titlePinned: true} : pane),
+            panes: tab.panes.map(pane => pane.id === paneId
+                ? {...pane, title: pinned ? trimmed : pane.title, titlePinned: pinned}
+                : pane),
         }));
         setSession({...current, tabs: nextTabs});
         scheduleSync({
-            panes: [{id: paneId, title, titlePinned: true}],
+            panes: [pinned ? {id: paneId, title: trimmed, titlePinned: true} : {id: paneId, titlePinned: false}],
         });
     }, [scheduleSync]);
 
@@ -896,6 +915,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
 
     const handleShortcutEvent = useCallback((event: KeyboardEvent): boolean => {
         if (event.type !== "keydown") return false;
+        if (event.defaultPrevented) return false;
         if (event.getModifierState("AltGraph")) return false;
 
         const current = sessionRef.current;
@@ -904,38 +924,68 @@ export const TerminalWorkspace: React.FunctionComponent<{
 
         const ctrlOrMeta = event.ctrlKey || event.metaKey;
         const isCtrlAlt = ctrlOrMeta && event.altKey;
+        const isCtrlShiftOnly = event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
         const isAltShiftOnly = event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey;
 
-        if (ctrlOrMeta && !event.altKey && !event.shiftKey) {
+        if (isCtrlAlt && (event.code === "Slash" || event.key === "?")) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) {
+                setShortcutsOpen(prev => !prev);
+            }
+            return true;
+        }
+
+        if (shortcutsOpenRef.current) return false;
+
+        if (ctrlOrMeta && !event.altKey) {
             const focusedHandle = focusedId ? paneHandlesRef.current.get(focusedId) : undefined;
             if (focusedHandle) {
-                if (event.key === "+" || event.key === "=" || event.code === "NumpadAdd") {
+                if (event.key === "+" || (!event.shiftKey && event.key === "=") || event.code === "NumpadAdd") {
                     event.preventDefault();
+                    event.stopPropagation();
                     focusedHandle.setFontSize(focusedHandle.getFontSize() + 1);
                     return true;
                 }
-                if (event.key === "-" || event.code === "NumpadSubtract") {
+                if (!event.shiftKey && (event.key === "-" || event.code === "NumpadSubtract")) {
                     event.preventDefault();
+                    event.stopPropagation();
                     focusedHandle.setFontSize(focusedHandle.getFontSize() - 1);
                     return true;
                 }
-                if (event.key === "0" || event.code === "Numpad0") {
+                if (!event.shiftKey && (event.key === "0" || event.code === "Numpad0")) {
                     event.preventDefault();
+                    event.stopPropagation();
                     focusedHandle.setFontSize(TERMINAL_DEFAULT_FONT_SIZE);
                     return true;
                 }
             }
         }
 
-        if (isAltShiftOnly) {
-            const arrowDir = arrowKeyToDirection(event.code);
-            if (arrowDir && focusedId) {
+        if (isCtrlShiftOnly) {
+            const dir = arrowKeyToDirection(event.code) ?? vimKeyToDirection(event.code);
+            if (dir && focusedId) {
                 event.preventDefault();
                 event.stopPropagation();
                 if (!event.repeat) {
-                    const splitDir: TerminalSessionSplitDirection = arrowDir === "left" || arrowDir === "right" ? "horizontal" : "vertical";
-                    const placeFirst = arrowDir === "left" || arrowDir === "up";
+                    const splitDir: TerminalSessionSplitDirection = dir === "left" || dir === "right" ? "horizontal" : "vertical";
+                    const placeFirst = dir === "left" || dir === "up";
                     void handleSplitPane(focusedId, splitDir, undefined, placeFirst);
+                }
+                return true;
+            }
+        }
+
+        if (isAltShiftOnly) {
+            const dir = arrowKeyToDirection(event.code) ?? vimKeyToDirection(event.code);
+            if (dir && tab && focusedId) {
+                event.preventDefault();
+                event.stopPropagation();
+                const neighbor = findNeighborPaneId(tab.layout, focusedId, dir);
+                if (neighbor) {
+                    setMaximizedPaneId(null);
+                    handleFocusPane(neighbor);
+                    paneHandlesRef.current.get(neighbor)?.focus();
                 }
                 return true;
             }
@@ -949,7 +999,11 @@ export const TerminalWorkspace: React.FunctionComponent<{
             }
         }
 
-        if ((event.ctrlKey && event.shiftKey && !event.altKey && event.code === "KeyF") || (isCtrlAlt && !event.shiftKey && event.code === "KeyF")) {
+        const isSearchShortcut =
+            (isCtrlAlt && !event.shiftKey && event.code === "KeyF") ||
+            (isCtrlShiftOnly && event.code === "KeyF") ||
+            (isLikelyMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyF");
+        if (isSearchShortcut) {
             if (focusedId) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -962,16 +1016,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
 
         if (!isCtrlAlt) return false;
 
-        if (event.code === "Slash" || event.key === "?") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat) {
-                setShortcutsOpen(prev => !prev);
-            }
-            return true;
-        }
-
-        if (!event.shiftKey && event.code === "KeyK") {
+        if (!event.shiftKey && event.code === "KeyS") {
             event.preventDefault();
             event.stopPropagation();
             if (!event.repeat) {
@@ -987,6 +1032,26 @@ export const TerminalWorkspace: React.FunctionComponent<{
                 void handleCreateTab();
             }
             return true;
+        }
+
+        if (!event.shiftKey && current && current.tabs.length > 1 && tab) {
+            const tabDelta = event.code === "PageUp"
+                ? -1
+                : event.code === "PageDown"
+                    ? 1
+                    : event.metaKey && event.code === "BracketLeft"
+                        ? -1
+                        : event.metaKey && event.code === "BracketRight"
+                            ? 1
+                            : 0;
+            if (tabDelta !== 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                const idx = current.tabs.findIndex(t => t.id === tab.id);
+                const nextIdx = (idx + tabDelta + current.tabs.length) % current.tabs.length;
+                handleSelectTab(current.tabs[nextIdx].id);
+                return true;
+            }
         }
 
         if (event.code === "KeyW") {
@@ -1028,8 +1093,8 @@ export const TerminalWorkspace: React.FunctionComponent<{
                 if (event.shiftKey && focusedId && tab) {
                     const pane = tab.panes.find(p => p.id === focusedId);
                     if (pane) {
-                        const next = window.prompt("Rename pane", pane.title);
-                        if (next && next.trim()) handleRenamePane(pane.id, next.trim());
+                        const next = window.prompt("Rename pane (leave empty to reset)", pane.titlePinned ? pane.title : "");
+                        if (next !== null) handleRenamePane(pane.id, next);
                     }
                 } else if (tab) {
                     handleRenameTab(tab.id);
@@ -1038,22 +1103,15 @@ export const TerminalWorkspace: React.FunctionComponent<{
             return true;
         }
 
-        const dir = arrowKeyToDirection(event.code) ?? vimKeyToDirection(event.code);
-        if (dir && tab && focusedId) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (event.shiftKey) {
+        if (event.shiftKey) {
+            const dir = arrowKeyToDirection(event.code) ?? vimKeyToDirection(event.code);
+            if (dir && tab && focusedId) {
+                event.preventDefault();
+                event.stopPropagation();
                 const resized = resizePaneByDirection(tab.layout, focusedId, dir, 0.05);
                 if (resized) handleUpdateLayout(tab.id, resized);
-            } else {
-                const neighbor = findNeighborPaneId(tab.layout, focusedId, dir);
-                if (neighbor) {
-                    setMaximizedPaneId(null);
-                    handleFocusPane(neighbor);
-                    paneHandlesRef.current.get(neighbor)?.focus();
-                }
+                return true;
             }
-            return true;
         }
 
         return false;
@@ -1145,24 +1203,54 @@ export const TerminalWorkspace: React.FunctionComponent<{
 
     const tabStripItems = useMemo(() => {
         if (!session) return [];
-        return session.tabs.map(tab => ({
-            id: tab.id,
-            title: tab.title,
-            tooltip: tab.title,
-            icon: <span className="tab-icon-wrap">
-                <Icon name="heroCommandLine" size={14} />
-                {activityTabIds.has(tab.id) ? <span className="tab-activity-dot" /> : null}
-            </span>,
-            closeLabel: `Close ${tab.title}`,
-            closeTooltip: "Close tab (Ctrl+Alt+Shift+W)",
-        }));
-    }, [session?.tabs, activityTabIds]);
+        return session.tabs.map(tab => {
+            const tabActivePaneId = tab.activePaneId && tab.panes.some(p => p.id === tab.activePaneId)
+                ? tab.activePaneId
+                : tab.panes[0]?.id ?? null;
+            const paneEntries = tab.panes.map(pane => ({
+                id: pane.id,
+                command: procMetaByPane[pane.id]?.command,
+            }));
+            return {
+                id: tab.id,
+                title: tab.title,
+                tooltip: tab.title,
+                icon: <TabProcessIconCluster
+                    panes={paneEntries}
+                    activePaneId={tabActivePaneId}
+                    hasActivity={activityTabIds.has(tab.id)}
+                />,
+                closeLabel: `Close ${tab.title}`,
+                closeTooltip: `Close tab (${formatTerminalShortcut(["mod", "alt", "shift"], "W")})`,
+            };
+        });
+    }, [session?.tabs, activityTabIds, procMetaByPane]);
 
-    return <div ref={rootRef} className={WorkspaceClass}>
+    const handleSwitcherOpenChange = useCallback((nextOpen: boolean) => {
+        setSwitcherOpen(nextOpen);
+        if (!nextOpen) {
+            window.requestAnimationFrame(() => {
+                if (activePaneId) {
+                    paneHandlesRef.current.get(activePaneId)?.focus();
+                }
+            });
+        }
+    }, [activePaneId]);
+
+    const handleCloseShortcuts = useCallback(() => {
+        setShortcutsOpen(false);
+        window.requestAnimationFrame(() => {
+            if (activePaneId) {
+                paneHandlesRef.current.get(activePaneId)?.focus();
+            }
+        });
+    }, [activePaneId]);
+
+    return <div ref={rootRef} className={WorkspaceClass} data-terminal-workspace="">
         <div className="top-bar">
             <TerminalSessionSwitcher
                 open={switcherOpen}
-                onOpenChange={setSwitcherOpen}
+                onOpenChange={handleSwitcherOpenChange}
                 activeSession={session}
                 sessions={sessions}
                 onSelectSession={handleSelectSession}
@@ -1177,7 +1265,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                     items={tabStripItems}
                     activeId={activeTab?.id}
                     autoSize={false}
-                    shortcutScope={rootRef}
+                    disableShortcuts
                     onActivate={handleSelectTab}
                     onClose={handleCloseTabCallback}
                     onContextMenu={openTabContextMenu}
@@ -1197,7 +1285,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
 
                 {session ? <div className="new-tab-wrap" ref={newTabMenuRef}>
                     <IconButton
-                        tooltip="New tab (Ctrl+Alt+T)"
+                        tooltip={`New tab (${formatTerminalShortcut(["mod", "alt"], "T")})`}
                         icon="heroPlus"
                         ariaExpanded={hasMultiNode ? newTabRankMenuOpen : undefined}
                         onClick={() => {
@@ -1226,7 +1314,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                 </div> : null}
 
                 <IconButton
-                    tooltip="Keyboard shortcuts (Ctrl+Alt+/)"
+                    tooltip={`Keyboard shortcuts (${formatTerminalShortcut(["mod", "alt"], "/")})`}
                     icon="heroQuestionMarkCircle"
                     onClick={() => setShortcutsOpen(true)}
                 />
@@ -1294,7 +1382,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
             )}
         </div>
 
-        <TerminalShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        <TerminalShortcutsModal open={shortcutsOpen} onClose={handleCloseShortcuts} />
     </div>;
 };
 
@@ -1409,6 +1497,8 @@ const TabPaneCanvas = React.memo(function TabPaneCanvas({
                     ? {...boxStyle(box!), visibility: "hidden", pointerEvents: "none", zIndex: 0}
                     : boxStyle(box!);
 
+            const resolvedTitle = resolvePaneDisplayTitle(pane, procMetaByPane[pane.id], oscTitleByPane[pane.id]);
+
             return <div
                 key={pane.id}
                 className="pane-slot"
@@ -1416,7 +1506,9 @@ const TabPaneCanvas = React.memo(function TabPaneCanvas({
             >
                 <TerminalPaneView
                     pane={pane}
-                    displayTitle={resolvePaneDisplayTitle(pane, procMetaByPane[pane.id], oscTitleByPane[pane.id])}
+                    command={procMetaByPane[pane.id]?.command}
+                    displayTitle={resolvedTitle.title}
+                    displayPath={resolvedTitle.path}
                     replicas={replicas}
                     isFocused={isMaxTarget || pane.id === activePaneId}
                     isMaximized={isMaxTarget}
@@ -1508,6 +1600,7 @@ const WorkspaceClass = injectStyle("terminal-workspace", k => `
         position: absolute;
         top: -2px;
         right: -3px;
+        z-index: 5;
         width: 6px;
         height: 6px;
         border-radius: 999px;

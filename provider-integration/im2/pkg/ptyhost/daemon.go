@@ -362,18 +362,23 @@ func ptyHostWatchMetadata(
 		if info.Command == "" && info.Cwd == "" {
 			return true
 		}
-		if initialized && info == lastInfo {
+		metaInfo := PtyHostProcessInfo{
+			Command: info.Command,
+			Cwd:     PtyHostFormatDisplayCwd(info.Cwd, info.Home),
+			Busy:    info.Busy,
+		}
+		if initialized && metaInfo == lastInfo {
 			return true
 		}
-		commandDone := initialized && lastInfo.Busy && !info.Busy
+		commandDone := initialized && lastInfo.Busy && !metaInfo.Busy
 		initialized = true
-		lastInfo = info
+		lastInfo = metaInfo
 
 		payload := PtyHostEncodeMetaPayload(PtyHostMetaPayload{
-			Busy:        info.Busy,
+			Busy:        metaInfo.Busy,
 			CommandDone: commandDone,
-			Command:     info.Command,
-			Cwd:         info.Cwd,
+			Command:     metaInfo.Command,
+			Cwd:         metaInfo.Cwd,
 		})
 		err := writeFrame(PtyHostMuxOpMeta, binding.ChannelId, payload)
 		return err == nil

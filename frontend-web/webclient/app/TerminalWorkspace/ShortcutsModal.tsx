@@ -1,12 +1,41 @@
 import * as React from "react";
 import {useEffect} from "react";
+import ReactModal from "react-modal";
 import {injectStyle} from "@/Unstyled";
-import Icon from "@/ui-components/Icon";
+import {CardClass} from "@/ui-components/Card";
+import * as Heading from "@/ui-components/Heading";
+import {IconButton} from "@/ui-components/IconButton";
+import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
+import {isLikelyMac} from "@/UtilityFunctions";
+
+export type TerminalModifier = "mod" | "ctrl" | "alt" | "shift";
+
+function modifierLabel(modifier: TerminalModifier, isMac: boolean): string {
+    switch (modifier) {
+        case "mod": return isMac ? "⌘" : "Ctrl";
+        case "ctrl": return isMac ? "⌃" : "Ctrl";
+        case "alt": return isMac ? "⌥" : "Alt";
+        case "shift": return isMac ? "⇧" : "Shift";
+    }
+}
+
+export function formatTerminalShortcut(modifiers: TerminalModifier[], key: string): string {
+    const labels = modifiers.map(m => modifierLabel(m, isLikelyMac));
+    if (isLikelyMac) {
+        return `${labels.join("")}${key}`;
+    }
+    return [...labels, key].join("+");
+}
+
+type BindingPart =
+    | {kind: "combo"; modifiers?: TerminalModifier[]; keys: string[]}
+    | {kind: "keys"; keys: string[]}
+    | {kind: "text"; text: string};
 
 interface ShortcutRow {
     action: string;
-    primary: string;
-    alternatives: string;
+    primary: BindingPart[];
+    alternatives?: BindingPart[][];
 }
 
 interface ShortcutGroup {
@@ -14,56 +43,227 @@ interface ShortcutGroup {
     rows: ShortcutRow[];
 }
 
-function isMacPlatform(): boolean {
-    if (typeof navigator === "undefined") return false;
-    return /Mac|iPhone|iPad/i.test(navigator.platform);
-}
+const ARROW_KEYS = ["←", "↑", "↓", "→"];
+const VIM_KEYS = ["H", "J", "K", "L"];
 
 function buildShortcutGroups(isMac: boolean): ShortcutGroup[] {
-    const mod = isMac ? "⌘+⌥" : "Ctrl+Alt";
-    const shiftMod = isMac ? "⌘+⌥+Shift" : "Ctrl+Alt+Shift";
-    const copyMod = isMac ? "⌘" : "Ctrl+Shift";
-    const zoomMod = isMac ? "⌘" : "Ctrl";
+    const copyMods: TerminalModifier[] = isMac ? ["mod"] : ["ctrl", "shift"];
 
     return [
         {
             title: "Panes",
             rows: [
-                {action: "Move focus between panes", primary: `${mod}+Arrows`, alternatives: `${mod}+H/J/K/L`},
-                {action: "Split pane in arrow direction", primary: "Alt+Shift+Arrows", alternatives: `${mod}+D (right), ${shiftMod}+D (down)`},
-                {action: "Resize focused pane", primary: `${shiftMod}+Arrows`, alternatives: `${shiftMod}+H/J/K/L, drag divider`},
-                {action: "Reset split ratio to 50/50", primary: "Double-click divider", alternatives: ""},
-                {action: "Maximize / restore focused pane", primary: `${mod}+Enter`, alternatives: ""},
-                {action: "Close focused pane", primary: `${mod}+W`, alternatives: ""},
-                {action: "Rename focused pane", primary: `${shiftMod}+R`, alternatives: "Double-click pane title"},
+                {
+                    action: "Split pane in direction",
+                    primary: [
+                        {kind: "combo", modifiers: ["ctrl", "shift"], keys: ARROW_KEYS},
+                    ],
+                    alternatives: [
+                        [{kind: "combo", modifiers: ["ctrl", "shift"], keys: VIM_KEYS}],
+                        [
+                            {kind: "combo", modifiers: ["mod", "alt"], keys: ["D"]},
+                            {kind: "text", text: "right,"},
+                            {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ["D"]},
+                            {kind: "text", text: "down"},
+                        ],
+                    ],
+                },
+                {
+                    action: "Move focus between panes",
+                    primary: [
+                        {kind: "combo", modifiers: ["alt", "shift"], keys: ARROW_KEYS},
+                    ],
+                    alternatives: [
+                        [{kind: "combo", modifiers: ["alt", "shift"], keys: VIM_KEYS}],
+                    ],
+                },
+                {
+                    action: "Resize focused pane",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ARROW_KEYS},
+                    ],
+                    alternatives: [
+                        [{kind: "combo", modifiers: ["mod", "alt", "shift"], keys: VIM_KEYS}],
+                        [{kind: "text", text: "Drag divider"}],
+                    ],
+                },
+                {
+                    action: "Reset split ratio to 50/50",
+                    primary: [
+                        {kind: "text", text: "Double-click divider"},
+                    ],
+                },
+                {
+                    action: "Maximize / restore focused pane",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["Enter"]},
+                    ],
+                },
+                {
+                    action: "Close focused pane",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["W"]},
+                    ],
+                },
+                {
+                    action: "Rename focused pane",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ["R"]},
+                    ],
+                    alternatives: [
+                        [{kind: "text", text: "Double-click pane title"}],
+                    ],
+                },
             ],
         },
         {
             title: "Tabs",
             rows: [
-                {action: "New tab", primary: `${mod}+T`, alternatives: `${mod}+= / +`},
-                {action: "Previous / next tab", primary: `${mod}+PageUp / PageDown`, alternatives: isMac ? "⌘+⌥+[ / ], Alt+Shift+PageUp / PageDown" : "Alt+Shift+PageUp / PageDown"},
-                {action: "Close entire tab", primary: `${shiftMod}+W`, alternatives: "Middle-click tab"},
-                {action: "Rename active tab", primary: `${mod}+R`, alternatives: "Tab context menu"},
+                {
+                    action: "New tab",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["T"]},
+                    ],
+                    alternatives: [
+                        [{kind: "combo", modifiers: ["mod", "alt"], keys: ["="]}],
+                    ],
+                },
+                {
+                    action: "Previous / next tab",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["PgUp", "PgDn"]},
+                    ],
+                    alternatives: isMac
+                        ? [
+                            [{kind: "combo", modifiers: ["mod", "alt"], keys: ["[", "]"]}],
+                            [{kind: "combo", modifiers: ["alt", "shift"], keys: ["PgUp", "PgDn"]}],
+                        ]
+                        : [
+                            [{kind: "combo", modifiers: ["alt", "shift"], keys: ["PgUp", "PgDn"]}],
+                        ],
+                },
+                {
+                    action: "Close entire tab",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ["W"]},
+                    ],
+                    alternatives: [
+                        [{kind: "text", text: "Middle-click tab"}],
+                    ],
+                },
+                {
+                    action: "Rename active tab",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["R"]},
+                    ],
+                    alternatives: [
+                        [{kind: "text", text: "Tab context menu"}],
+                    ],
+                },
             ],
         },
         {
             title: "Sessions",
             rows: [
-                {action: "Open session switcher", primary: `${mod}+K`, alternatives: "Click top-left session bar"},
-                {action: "Show keyboard shortcuts", primary: `${mod}+/`, alternatives: "Click ? in top bar"},
+                {
+                    action: "Open session switcher",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["S"]},
+                    ],
+                    alternatives: [
+                        [{kind: "text", text: "Click session bar"}],
+                    ],
+                },
+                {
+                    action: "Show keyboard shortcuts",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["/"]},
+                    ],
+                    alternatives: [
+                        [{kind: "text", text: "Click ? in top bar"}],
+                    ],
+                },
             ],
         },
         {
             title: "Terminal",
             rows: [
-                {action: "Search scrollback", primary: `${mod}+F`, alternatives: isMac ? "⌘+F" : "Ctrl+Shift+F"},
-                {action: "Copy / paste", primary: `${copyMod}+C / V`, alternatives: ""},
-                {action: "Font size zoom in / out / reset", primary: `${zoomMod}++ / - / 0`, alternatives: ""},
+                {
+                    action: "Search scrollback",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["F"]},
+                    ],
+                    alternatives: [
+                        [{kind: "combo", modifiers: isMac ? ["mod"] : ["ctrl", "shift"], keys: ["F"]}],
+                    ],
+                },
+                {
+                    action: "Copy / paste",
+                    primary: [
+                        {kind: "combo", modifiers: copyMods, keys: ["C"]},
+                        {kind: "text", text: "/"},
+                        {kind: "combo", modifiers: copyMods, keys: ["V"]},
+                    ],
+                },
+                {
+                    action: "Font size zoom in / out / reset",
+                    primary: [
+                        {kind: "combo", modifiers: ["mod"], keys: ["+"]},
+                        {kind: "combo", modifiers: ["mod"], keys: ["-"]},
+                        {kind: "combo", modifiers: ["mod"], keys: ["0"]},
+                    ],
+                },
             ],
         },
     ];
 }
+
+function BindingParts({parts, isMac}: {parts: BindingPart[]; isMac: boolean}): React.ReactNode {
+    return <>
+        {parts.map((part, idx) => {
+            if (part.kind === "text") {
+                return <span key={idx} className="shortcut-text">{part.text}</span>;
+            }
+            if (part.kind === "keys") {
+                return <span key={idx} className="shortcut-keys">
+                    {part.keys.map(k => <span key={k} className={ShortcutClass}>{k}</span>)}
+                </span>;
+            }
+            const mods = (part.modifiers ?? []).map(m => modifierLabel(m, isMac));
+            const multiKey = part.keys.length > 1;
+            return <span key={idx} className="shortcut-chord">
+                {mods.length > 0 ? <span className="shortcut-keys">
+                    {mods.map((m, i) => <span key={`${m}-${i}`} className={ShortcutClass}>{m}</span>)}
+                </span> : null}
+                {mods.length > 0 && multiKey ? <span className="shortcut-plus">+</span> : null}
+                <span className="shortcut-keys">
+                    {part.keys.map(k => <span key={k} className={ShortcutClass}>{k}</span>)}
+                </span>
+            </span>;
+        })}
+    </>;
+}
+
+const shortcutsModalStyle: ReactModal.Styles = {
+    content: {
+        borderRadius: "6px",
+        width: "min(920px, calc(100vw - 24px))",
+        maxHeight: "calc(100vh - 48px)",
+        position: "fixed",
+        top: "50%",
+        left: "50%",
+        transform: "translate(-50%, -50%)",
+        outline: "none",
+        padding: 0,
+        overflow: "hidden",
+        display: "flex",
+        flexDirection: "column",
+    },
+    overlay: {
+        backgroundColor: "var(--modalShadow)",
+        zIndex: 101,
+    },
+};
 
 export function TerminalShortcutsModal({
     open,
@@ -85,149 +285,163 @@ export function TerminalShortcutsModal({
         return () => window.removeEventListener("keydown", onKeyDown, true);
     }, [open, onClose]);
 
-    if (!open) return null;
+    const groups = buildShortcutGroups(isLikelyMac);
 
-    const groups = buildShortcutGroups(isMacPlatform());
-
-    return <div className={ModalBackdropClass} onClick={onClose}>
-        <div className="modal-card" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
-            <div className="modal-header">
-                <h3>Keyboard shortcuts</h3>
-                <button type="button" className="close-btn" onClick={onClose} aria-label="Close shortcuts">
-                    <Icon name="close" size={14} />
-                </button>
+    return <ReactModal
+        isOpen={open}
+        onRequestClose={onClose}
+        shouldCloseOnEsc
+        shouldCloseOnOverlayClick
+        ariaHideApp={false}
+        contentLabel="Keyboard shortcuts"
+        className={CardClass}
+        style={shortcutsModalStyle}
+    >
+        <div className={ShortcutsModalClass}>
+            <div className="shortcuts-header">
+                <Heading.h3>Keyboard shortcuts</Heading.h3>
+                <IconButton icon="heroXMark" tooltip="Close" onClick={onClose} />
             </div>
-            <div className="modal-body">
-                {groups.map(group => <div key={group.title} className="shortcut-group">
-                    <h4>{group.title}</h4>
-                    <table>
-                        <tbody>
-                            {group.rows.map(row => <tr key={row.action}>
-                                <td className="action-col">{row.action}</td>
-                                <td className="key-col"><kbd>{row.primary}</kbd></td>
-                                <td className="alt-col">{row.alternatives ? <span>{row.alternatives}</span> : null}</td>
-                            </tr>)}
-                        </tbody>
-                    </table>
-                </div>)}
+            <div className="shortcuts-body">
+                {groups.map(group => <section key={group.title} className="shortcut-section">
+                    <Heading.h5 className="shortcut-section-title">{group.title}</Heading.h5>
+                    <div className="shortcut-list">
+                        {group.rows.map(row => <div key={row.action} className="shortcut-row">
+                            <span className="shortcut-action">{row.action}</span>
+                            <div className="shortcut-primary">
+                                <div className="shortcut-line">
+                                    <BindingParts parts={row.primary} isMac={isLikelyMac} />
+                                </div>
+                            </div>
+                            <div className="shortcut-alternatives">
+                                {row.alternatives?.map((alt, idx) => <div key={idx} className="shortcut-line">
+                                    <BindingParts parts={alt} isMac={isLikelyMac} />
+                                </div>)}
+                            </div>
+                        </div>)}
+                    </div>
+                </section>)}
             </div>
         </div>
-    </div>;
+    </ReactModal>;
 }
 
-const ModalBackdropClass = injectStyle("terminal-shortcuts-modal", k => `
+const ShortcutsModalClass = injectStyle("terminal-shortcuts-modal", k => `
     ${k} {
-        position: fixed;
-        inset: 0;
-        z-index: 60;
-        background: rgba(0, 0, 0, 0.55);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        font-family: var(--sansSerif);
-    }
-
-    ${k} .modal-card {
-        width: min(680px, 100%);
-        max-height: 82vh;
         display: flex;
         flex-direction: column;
-        background: var(--backgroundCard);
+        min-height: 0;
+        height: 100%;
+        font-family: var(--sansSerif);
         color: var(--textPrimary);
-        border: 1px solid var(--borderColor);
-        border-radius: 10px;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.4);
-        overflow: hidden;
     }
 
-    ${k} .modal-header {
+    ${k} .shortcuts-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 12px 16px;
+        gap: 12px;
+        padding: 20px 24px 12px;
+        flex-shrink: 0;
+    }
+
+    ${k} .shortcuts-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 4px 24px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+    }
+
+    ${k} .shortcut-section {
+        display: flex;
+        flex-direction: column;
+    }
+
+    ${k} .shortcut-section-title {
+        padding-bottom: 6px;
+        margin-bottom: 6px;
         border-bottom: 1px solid var(--borderColor);
-    }
-
-    ${k} .modal-header h3 {
-        margin: 0;
-        font-size: 15px;
-        font-weight: 600;
-    }
-
-    ${k} .close-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 28px;
-        height: 28px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--textSecondary);
-        cursor: pointer;
-    }
-
-    ${k} .close-btn:hover {
-        background: var(--rowHover);
         color: var(--textPrimary);
     }
 
-    ${k} .modal-body {
-        padding: 12px 16px 18px;
-        overflow-y: auto;
+    ${k} .shortcut-list {
         display: flex;
         flex-direction: column;
+    }
+
+    ${k} .shortcut-row {
+        display: grid;
+        grid-template-columns: minmax(200px, 1fr) minmax(250px, 1.15fr) minmax(260px, 1.25fr);
+        align-items: start;
         gap: 16px;
-    }
-
-    ${k} .shortcut-group h4 {
-        margin: 0 0 6px;
-        font-size: 12px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--textSecondary);
-    }
-
-    ${k} table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 13px;
-    }
-
-    ${k} td {
         padding: 6px 8px;
-        border-bottom: 1px solid var(--borderColor);
-        vertical-align: middle;
+        margin: 0 -8px;
+        border-radius: 6px;
     }
 
-    ${k} tr:last-child td {
-        border-bottom: 0;
+    ${k} .shortcut-row:hover {
+        background: var(--rowHover);
     }
 
-    ${k} .action-col {
-        width: 42%;
+    ${k} .shortcut-action {
+        font-size: 13px;
+        line-height: 20px;
+        color: var(--textPrimary);
+        min-width: 0;
     }
 
-    ${k} .key-col {
-        width: 28%;
+    ${k} .shortcut-primary,
+    ${k} .shortcut-alternatives {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 5px;
+        min-width: 0;
+    }
+
+    ${k} .shortcut-alternatives {
+        opacity: 0.85;
+    }
+
+    ${k} .shortcut-line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        min-height: 20px;
+    }
+
+    ${k} .shortcut-chord {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+    }
+
+    ${k} .shortcut-keys {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+    }
+
+    ${k} .shortcut-plus,
+    ${k} .shortcut-text {
+        font-size: 12px;
+        color: var(--textSecondary);
         white-space: nowrap;
     }
 
-    ${k} .alt-col {
-        width: 30%;
-        color: var(--textSecondary);
-        font-size: 12px;
+    ${k} .${ShortcutClass} {
+        font-family: var(--sansSerif);
+        mix-blend-mode: normal;
     }
 
-    ${k} kbd {
-        display: inline-block;
-        padding: 2px 7px;
-        border-radius: 5px;
-        border: 1px solid var(--borderColor);
-        background: var(--background);
-        font-family: "JetBrains Mono", ui-monospace, monospace;
-        font-size: 11.5px;
-        color: var(--textPrimary);
+    @media (max-width: 760px) {
+        ${k} .shortcut-row {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 6px;
+        }
     }
 `);
