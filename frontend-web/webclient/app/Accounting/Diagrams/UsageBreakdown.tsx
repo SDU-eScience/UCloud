@@ -1,5 +1,5 @@
 import * as React from "react";
-import {UsageReport} from "@/Accounting/UsageCore2";
+import {UsageReport} from "@/Accounting/UsageV1";
 import {contrastColorNames} from "@/Accounting/Diagrams/index";
 import {useMemo} from "react";
 import {useD3} from "@/Utilities/d3";

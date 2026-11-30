@@ -4,7 +4,7 @@ import {line} from "d3-shape";
 import {pointer, select} from "d3-selection";
 import {timeFormat} from "d3-time-format";
 import {axisBottom, axisLeft} from "d3-axis";
-import {UsageReport} from "@/Accounting/UsageCore2";
+import {UsageReport} from "@/Accounting/UsageV1";
 import React, {useId, useMemo} from "react";
 import {colorNames} from "@/Accounting/Diagrams/index";
 import {Selection} from "d3";

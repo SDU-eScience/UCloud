@@ -5,7 +5,7 @@ import {stack} from "d3-shape";
 import {select} from "d3-selection";
 import {timeFormat} from "d3-time-format";
 import {axisBottom, axisLeft} from "d3-axis";
-import {UsageReport} from "@/Accounting/UsageCore2";
+import {UsageReport} from "@/Accounting/UsageV1";
 import React, {useMemo, useState} from "react";
 import {ChartLabel} from "@/Accounting/Diagrams/index";
 import {HTMLTooltipEx} from "@/ui-components/Tooltip";

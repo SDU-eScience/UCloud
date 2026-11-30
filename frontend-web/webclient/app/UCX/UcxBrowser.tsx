@@ -1,6 +1,6 @@
 import * as React from "react";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
-import {Box, Button, Icon, Input, Text} from "@/ui-components";
+import {Box, Button, Checkbox, Icon, Input, Text} from "@/ui-components";
 import {ActionEntry, ActionMenu} from "@/ui-components/Actions";
 import {IconButton} from "@/ui-components/IconButton";
 import {IconName} from "@/ui-components/Icon";
@@ -22,6 +22,7 @@ import {
 } from "@/UCX/UcxTableColumns";
 
 const UCX_ACTION_COLUMN_WIDTH = 40;
+const UCX_SELECT_COLUMN_WIDTH = 32;
 
 export interface UcxTableStats {
     filtered: number;
@@ -37,6 +38,7 @@ export interface UcxTableSort {
 export interface UcxTableViewHandler {
     activate(): void;
     focus(): void;
+    focusSelected(): void;
 }
 
 type UcxTableStoreListener = () => void;
@@ -362,6 +364,10 @@ function regionContains(root: HTMLElement | null): boolean {
         return false;
     }
     return root.contains(el);
+}
+
+function ucxTableRowDomId(tableId: string, rowKey: string): string {
+    return `ucx-row-${encodeURIComponent(tableId)}-${encodeURIComponent(rowKey)}`;
 }
 
 function useBrowserRegionActive(ref: React.RefObject<HTMLElement | null>): boolean {
@@ -927,6 +933,26 @@ export interface UcxTableGroupActionEvent {
     group: string;
 }
 
+export interface UcxTableCellRenderContext {
+    row: TableRow;
+    column: TableColumn;
+    cell: string;
+    cellIndex: number;
+    rowIndex: number;
+    isFirstInGroup: boolean;
+    isLastInGroup: boolean;
+}
+
+export interface UcxTableSelection {
+    selected: ReadonlySet<string>;
+    onChange: (selected: ReadonlySet<string>) => void;
+}
+
+export interface UcxTableShortcutGuideItem {
+    keys: string[];
+    action: string;
+}
+
 interface UcxStreamedTableProps {
     tableId: string;
     store: UcxTableStore;
@@ -934,11 +960,31 @@ interface UcxStreamedTableProps {
     stateKey?: string;
     emptyMessage?: string;
     showGroupHeaders?: boolean;
+    showControls?: boolean;
+    shortcutGuide?: UcxTableShortcutGuideItem[];
+    rowHeight?: number;
+    activateOnSpace?: boolean;
+    navigateInputs?: boolean;
+    navigateInputsHorizontal?: boolean;
+    onNavigateInputsEnd?: () => void;
+    onNavigateInputsEscape?: () => void;
+    renderGroupHeader?: (group: string) => React.ReactNode;
     sorted?: boolean;
+    preserveRowOrder?: boolean;
+    inlineGroups?: boolean;
+    inlineGroupColumn?: string;
+    density?: "compact";
+    columnWidths?: Record<string, number>;
+    fitToWidth?: boolean;
+    renderCell?: (context: UcxTableCellRenderContext) => React.ReactNode;
+    expandedRowKeys?: ReadonlySet<string>;
+    rowChildren?: ReadonlyMap<string, TableRow[]>;
+    selection?: UcxTableSelection;
     actions?: UcxTableActionDef[];
     groupAction?: UcxTableActionDef;
     trailingAction?: UcxTableActionDef;
     onRowActivated: (event: UcxTableActivationEvent) => void;
+    onRowDelete?: (event: UcxTableActivationEvent) => void;
     onRowAction?: (event: UcxTableActionEvent) => void;
     onGroupAction?: (event: UcxTableGroupActionEvent) => void;
     onTrailingAction?: (event: UcxTableGroupActionEvent) => void;
@@ -951,16 +997,28 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
     const stateKey = props.stateKey ?? tableId;
     const revision = useUcxTableRevision(store);
     const loaded = store.loadedFor(tableId);
-    const rowMap = store.rowsFor(tableId);
-    const rows = useMemo(() => Array.from(rowMap.values()), [rowMap, revision]);
+    const storedRows = store.rowsFor(tableId);
+    const rowMap = useMemo(() => {
+        if (!props.rowChildren) return storedRows;
+        const result = new Map(storedRows);
+        for (const children of props.rowChildren.values()) {
+            for (const row of children) result.set(row.key, row);
+        }
+        return result;
+    }, [storedRows, props.rowChildren, revision]);
+    const rows = useMemo(() => Array.from(storedRows.values()), [storedRows, revision]);
     const columns = store.columnsFor(tableId);
     const filter = store.filterFor(stateKey);
     const sort = props.sorted !== false ? store.sortFor(stateKey) : null;
+    const inlineGroups = props.inlineGroups === true &&
+        (!props.inlineGroupColumn || sort === null || sort.columnKey === props.inlineGroupColumn);
     const storedSelectedKey = store.selectedFor(stateKey);
     const selectedTableRef = useRef<{tableId: string; stateKey: string; viewId: string} | null>(null);
     const rootRef = useRef<HTMLDivElement | null>(null);
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const bodyRef = useRef<HTMLTableSectionElement | null>(null);
+    const pointerFocusRef = useRef(false);
+    const pendingInputFocusRef = useRef<{rowKey: string; cellIndex: number; controlIndex?: number} | null>(null);
     useLayoutEffect(() => {
         const pane = rootRef.current?.closest("[data-ucx-pane='content']");
         if (pane && document.activeElement === pane) {
@@ -969,11 +1027,15 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
     }, []);
     const selectedKeyRef = useRef<string | null>(null);
     const scrollTopRef = useRef(0);
-    const [dragColumn, setDragColumn] = useState<string | null>(null);
+    const [resizeGuide, setResizeGuide] = useState<number | null>(null);
+    const [manualLayout, setManualLayout] = useState<{view: string; widths: Record<string, number>; leading: number; trailing: number}>();
     const [widthRevision, setWidthRevision] = useState(0);
     const [viewportWidth, setViewportWidth] = useState(0);
     const actionDefs = props.actions ?? [];
     const hasActionDefs = actionDefs.length > 0;
+    const selection = props.selection;
+    const selectionEnabled = selection !== undefined;
+    const leadingColumnWidth = selectionEnabled ? UCX_SELECT_COLUMN_WIDTH : 0;
     const groupAction = props.groupAction;
     const trailingAction = props.trailingAction;
     const [menuRowKey, setMenuRowKey] = useState<string | null>(null);
@@ -987,36 +1049,60 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
     menuRowKeyRef.current = menuRowKey;
     menuOpenRefState.current = menuRowKey !== null;
 
-    const autoWidths = useMemo(
-        () => computeColumnWidths(columns, Array.from(rowMap.values())),
-        [columns, rowMap],
-    );
+    const autoWidths = useMemo(() => {
+        const configured = props.columnWidths;
+        if (configured !== undefined && columns.every(column => configured[column.key] !== undefined)) {
+            return {};
+        }
+        return computeColumnWidths(columns, Array.from(rowMap.values()));
+    }, [columns, rowMap, props.columnWidths]);
     const widths = useMemo(
-        () => resolveColumnWidths(columns, autoWidths),
-        [columns, autoWidths, widthRevision],
+        () => resolveColumnWidths(columns, autoWidths, props.columnWidths),
+        [columns, autoWidths, widthRevision, props.columnWidths],
     );
     const dataWidth = useMemo(() => Object.values(widths).reduce((a, b) => a + b, 0), [widths]);
-    const totalWidth = hasActionDefs && dataWidth > 0
-        ? Math.max(dataWidth + UCX_ACTION_COLUMN_WIDTH, viewportWidth)
-        : dataWidth + (hasActionDefs ? UCX_ACTION_COLUMN_WIDTH : 0);
+    const naturalWidth = hasActionDefs && dataWidth > 0
+        ? Math.max(dataWidth + leadingColumnWidth + UCX_ACTION_COLUMN_WIDTH, viewportWidth)
+        : dataWidth + leadingColumnWidth + (hasActionDefs ? UCX_ACTION_COLUMN_WIDTH : 0);
+    const widthView = `${tableId}\u0000${stateKey}`;
+    const fixedLayout = manualLayout?.view === widthView ? manualLayout : undefined;
+    const fixedWidths = fixedLayout?.widths;
+    const fittedWidth = props.fitToWidth && viewportWidth > 0 ? viewportWidth : naturalWidth;
     const renderedWidths = useMemo(() => {
-        if (!hasActionDefs || dataWidth === 0) return widths;
-        const scale = (totalWidth - UCX_ACTION_COLUMN_WIDTH) / dataWidth;
+        if (fixedWidths) {
+            return Object.fromEntries(columns.map(column => [column.key, fixedWidths[column.key] ?? widths[column.key]]));
+        }
+        if ((!hasActionDefs && !props.fitToWidth) || dataWidth === 0) return widths;
+        const actionWidth = hasActionDefs ? UCX_ACTION_COLUMN_WIDTH : 0;
+        const available = fittedWidth - leadingColumnWidth - actionWidth;
+        const scale = available / dataWidth;
         const result: Record<string, number> = {};
-        for (const column of columns) result[column.key] = widths[column.key] * scale;
+        let remaining = available;
+        columns.forEach((column, index) => {
+            const width = index === columns.length - 1 ? remaining : widths[column.key] * scale;
+            result[column.key] = width;
+            remaining -= width;
+        });
         return result;
-    }, [columns, widths, dataWidth, totalWidth, hasActionDefs]);
+    }, [columns, widths, dataWidth, fittedWidth, fixedWidths, hasActionDefs, leadingColumnWidth, props.fitToWidth]);
+    const selectWidth = selectionEnabled ? fixedLayout?.leading || UCX_SELECT_COLUMN_WIDTH : 0;
+    const actionsWidth = hasActionDefs ? fixedLayout?.trailing || UCX_ACTION_COLUMN_WIDTH : 0;
+    const totalWidth = fixedLayout ? Object.values(renderedWidths).reduce((sum, width) => sum + width, 0)
+        + selectWidth + actionsWidth : fittedWidth;
 
     useLayoutEffect(() => {
-        if (!hasActionDefs) return;
+        if (!hasActionDefs && !props.fitToWidth) return;
         const viewport = scrollRef.current;
         if (!viewport) return;
-        const updateWidth = () => setViewportWidth(viewport.clientWidth);
+        const updateWidth = () => {
+            const scrollbarWidth = viewport.offsetWidth - viewport.clientWidth;
+            setViewportWidth(viewport.getBoundingClientRect().width - scrollbarWidth);
+        };
         updateWidth();
         const observer = new ResizeObserver(updateWidth);
         observer.observe(viewport);
         return () => observer.disconnect();
-    }, [hasActionDefs]);
+    }, [hasActionDefs, props.fitToWidth]);
 
     useLayoutEffect(() => {
         const previous = store.claimView(viewId, stateKey);
@@ -1036,11 +1122,11 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
         if (sort !== null && sortIdx >= 0) {
             const sortType = columns[sortIdx].sortType;
             const direction = sort.ascending ? 1 : -1;
-            const groupPrimary = props.showGroupHeaders !== false;
+            const groupPrimary = inlineGroups || props.showGroupHeaders !== false;
             sorted.sort((a, b) => {
                 if (groupPrimary) {
                     const groupCmp = a.group.localeCompare(b.group);
-                    if (groupCmp !== 0) return groupCmp;
+                    if (groupCmp !== 0) return props.inlineGroupColumn ? groupCmp * direction : groupCmp;
                 }
                 const cellCmp = compareCells(sortType, a.cells[sortIdx], b.cells[sortIdx]);
                 if (cellCmp !== 0) return cellCmp * direction;
@@ -1050,7 +1136,7 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
             });
             return sorted;
         }
-        if (props.sorted !== false) {
+        if (props.sorted !== false && props.preserveRowOrder !== true) {
             sorted.sort((a, b) => {
                 const groupCmp = a.group.localeCompare(b.group);
                 if (groupCmp !== 0) return groupCmp;
@@ -1058,13 +1144,74 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
             });
         }
         return sorted;
-    }, [rows, props.sorted, columns, sort, stateKey, store, revision]);
+    }, [rows, props.sorted, props.preserveRowOrder, inlineGroups, props.inlineGroupColumn, props.showGroupHeaders, columns, sort, stateKey, store, revision]);
 
-    const filteredRows = useMemo(() => {
+    const filteredRootRows = useMemo(() => {
         const needle = filter.trim().toLowerCase();
         if (needle === "") return orderedRows;
         return orderedRows.filter(row => row.cells.some(cell => cell.toLowerCase().includes(needle)));
     }, [orderedRows, filter]);
+
+    const filteredRows = useMemo(() => {
+        if (!props.rowChildren) return filteredRootRows;
+        const result: TableRow[] = [];
+        const append = (row: TableRow) => {
+            result.push(row);
+            if (!props.expandedRowKeys?.has(row.key)) return;
+            for (const child of props.rowChildren?.get(row.key) ?? []) append(child);
+        };
+        for (const row of filteredRootRows) append(row);
+        return result;
+    }, [filteredRootRows, props.expandedRowKeys, props.rowChildren]);
+
+    const rowIndexByKey = useMemo(() => {
+        const result = new Map<string, number>();
+        filteredRows.forEach((row, index) => result.set(row.key, index));
+        return result;
+    }, [filteredRows]);
+
+    const firstInGroupByKey = useMemo(() => {
+        const result = new Map<string, boolean>();
+        let previousGroup: string | undefined;
+        for (const row of filteredRows) {
+            const ungrouped = props.inlineGroupColumn !== undefined && !inlineGroups;
+            result.set(row.key, ungrouped || row.group !== previousGroup);
+            previousGroup = row.group;
+        }
+        return result;
+    }, [filteredRows, inlineGroups, props.inlineGroupColumn]);
+
+    const lastInGroupByKey = useMemo(() => {
+        const result = new Map<string, boolean>();
+        for (let index = 0; index < filteredRows.length; index++) {
+            const row = filteredRows[index];
+            const next = filteredRows[index + 1];
+            result.set(row.key, next === undefined || next.group !== row.group);
+        }
+        return result;
+    }, [filteredRows]);
+
+    const allFilteredSelected = selectionEnabled && filteredRootRows.length > 0
+        && filteredRootRows.every(row => selection!.selected.has(row.key));
+
+    const toggleSelection = useCallback((rowKey: string) => {
+        if (!selection || !storedRows.has(rowKey)) return;
+        const next = new Set(selection.selected);
+        if (next.has(rowKey)) next.delete(rowKey);
+        else next.add(rowKey);
+        selection.onChange(next);
+    }, [selection, storedRows]);
+
+    const toggleAllFiltered = useCallback(() => {
+        if (!selection) return;
+        const next = new Set(selection.selected);
+        if (allFilteredSelected) {
+            for (const row of filteredRootRows) next.delete(row.key);
+        } else {
+            for (const row of filteredRootRows) next.add(row.key);
+        }
+        selection.onChange(next);
+    }, [allFilteredSelected, filteredRootRows, selection]);
 
     const selectedTable = selectedTableRef.current;
     const tableChanged = selectedTable?.tableId !== tableId || selectedTable?.stateKey !== stateKey || selectedTable?.viewId !== viewId;
@@ -1084,17 +1231,31 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
         const items: UcxTableItem[] = [];
         let previousGroup: string | undefined;
         for (const row of filteredRows) {
-            if (props.showGroupHeaders !== false && row.group !== "" && previousGroup !== row.group) {
+            const child = !storedRows.has(row.key);
+            if (!child && props.inlineGroups !== true && props.showGroupHeaders !== false && row.group !== "" && previousGroup !== row.group) {
                 items.push({key: `group:${row.key}`, kind: "group", group: row.group});
             }
-            items.push({key: `row:${row.key}`, kind: "row", rowKey: row.key});
-            previousGroup = row.group;
+            items.push({key: `row:${row.key}`, kind: "row", rowKey: row.key, child});
+            if (!child) previousGroup = row.group;
         }
-        if (filteredRows.length === 0) items.push({key: "empty", kind: "empty"});
+        if (filteredRootRows.length === 0) items.push({key: "empty", kind: "empty"});
         if (trailingAction) items.push({key: "trailing", kind: "trailing"});
         return items;
-    }, [filteredRows, props.showGroupHeaders, Boolean(trailingAction)]);
+    }, [filteredRows, storedRows, props.inlineGroups, props.showGroupHeaders, Boolean(trailingAction)]);
     const virtualization = useUcxTableVirtualization(tableItems, scrollRef, bodyRef);
+    useLayoutEffect(() => {
+        const pending = pendingInputFocusRef.current;
+        if (!pending) return;
+        const row = bodyRef.current?.querySelector<HTMLTableRowElement>(`[data-row-key="${CSS.escape(pending.rowKey)}"]`);
+        const controls = row?.cells[pending.cellIndex]?.querySelectorAll<HTMLElement>(
+            "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)"
+        );
+        const input = controls?.[pending.controlIndex ?? 0];
+        if (!input) return;
+        pendingInputFocusRef.current = null;
+        input.focus({preventScroll: true});
+        if (input instanceof HTMLInputElement) input.select();
+    }, [revision, virtualization.visible]);
     const restoredStateRef = useRef<string | null>(null);
     useLayoutEffect(() => {
         if (!loaded || restoredStateRef.current === stateKey) return;
@@ -1107,8 +1268,8 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
     }, [loaded, stateKey, store, virtualization.updateViewport]);
 
     useEffect(() => {
-        store.setStats(stateKey, {filtered: filteredRows.length, total: orderedRows.length, loaded});
-    }, [filteredRows.length, orderedRows.length, stateKey, store, tableId, loaded]);
+        store.setStats(stateKey, {filtered: filteredRootRows.length, total: orderedRows.length, loaded});
+    }, [filteredRootRows.length, orderedRows.length, stateKey, store, tableId, loaded]);
 
     const toggleSort = useCallback((columnKey: string) => {
         const current = store.sortFor(stateKey);
@@ -1168,6 +1329,14 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
         }
     }, [filteredRows, props, tableId]);
 
+    const focusSelected = useCallback(() => {
+        const key = selectedKeyRef.current;
+        if (key !== null) virtualization.scrollToRow(key);
+        requestAnimationFrame(() => {
+            rootRef.current?.focus({preventScroll: true});
+        });
+    }, [virtualization.scrollToRow]);
+
     const triggerActionByShortcut = useCallback((shortcut: string, rawKey?: string) => {
         if (shortcut === "") return false;
         const selected = selectedKeyRef.current != null
@@ -1209,61 +1378,83 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
     }, [actionDefs, filteredRows, groupAction, props, tableId, trailingAction]);
 
     const startColumnResize = useCallback((columnKey: string, event: React.PointerEvent<HTMLDivElement>) => {
+        if (!event.isPrimary || event.button !== 0) return;
         event.preventDefault();
         event.stopPropagation();
         const handle = event.currentTarget;
         const cell = handle.parentElement;
         const table = handle.closest("table");
-        if (!(cell instanceof HTMLElement) || !(table instanceof HTMLTableElement)) return;
-        const colElement = table.querySelector<HTMLTableColElement>(`col[data-col-key="${CSS.escape(columnKey)}"]`);
-        if (!colElement) return;
-        handle.setPointerCapture(event.pointerId);
+        const scroll = scrollRef.current;
+        if (!cell || !table || !scroll) return;
+        const pointerId = event.pointerId;
+        handle.setPointerCapture(pointerId);
+        const startWidths = {...fixedWidths};
+        for (const col of table.querySelectorAll<HTMLTableColElement>("col[data-col-key]")) {
+            const key = col.dataset.colKey;
+            if (key !== undefined) startWidths[key] = col.getBoundingClientRect().width;
+        }
+        const start = cell.getBoundingClientRect();
+        startWidths[columnKey] = start.width;
+        const leading = table.querySelector("col.streamed-table-select-col")?.getBoundingClientRect().width ?? 0;
+        const trailing = table.querySelector("col.streamed-table-actions-col")?.getBoundingClientRect().width ?? 0;
+        const scrollStart = scroll.scrollLeft;
         const startX = event.clientX;
-        const startConfigured = widths[columnKey];
-        const startRendered = cell.getBoundingClientRect().width;
-        const gain = Math.max(0.25, startRendered / startConfigured);
-        let applied = startConfigured;
-        setDragColumn(columnKey);
-        const onMove = (moveEvent: PointerEvent) => {
-            const target = Math.max(UCX_MIN_COLUMN_WIDTH, startRendered + (moveEvent.clientX - startX));
-            if (hasActionDefs) {
-                const otherWidth = dataWidth - startConfigured;
-                const availableWidth = (scrollRef.current?.clientWidth ?? 0) - UCX_ACTION_COLUMN_WIDTH;
-                const fitsWithoutStretching = target + otherWidth >= availableWidth;
+        const columnLeft = start.left - scroll.getBoundingClientRect().left + scrollStart;
+        let pointerX = startX;
+        let applied = start.width;
+        let moved = false;
+        const update = () => {
+            const target = Math.max(UCX_MIN_COLUMN_WIDTH, Math.round(start.width + pointerX - startX + scroll.scrollLeft - scrollStart));
+            if (Math.abs(target - applied) >= 0.5) {
                 applied = target;
-                if (!fitsWithoutStretching && otherWidth > 0) {
-                    applied = Math.max(UCX_MIN_COLUMN_WIDTH, target * otherWidth / (availableWidth - target));
-                }
-            } else {
-                for (let i = 0; i < 4; i++) {
-                    const rendered = cell.getBoundingClientRect().width;
-                    const error = target - rendered;
-                    if (Math.abs(error) < 0.5) break;
-                    applied = Math.max(UCX_MIN_COLUMN_WIDTH, applied + error / gain);
-                    colElement.style.width = `${applied}px`;
-                }
+                moved = true;
+                setManualLayout({view: widthView, widths: {...startWidths, [columnKey]: applied}, leading, trailing});
             }
-            setUserColumnWidth(columnKey, applied);
-            setWidthRevision(value => value + 1);
+            setResizeGuide(columnLeft + applied - scroll.scrollLeft);
         };
-        const onUp = () => {
-            if (handle.hasPointerCapture(event.pointerId)) {
-                handle.releasePointerCapture(event.pointerId);
+        const finish = () => {
+            window.removeEventListener("pointermove", onMove, true);
+            window.removeEventListener("pointerup", onEnd, true);
+            window.removeEventListener("pointercancel", onEnd, true);
+            window.removeEventListener("blur", finish);
+            scroll.removeEventListener("scroll", update);
+            if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+            if (moved) {
+                setUserColumnWidth(columnKey, applied);
+                setWidthRevision(value => value + 1);
             }
-            handle.removeEventListener("pointermove", onMove);
-            handle.removeEventListener("pointerup", onUp);
-            handle.removeEventListener("pointercancel", onUp);
-            setDragColumn(null);
+            setResizeGuide(null);
         };
-        handle.addEventListener("pointermove", onMove);
-        handle.addEventListener("pointerup", onUp);
-        handle.addEventListener("pointercancel", onUp);
-    }, [widths, dataWidth, hasActionDefs]);
+        const onMove = (moveEvent: PointerEvent) => {
+            if (moveEvent.pointerId !== pointerId) return;
+            if ((moveEvent.buttons & 1) === 0) {
+                finish();
+                return;
+            }
+            pointerX = moveEvent.clientX;
+            update();
+        };
+        const onEnd = (endEvent: PointerEvent) => {
+            if (endEvent.pointerId === pointerId) finish();
+        };
+        setResizeGuide(columnLeft + applied - scrollStart);
+        window.addEventListener("pointermove", onMove, true);
+        window.addEventListener("pointerup", onEnd, true);
+        window.addEventListener("pointercancel", onEnd, true);
+        window.addEventListener("blur", finish);
+        scroll.addEventListener("scroll", update);
+    }, [fixedWidths, widthView]);
 
     const resetColumnWidth = useCallback((columnKey: string) => {
         resetUserColumnWidth(columnKey);
+        setManualLayout(previous => {
+            if (previous?.view !== widthView) return previous;
+            const next = {...previous.widths};
+            delete next[columnKey];
+            return {...previous, widths: next};
+        });
         setWidthRevision(value => value + 1);
-    }, []);
+    }, [widthView]);
 
     const closeRowMenu = useCallback(() => {
         setMenuRowKey(null);
@@ -1318,7 +1509,7 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
 
     const rowMenuEntries = useMemo((): ActionEntry<TableRow, undefined>[] => {
         if (menuRowKey === null) return [];
-        const row = store.rowsFor(tableId).get(menuRowKey);
+        const row = rowMap.get(menuRowKey);
         if (!row || !row.actions || row.actions.length === 0) return [];
         const entries: ActionEntry<TableRow, undefined>[] = [];
         for (const def of actionDefs) {
@@ -1352,7 +1543,7 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
             });
         }
         return entries;
-    }, [actionDefs, menuRowKey, props, store, tableId]);
+    }, [actionDefs, menuRowKey, props, rowMap]);
 
     useEffect(() => {
         if (menuRenderTick === 0) return;
@@ -1364,13 +1555,15 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
         const handler: UcxTableViewHandler = {
             activate: activateSelection,
             focus: () => rootRef.current?.focus({preventScroll: true}),
+            focusSelected,
         };
         store.registerView(stateKey, handler);
         return () => store.unregisterView(stateKey, handler);
-    }, [activateSelection, stateKey, store]);
+    }, [activateSelection, focusSelected, stateKey, store]);
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented) return;
             const root = rootRef.current;
             if (!root) return;
             const browser = root.closest("[data-ucx-browser]");
@@ -1378,8 +1571,104 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                 && event.target.dataset.ucxTableFilter === stateKey
                 && (browser == null || browser.contains(event.target));
             if (!regionContains(root) && !filterFocused) return;
+            if (props.navigateInputs && event.target instanceof HTMLElement
+                && root.contains(event.target) && !filterFocused
+                && event.target.closest("td") !== null
+                && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                const target = event.target;
+                const cell = target.closest("td");
+                const row = cell?.closest<HTMLElement>("[data-row-key]");
+                const rowKey = row?.getAttribute("data-row-key");
+                if (!cell || !row || !rowKey) {
+                    if (event.key === "Escape" && props.onNavigateInputsEscape) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        props.onNavigateInputsEscape();
+                    }
+                    return;
+                }
+                const controls = Array.from(cell.querySelectorAll<HTMLElement>(
+                    "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)"
+                ));
+                const controlIndex = Math.max(0, controls.indexOf(target));
+                const isTextInput = target instanceof HTMLInputElement && target.type !== "number";
+                if (props.navigateInputsHorizontal &&
+                    (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+                    if (isTextInput) {
+                        const start = target.selectionStart;
+                        const end = target.selectionEnd;
+                        if (start !== null && end !== null) {
+                            if (event.key === "ArrowLeft" && (start !== 0 || end !== 0)) return;
+                            if (event.key === "ArrowRight" && (start !== target.value.length || end !== target.value.length)) return;
+                        }
+                    }
+                    const rowControls = Array.from(row.querySelectorAll<HTMLElement>(
+                        "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)"
+                    ));
+                    const index = rowControls.indexOf(target);
+                    const next = rowControls[index + (event.key === "ArrowRight" ? 1 : -1)];
+                    if (!next) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    next.focus({preventScroll: true});
+                    return;
+                }
+                if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    if (!(target instanceof HTMLInputElement)) return;
+                    event.preventDefault();
+                    const index = filteredRows.findIndex(row => row.key === rowKey);
+                    const next = filteredRows[index + (event.key === "ArrowDown" ? 1 : -1)];
+                    if (!next) return;
+                    pendingInputFocusRef.current = {rowKey: next.key, cellIndex: cell.cellIndex, controlIndex};
+                    selectedKeyRef.current = next.key;
+                    store.setSelected(stateKey, next.key);
+                    virtualization.scrollToRow(next.key);
+                    return;
+                }
+                if (event.key === "Enter" && !(target instanceof HTMLSelectElement)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const index = filteredRows.findIndex(row => row.key === rowKey);
+                    const next = filteredRows[index + 1];
+                    if (!next) {
+                        props.onNavigateInputsEnd?.();
+                        return;
+                    }
+                    pendingInputFocusRef.current = {rowKey: next.key, cellIndex: cell.cellIndex, controlIndex};
+                    selectedKeyRef.current = next.key;
+                    store.setSelected(stateKey, next.key);
+                    virtualization.scrollToRow(next.key);
+                    return;
+                }
+                if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    props.onNavigateInputsEscape?.();
+                    return;
+                }
+            }
             if (isEditableTarget(event.target) && !filterFocused) return;
             if (menuOpenRefState.current) return;
+
+            if (!filterFocused && event.target instanceof HTMLElement &&
+                event.target.closest("button, a[href], [role='button']")) return;
+
+            if (!filterFocused && !isEditableTarget(event.target) &&
+                (event.key === "Delete" || event.key === "Backspace") &&
+                !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (props.onRowDelete) {
+                    const selected = selectedKeyRef.current != null
+                        ? filteredRows.find(row => row.key === selectedKeyRef.current)
+                        : undefined;
+                    if (selected) {
+                        props.onRowDelete({tableId, rowKey: selected.key, row: selected});
+                    }
+                }
+                return;
+            }
+
             if (filterFocused && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 
             const movementKeys = ["j", "k", "ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"];
@@ -1414,7 +1703,16 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                 return;
             }
 
-            if (event.key === "Enter") {
+            if (event.key === " " && selectionEnabled) {
+                event.preventDefault();
+                const selected = selectedKeyRef.current != null
+                    ? filteredRows.find(row => row.key === selectedKeyRef.current)
+                    : undefined;
+                if (selected) toggleSelection(selected.key);
+                return;
+            }
+
+            if (event.key === "Enter" || (event.key === " " && props.activateOnSpace === true)) {
                 event.preventDefault();
                 activateSelection();
                 return;
@@ -1436,11 +1734,32 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
 
         document.addEventListener("keydown", onKeyDown);
         return () => document.removeEventListener("keydown", onKeyDown);
-    }, [activateSelection, moveSelection, openMenuForSelection, stateKey, store, triggerActionByShortcut]);
+    }, [
+        activateSelection,
+        props.activateOnSpace,
+        props.navigateInputs,
+        props.navigateInputsHorizontal,
+        props.onNavigateInputsEnd,
+        props.onNavigateInputsEscape,
+        props.onRowDelete,
+        filteredRows,
+        moveSelection,
+        openMenuForSelection,
+        selectionEnabled,
+        stateKey,
+        store,
+        toggleSelection,
+        triggerActionByShortcut,
+        virtualization.scrollToRow,
+    ]);
 
     const emptyMessage = props.emptyMessage ?? "No resources found.";
-    const colCount = columns.length + (hasActionDefs ? 1 : 0);
+    const colCount = columns.length + (selectionEnabled ? 1 : 0) + (hasActionDefs ? 1 : 0);
     const filterActive = filter.trim() !== "";
+    const selectedRowVisible = selectedKey !== null && virtualization.visible.some(index => {
+        const item = tableItems[index];
+        return item?.kind === "row" && item.rowKey === selectedKey;
+    });
     const emptyRowContent = !loaded ?
         <span className="streamed-table-loading">
             <UcxSpinner size={16} />
@@ -1453,16 +1772,44 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
 
     return <div
         ref={rootRef}
-        tabIndex={-1}
+        tabIndex={0}
+        role="grid"
+        aria-multiselectable={selectionEnabled ? true : undefined}
+        aria-activedescendant={selectedRowVisible ? ucxTableRowDomId(tableId, selectedKey!) : undefined}
+        onPointerDownCapture={event => {
+            if (event.target instanceof HTMLElement &&
+                event.target.closest("button, input, select, textarea, a[href], [contenteditable='true']")) return;
+            pointerFocusRef.current = true;
+        }}
+        onFocus={event => {
+            if (event.target !== event.currentTarget) return;
+            if (pointerFocusRef.current) {
+                pointerFocusRef.current = false;
+                return;
+            }
+            const key = selectedKeyRef.current;
+            if (key !== null) virtualization.scrollToRow(key);
+        }}
+        onBlur={event => {
+            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+            pointerFocusRef.current = false;
+        }}
         className={UcxStreamedTableClass}
         data-ucx-table={tableId}
         data-has-actions={hasActionDefs ? "true" : undefined}
+        data-has-selection={selectionEnabled ? "true" : undefined}
+        data-inline-groups={inlineGroups ? "true" : undefined}
+        data-density={props.density}
+        data-manual-widths={fixedWidths ? "true" : undefined}
+        data-fit-to-width={props.fitToWidth ? "true" : undefined}
+        data-resizing={resizeGuide !== null ? "true" : undefined}
         style={{
             "--ucx-table-width": dataWidth === 0 ? "100%" : `${totalWidth}px`,
             "--ucx-table-header-height": `${virtualization.headerHeight}px`,
         } as React.CSSProperties}
     >
         <div className="streamed-table-frame">
+            {resizeGuide !== null ? <div className="streamed-table-resize-guide" style={{left: resizeGuide}} aria-hidden="true" /> : null}
             <div
                 className="streamed-table-scroll"
                 ref={scrollRef}
@@ -1470,20 +1817,38 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                     scrollTopRef.current = ev.currentTarget.scrollTop;
                     virtualization.updateViewport();
                 }}
-                onMouseDown={() => rootRef.current?.focus({preventScroll: true})}
+                onMouseDown={event => {
+                    if (event.target instanceof HTMLElement &&
+                        event.target.closest("button, input, select, textarea, a[href], [contenteditable='true']")) return;
+                    if (document.activeElement === rootRef.current) return;
+                    pointerFocusRef.current = true;
+                    rootRef.current?.focus({preventScroll: true});
+                }}
             >
-            <Table tableType="presentation" aria-role="grid">
+            <Table tableType="presentation" aria-role="presentation">
                 <colgroup>
+                    {selectionEnabled ? <col className="streamed-table-select-col" style={{width: `${selectWidth}px`}} /> : null}
                     {columns.map(col => <col key={col.key} data-col-key={col.key} style={{width: `${renderedWidths[col.key]}px`}} />)}
-                    {hasActionDefs ? <col className="streamed-table-actions-col" style={{width: `${UCX_ACTION_COLUMN_WIDTH}px`}} /> : null}
+                    {hasActionDefs ? <col className="streamed-table-actions-col" style={{width: `${actionsWidth}px`}} /> : null}
                 </colgroup>
                 <TableHeader>
-                    <UiTableRow>
+                    <UiTableRow role="row">
+                        {selectionEnabled ? <TableHeaderCell role="columnheader">
+                            <div className="streamed-table-select-header">
+                                <Checkbox
+                                    size={15}
+                                    checked={allFilteredSelected}
+                                    onChange={toggleAllFiltered}
+                                    onClick={event => event.stopPropagation()}
+                                    handleWrapperClick={toggleAllFiltered}
+                                    aria-label="Select all matching rows"
+                                />
+                            </div>
+                        </TableHeaderCell> : null}
                         {columns.map(col => {
-                            const sort = store.sortFor(stateKey);
                             const isSortColumn = sort !== null && sort.columnKey === col.key;
-                            return <TableHeaderCell key={col.key}>
-                                <span
+                            return <TableHeaderCell key={col.key} role="columnheader" textAlign={col.alignment}>
+                                {props.sorted === false ? <span>{col.label}</span> : <span
                                     className="streamed-table-header-label"
                                     data-sort-active={isSortColumn ? "true" : undefined}
                                     tabIndex={0}
@@ -1511,10 +1876,9 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                                         /> :
                                         null
                                     }
-                                </span>
+                                </span>}
                                 <div
                                     className="streamed-table-resize-handle"
-                                    data-dragging={dragColumn === col.key}
                                     onPointerDown={event => startColumnResize(col.key, event)}
                                     onDoubleClick={event => {
                                         event.stopPropagation();
@@ -1526,7 +1890,7 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                             </TableHeaderCell>;
                         })}
                         {hasActionDefs ?
-                            <TableHeaderCell>
+                            <TableHeaderCell role="columnheader">
                                 <div className="streamed-table-actions-header" />
                             </TableHeaderCell> :
                             null
@@ -1543,18 +1907,18 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                                 <td colSpan={colCount} style={{height: gap}} />
                             </tr> : null}
                             {item.kind === "empty" ?
-                                <UiTableRow data-ucx-virtual-key={item.key}>
-                                    <TableCell colSpan={colCount}>
+                                <UiTableRow data-ucx-virtual-key={item.key} role="row">
+                                    <TableCell role="gridcell" colSpan={colCount}>
                                         {emptyRowContent}
                                     </TableCell>
                                 </UiTableRow> :
                                 null
                             }
                             {item.kind === "group" ?
-                                <UiTableRow className="group-row" data-ucx-virtual-key={item.key}>
-                                    <TableCell colSpan={columns.length + (hasActionDefs ? 1 : 0)}>
+                                <UiTableRow className="group-row" data-ucx-virtual-key={item.key} height={props.rowHeight} role="row">
+                                    <TableCell role="gridcell" colSpan={colCount}>
                                         <span className="group-row-inner">
-                                            <span className="group-row-label">{item.group}</span>
+                                            <span className="group-row-label">{props.renderGroupHeader ? props.renderGroupHeader(item.group) : item.group}</span>
                                             {groupAction ?
                                                 <span className="group-row-action">
                                                     <IconButton
@@ -1578,14 +1942,18 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                                 const row = rowMap.get(item.rowKey)!;
                                 const hasActions = (row.actions?.length ?? 0) > 0;
                                 const isSelected = selectedKey === row.key;
+                                const ariaSelected = selectionEnabled ? selection!.selected.has(row.key) : isSelected;
+                                const isFirstInGroup = firstInGroupByKey.get(row.key) === true;
                                 return <UiTableRow
                                     key={row.key}
                                     data-row-key={row.key}
+                                    id={ucxTableRowDomId(tableId, row.key)}
+                                    height={props.rowHeight}
                                     data-ucx-virtual-key={item.key}
                                     data-selected={isSelected}
+                                    data-first-in-group={isFirstInGroup ? "true" : undefined}
                                     role="row"
-                                    aria-selected={isSelected}
-                                    tabIndex={isSelected ? 0 : -1}
+                                    aria-selected={ariaSelected}
                                     highlightOnHover
                                     highlighted={isSelected}
                                     onClick={() => store.setSelected(stateKey, row.key)}
@@ -1596,10 +1964,40 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                                         openRowMenu(row, event.clientX, event.clientY);
                                     } : undefined}
                                 >
-                                    {columns.map((col, cellIdx) =>
-                                        col.copy === true ?
-                                            <TableCell key={col.key} role="gridcell" style={{position: "relative"}}>
-                                                {row.cells[cellIdx]}
+                                    {selectionEnabled ? <TableCell role="gridcell">
+                                        {!item.child ? <div className="streamed-table-select-cell" onClick={event => event.stopPropagation()}>
+                                            <Checkbox
+                                                size={15}
+                                                checked={selection!.selected.has(row.key)}
+                                                onClick={event => event.stopPropagation()}
+                                                handleWrapperClick={() => {
+                                                    store.setSelected(stateKey, row.key);
+                                                    toggleSelection(row.key);
+                                                }}
+                                                onChange={() => {
+                                                    store.setSelected(stateKey, row.key);
+                                                    toggleSelection(row.key);
+                                                }}
+                                                aria-label={`Select ${row.cells[0] ?? row.key}`}
+                                            />
+                                        </div> : null}
+                                    </TableCell> : null}
+                                    {columns.map((col, cellIdx) => {
+                                        const cell = row.cells[cellIdx] ?? "";
+                                        const content = props.renderCell
+                                            ? props.renderCell({
+                                                row,
+                                                column: col,
+                                                cell,
+                                                cellIndex: cellIdx,
+                                                rowIndex: rowIndexByKey.get(row.key) ?? 0,
+                                                isFirstInGroup,
+                                                isLastInGroup: lastInGroupByKey.get(row.key) === true,
+                                            })
+                                            : cell;
+                                        return col.copy === true ?
+                                            <TableCell key={col.key} role="gridcell" textAlign={col.alignment} style={{position: "relative"}}>
+                                                {content}
                                                 {cellIdx === 0 && row.busy ? <UcxSpinner size={12} margin="0 0 0 6px" /> : null}
                                                 <button
                                                     className="streamed-table-copy-button"
@@ -1608,22 +2006,22 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                                                     tabIndex={-1}
                                                     onClick={event => {
                                                         event.stopPropagation();
-                                                        copyToClipboard(row.cells[cellIdx]);
+                                                        copyToClipboard(cell);
                                                     }}
                                                 >
                                                     <Icon name="heroDocumentDuplicate" size={14} />
                                                 </button>
                                             </TableCell> :
-                                            <TableCell key={col.key} role="gridcell">
-                                                {row.cells[cellIdx]}
+                                            <TableCell key={col.key} role="gridcell" textAlign={col.alignment}>
+                                                {content}
                                                 {cellIdx === 0 && row.busy ? <UcxSpinner size={12} margin="0 0 0 6px" /> : null}
-                                            </TableCell>
-                                    )}
+                                            </TableCell>;
+                                    })}
                                     {hasActions ?
                                         <TableCell role="gridcell">
                                             <div className="streamed-table-actions-cell">
                                                 <button
-                                                    className="streamed-table-actions-button"
+                                                    className={`streamed-table-actions-button ${UcxTableIconButtonClass}`}
                                                     title="Row actions"
                                                     tabIndex={-1}
                                                     onClick={event => {
@@ -1644,8 +2042,9 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                                     className="trailing-action-row"
                                     data-row-key="ucx-trailing-action"
                                     data-ucx-virtual-key={item.key}
+                                    role="row"
                                 >
-                                    <TableCell colSpan={colCount}>
+                                    <TableCell role="gridcell" colSpan={colCount}>
                                         <span className="trailing-action-cell">
                                             <Button
                                                 color={(trailingAction.color as any) ?? "secondaryMain"}
@@ -1676,18 +2075,20 @@ export const UcxStreamedTable: React.FunctionComponent<UcxStreamedTableProps> = 
                 </tbody>
             </Table>
             </div>
-            <UcxTableShortcutGuide
+            {props.showControls !== false ? <UcxTableShortcutGuide
                 actionDefs={actionDefs}
                 groupAction={groupAction}
+                selectionEnabled={selectionEnabled}
                 tableRef={rootRef}
-            />
+                rows={props.shortcutGuide}
+            /> : null}
         </div>
         {menuRowKey !== null && rowMenuEntries.length > 0 ?
             <ActionMenu
                 key={menuRowKey}
                 actions={rowMenuEntries}
                 selected={(() => {
-                    const row = store.rowsFor(tableId).get(menuRowKey);
+                    const row = rowMap.get(menuRowKey);
                     return row ? [row] : [];
                 })()}
                 callbacks={undefined}
@@ -1782,7 +2183,7 @@ const UcxTableShortcutGuideClass = injectStyle("ucx-table-shortcut-guide", key =
         gap: 4px 16px;
         min-width: 0;
         max-width: 100%;
-        max-height: 18px;
+        max-height: 40px;
         overflow: hidden;
     }
 
@@ -1819,27 +2220,33 @@ function UcxTableShortcutGuideRow({keys, action}: {keys: string[]; action: strin
     </div>;
 }
 
-function UcxTableShortcutGuide({actionDefs, groupAction, tableRef}: {
+function UcxTableShortcutGuide({actionDefs, groupAction, selectionEnabled, tableRef, rows: overrideRows}: {
     actionDefs: UcxTableActionDef[];
     groupAction?: UcxTableActionDef;
+    selectionEnabled?: boolean;
     tableRef: React.RefObject<HTMLDivElement | null>;
+    rows?: UcxTableShortcutGuideItem[];
 }): React.ReactNode {
-    const rows: {keys: string[]; action: string}[] = [
+    const rows: UcxTableShortcutGuideItem[] = overrideRows ?? [
         {keys: ["↑", "↓", "j", "k"], action: "Move selection"},
         {keys: ["Enter"], action: "Open"},
     ];
-    if (actionDefs.length > 0) rows.push({keys: ["x"], action: "Row actions"});
-    const builtIn = new Set(["j", "k", "g", "G", "x", "/"]);
-    for (const def of actionDefs) {
-        if (def.shortcut && def.shortcut !== "" && !builtIn.has(def.shortcut.toLowerCase())) {
-            rows.push({keys: def.shortcut === "Delete" && isLikelyMac ? ["⌘⌫"] : [def.shortcut], action: def.label});
+    if (overrideRows === undefined) {
+        if (selectionEnabled) rows.push({keys: ["Space"], action: "Select"});
+        if (actionDefs.length > 0) rows.push({keys: ["x"], action: "Row actions"});
+        const builtIn = new Set(["j", "k", "g", "G", "x", "/"]);
+        for (const def of actionDefs) {
+            if (def.shortcut && def.shortcut !== "" && !builtIn.has(def.shortcut.toLowerCase())) {
+                rows.push({keys: def.shortcut === "Delete" && isLikelyMac ? ["⌘⌫"] : [def.shortcut], action: def.label});
+            }
         }
-    }
-    if (groupAction?.shortcut && groupAction.shortcut !== "" && !builtIn.has(groupAction.shortcut.toLowerCase())) {
-        rows.push({keys: [groupAction.shortcut], action: groupAction.label});
+        if (groupAction?.shortcut && groupAction.shortcut !== "" && !builtIn.has(groupAction.shortcut.toLowerCase())) {
+            rows.push({keys: [groupAction.shortcut], action: groupAction.label});
+        }
     }
     return <div
         className={UcxTableShortcutGuideClass}
+        aria-hidden="true"
         onMouseDown={() => tableRef.current?.focus({preventScroll: true})}
     >
         <div className="shortcut-guide-items">
@@ -2073,6 +2480,7 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
     }
 
     ${k} .streamed-table-frame {
+        position: relative;
         display: flex;
         flex-direction: column;
         flex: 1;
@@ -2085,8 +2493,13 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
     ${k} .streamed-table-scroll {
         overflow: auto;
         overflow-anchor: none;
+        overscroll-behavior: none;
         flex: 1;
         min-height: 0;
+    }
+
+    ${k}[data-fit-to-width="true"] .streamed-table-scroll {
+        overflow-x: hidden;
     }
 
     ${k} .streamed-table-loading {
@@ -2131,6 +2544,10 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
         box-shadow: 0 1px 0 var(--borderColor);
     }
 
+    ${k} .streamed-table-scroll tbody tr {
+        scroll-margin-top: var(--ucx-table-header-height);
+    }
+
     ${k} tr.group-row {
         position: sticky;
         top: var(--ucx-table-header-height);
@@ -2144,8 +2561,8 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
     }
     
     html.dark ${k} {
-        --browserActiveRow: var(--blue-90);
-        --browserHoverRow: var(--blue-80);
+        --browserActiveRow: var(--gray-90);
+        --browserHoverRow: #31363D;
         --tableBackground: #282c34;
     }
 
@@ -2165,10 +2582,19 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
         background-color: var(--browserActiveRow);
     }
 
+    ${k} .streamed-table-scroll tr:focus,
+    ${k} .streamed-table-scroll tr:focus-visible {
+        outline: none;
+    }
+
     ${k} tr.group-row > td {
         background: var(--tableBackground, var(--blue-10));
         font-weight: 600;
         font-size: 13px;
+        box-shadow: inset 0 1px 0 var(--borderColor), 0 1px 0 var(--borderColor);
+    }
+
+    ${k} tbody > tr.group-row:first-child > td {
         box-shadow: 0 1px 0 var(--borderColor);
     }
 
@@ -2222,7 +2648,8 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
         min-width: 100%;
     }
 
-    ${k}[data-has-actions="true"] .streamed-table-scroll table {
+    ${k}[data-has-actions="true"] .streamed-table-scroll table,
+    ${k}[data-manual-widths="true"] .streamed-table-scroll table {
         min-width: 0;
     }
 
@@ -2255,7 +2682,7 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
         position: absolute;
         top: 0;
         right: 0;
-        width: 5px;
+        width: 12px;
         height: 100%;
         cursor: col-resize;
         touch-action: none;
@@ -2266,13 +2693,89 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
         content: "";
         position: absolute;
         top: 0;
-        left: -3px;
-        width: 3px;
+        right: 0;
+        width: 2px;
         height: 100%;
+        pointer-events: none;
     }
 
-    ${k} .streamed-table-resize-handle[data-dragging="true"] {
+    ${k}:not([data-resizing]) .streamed-table-resize-handle:hover::after {
         background: var(--primaryMain);
+    }
+
+    ${k}[data-resizing] .streamed-table-frame {
+        cursor: col-resize;
+        user-select: none;
+    }
+
+    ${k} .streamed-table-resize-guide {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 1px;
+        z-index: 4;
+        background: var(--primaryMain);
+        pointer-events: none;
+    }
+
+    ${k} .streamed-table-select-col {
+        width: ${UCX_SELECT_COLUMN_WIDTH}px;
+    }
+
+    ${k} .streamed-table-select-header {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    ${k} th:has(> .streamed-table-select-header) {
+        width: ${UCX_SELECT_COLUMN_WIDTH}px;
+        min-width: ${UCX_SELECT_COLUMN_WIDTH}px;
+        padding: 0 !important;
+        text-align: center;
+    }
+
+    ${k} .streamed-table-select-header > div {
+        margin-right: 0;
+    }
+
+    ${k} td:has(> .streamed-table-select-cell) {
+        width: ${UCX_SELECT_COLUMN_WIDTH}px;
+        min-width: ${UCX_SELECT_COLUMN_WIDTH}px;
+        padding: 0 !important;
+        text-align: center;
+        vertical-align: middle;
+    }
+
+    ${k} .streamed-table-select-cell {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    ${k} .streamed-table-select-cell > div {
+        margin-right: 0;
+    }
+
+    ${k}[data-density="compact"] .streamed-table-scroll thead th {
+        height: 40px;
+        padding: 10px 8px;
+        vertical-align: middle;
+        text-align: left;
+        color: var(--textSecondary);
+        font-size: 12px;
+    }
+
+    ${k}[data-density="compact"] .streamed-table-header-label {
+        display: inline-flex;
+        align-items: center;
+        max-width: calc(100% - 5px);
+        vertical-align: middle;
+    }
+
+    ${k}[data-density="compact"] .streamed-table-scroll td {
+        padding: 3px 8px;
+        vertical-align: middle;
     }
 
     ${k} .streamed-table-actions-col {
@@ -2296,29 +2799,6 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
         display: flex;
         align-items: center;
         justify-content: center;
-    }
-
-    ${k} .streamed-table-actions-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 28px;
-        height: 28px;
-        padding: 0;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--textSecondary);
-        cursor: pointer;
-    }
-
-    ${k} .streamed-table-actions-button:hover {
-        background: var(--gray-20);
-        color: var(--textPrimary);
-    }
-
-    html.dark ${k} .streamed-table-actions-button:hover {
-        background: var(--gray-100);
     }
 
     ${k} .streamed-table-copy-button {
@@ -2354,7 +2834,18 @@ const UcxStreamedTableClass = injectStyle("ucx-streamed-table", k => `
     }
 `);
 
-const UcxTableControlsClass = injectStyle("ucx-table-controls", key => `
+export const UcxTableIconButtonClass = injectStyle("ucx-table-icon-button", k => `
+    ${k} { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--textSecondary); cursor: pointer; }
+    ${k}:hover { background: var(--gray-20); color: var(--textPrimary); }
+    html.dark ${k}:hover { background: var(--gray-100); }
+    ${k}[aria-pressed="true"], ${k}[aria-pressed="true"]:hover { color: var(--linkColor); }
+    ${k}:disabled { cursor: default; opacity: 0.45; }
+    ${k}:disabled:hover { background: transparent; color: var(--textSecondary); }
+    ${k}[aria-pressed="true"]:disabled { opacity: 1; }
+    ${k}[aria-pressed="true"]:disabled:hover { background: transparent; color: var(--linkColor); }
+`);
+
+export const UcxTableControlsClass = injectStyle("ucx-table-controls", key => `
     ${key} {
         display: flex;
         align-items: center;

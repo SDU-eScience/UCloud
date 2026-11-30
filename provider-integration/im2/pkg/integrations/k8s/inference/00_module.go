@@ -139,6 +139,11 @@ func Init() {
 	initCli()
 	inferenceCfg := &shared.ServiceConfig.Compute.Inference
 	if !inferenceCfg.Enabled {
+		if util.DevelopmentModeEnabled() {
+			inferenceModelCatalogLoad()
+			orcapi.InferenceUsageBreakdownProvider.Handler(inferenceHandleUsageBreakdown)
+			orcapi.InferenceUsageBreakdownSeedProvider.Handler(inferenceHandleUsageBreakdownSeed)
+		}
 		return
 	}
 
@@ -387,12 +392,18 @@ func Init() {
 		return util.Empty{}, nil
 	})
 
+	orcapi.InferenceUsageBreakdownProvider.Handler(inferenceHandleUsageBreakdown)
+	if util.DevelopmentModeEnabled() {
+		orcapi.InferenceUsageBreakdownSeedProvider.Handler(inferenceHandleUsageBreakdownSeed)
+	}
+
 	inferenceGlobals.Product = apm.ProductV2{
 		Type: apm.ProductTypeCInference,
 		Category: apm.ProductCategory{
-			Name:        "inference",
-			Provider:    cfg.Provider.Id,
-			ProductType: apm.ProductTypeInference,
+			AccountingModel: apm.AccountingModelConsumption,
+			Name:            "inference",
+			Provider:        cfg.Provider.Id,
+			ProductType:     apm.ProductTypeInference,
 			AccountingUnit: apm.AccountingUnit{
 				Name:                   "Credit",
 				NamePlural:             "Credits",

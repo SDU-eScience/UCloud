@@ -175,16 +175,7 @@ type internalBucket struct {
 }
 
 func (b *internalBucket) IsCapacityBased() bool { // does not require any mutex
-	if b.Category.ProductType == accapi.ProductTypeInference {
-		return false
-	}
-
-	switch b.Category.AccountingFrequency {
-	case accapi.AccountingFrequencyOnce:
-		return true
-	default:
-		return false
-	}
+	return b.Category.AccountingModel == accapi.AccountingModelCapacity
 }
 
 type internalWallet struct {
@@ -249,7 +240,8 @@ type internalAllocation struct {
 	Group     accGroupId
 
 	// GrantedIn links grant-awarded allocations to the logical grant commit. Root/manual allocations have no grant ID.
-	GrantedIn util.Option[accGrantId]
+	GrantedIn         util.Option[accGrantId]
+	AllocationPackage bool
 
 	// Quota is the amount this allocation contributes while current. Capacity retirement leaves the original value here
 	// but excludes the allocation from contributing quota. Non-capacity retirement replaces it with RetiredUsage so the
@@ -603,6 +595,8 @@ func internalCommitGrantAllocations(grantId accGrantId, onPersist func(tx *db.Tr
 		OnPersist: onPersist,
 	})
 	accGlobals.Mu.Unlock()
+
+	accountingWakeProcessTasks()
 }
 
 func internalCommitAllocation(b *internalBucket, now time.Time, allocId accAllocId) {
@@ -675,6 +669,7 @@ func internalUpdateAllocation(
 	newStart util.Option[fndapi.Timestamp],
 	newEnd util.Option[fndapi.Timestamp],
 	reason string,
+	retire bool,
 ) (accGrantId, string, *util.HttpError) {
 	var iAlloc *internalAllocation
 	var iWallet *internalWallet
@@ -698,14 +693,40 @@ func internalUpdateAllocation(
 		return grantedIn, changelog, util.HttpErr(http.StatusForbidden, "You are not allowed to modify this allocation")
 	}
 	lInternalTransitionWallets(b, now, false, iWallet.Id, iParent.Id)
+	if retire && iAlloc.Retired {
+		b.Mu.Unlock()
+		return grantedIn, changelog, nil
+	}
 
 	proposedNewStart := iAlloc.Start
 	if newStart.Present {
 		proposedNewStart = newStart.Value.Time()
 	}
 	proposedNewEnd := iAlloc.End
-	if newEnd.Present {
+	if retire {
+		proposedNewEnd = now
+		if iAlloc.Start.After(now) {
+			proposedNewEnd = iAlloc.Start
+		}
+	} else if newEnd.Present {
 		proposedNewEnd = newEnd.Value.Time()
+	}
+	if iAlloc.AllocationPackage && !retire {
+		if !proposedNewStart.Before(proposedNewEnd) {
+			b.Mu.Unlock()
+			return grantedIn, changelog, util.HttpErr(http.StatusBadRequest, "allocation slices must have a positive duration")
+		}
+		group := iWallet.AllocationsByParent[iAlloc.Parent]
+		for siblingId := range group.Allocations {
+			sibling := b.AllocationsById[siblingId]
+			if siblingId == allocationId || !sibling.AllocationPackage || sibling.GrantedIn != iAlloc.GrantedIn || !sibling.Start.Before(sibling.End) {
+				continue
+			}
+			if proposedNewStart.Before(sibling.End) && proposedNewEnd.After(sibling.Start) {
+				b.Mu.Unlock()
+				return grantedIn, changelog, util.HttpErr(http.StatusBadRequest, "allocation slices must not overlap")
+			}
+		}
 	}
 
 	proposedNewQuota := iAlloc.Quota
@@ -738,7 +759,11 @@ func internalUpdateAllocation(
 	iAlloc.End = proposedNewEnd
 	iAlloc.Quota = proposedNewQuota
 
-	lInternalTransitionAllocationSet(b, now, true, []*internalAllocation{iAlloc})
+	if retire && iAlloc.Start.Equal(iAlloc.End) {
+		lInternalRecordRetirement(b, iAlloc, 0)
+	} else {
+		lInternalTransitionAllocationSet(b, now, true, []*internalAllocation{iAlloc})
+	}
 	lInternalReevaluate(b, now, iWallet, true)
 	lInternalMarkSignificantUpdate(b, now, iWallet)
 	lCheckAccountingOperation("update allocation", b, now, map[AccWalletId]bool{iWallet.Id: true, iParent.Id: true}, nil)
@@ -778,7 +803,7 @@ func internalUpdateAllocation(
 				proposedNewStart.String(),
 			)
 		}
-		if newEnd.Present {
+		if newEnd.Present || retire {
 			changelog += fmt.Sprintf(
 				"The end date for the granted %s (%s) allocation has manually been updated to %s.\n",
 				category.Name,
@@ -1776,20 +1801,7 @@ func lInternalAttemptRetirement(
 			toRetire = max(0, min(alloc.Quota, group.TreeUsage-groupRetired))
 		}
 
-		alloc.Dirty = true
-		alloc.RetiredUsage = toRetire
-		alloc.RetiredQuota = alloc.Quota
-		alloc.Retired = true
-		alloc.Active = true // retired allocations are always active (even if it was never activated)
-
-		if !b.IsCapacityBased() {
-			// Non-capacity based (i.e. time-based) allocations will have their quota set to retired usage immediately
-			// to prevent further use. The quota continues to count in the wallet.
-			alloc.Quota = alloc.RetiredUsage
-		} else {
-			// In capacity based wallets, the quota immediately stops counting from the wallet once the allocation
-			// retires. Thus, there is no further action required.
-		}
+		lInternalRecordRetirement(b, alloc, toRetire)
 
 		lInternalReevaluate(b, now, wallet, true)
 		lInternalMarkSignificantUpdate(b, now, wallet)
@@ -1797,6 +1809,17 @@ func lInternalAttemptRetirement(
 		if logRetirement {
 			log.Info("Retiring allocation: %v", alloc.Id)
 		}
+	}
+}
+
+func lInternalRecordRetirement(b *internalBucket, alloc *internalAllocation, usage int64) {
+	alloc.Dirty = true
+	alloc.RetiredUsage = usage
+	alloc.RetiredQuota = alloc.Quota
+	alloc.Retired = true
+	alloc.Active = true
+	if !b.IsCapacityBased() {
+		alloc.Quota = usage
 	}
 }
 
@@ -2150,6 +2173,25 @@ func lInternalWalletToApi(
 	includeChildren bool,
 	filterChildrenByIdleTimeInDays util.Option[int],
 ) accapi.WalletV2 {
+	var childIds []AccWalletId
+	if includeChildren {
+		activeChildren := map[AccWalletId]util.Empty{}
+		if filterChildrenByIdleTimeInDays.Present && filterChildrenByIdleTimeInDays.Value > 0 {
+			from := now.AddDate(0, 0, -filterChildrenByIdleTimeInDays.Value)
+			activeChildren = lUsageActiveChildrenInWindow(from, now, w.Id)
+		}
+		for childId := range w.ChildrenUsage {
+			if _, isActive := activeChildren[childId]; isActive {
+				continue
+			}
+			childWallet := b.WalletsById[childId]
+			if lInternalGroupHasCommittedAllocation(b, childWallet.AllocationsByParent[w.Id]) {
+				childIds = append(childIds, childId)
+			}
+		}
+		lInternalTransitionWallets(b, now, false, childIds...)
+	}
+
 	groups := w.AllocationsByParent
 	apiWallet := accapi.WalletV2{
 		Owner:                   owner,
@@ -2185,10 +2227,11 @@ func lInternalWalletToApi(
 				GrantedIn: util.OptDefaultOrMap(alloc.GrantedIn, util.OptNone[int64](), func(val accGrantId) util.Option[int64] {
 					return util.OptValue(int64(val))
 				}),
-				RetiredUsage: alloc.RetiredUsage,
-				RetiredQuota: alloc.RetiredQuota,
-				Retired:      alloc.Retired,
-				Activated:    alloc.Active,
+				RetiredUsage:      alloc.RetiredUsage,
+				AllocationPackage: alloc.AllocationPackage,
+				RetiredQuota:      alloc.RetiredQuota,
+				Retired:           alloc.Retired,
+				Activated:         alloc.Active,
 			})
 
 			if alloc.Active && (!alloc.Retired || retiredContributes) {
@@ -2266,38 +2309,21 @@ func lInternalWalletToApi(
 		})
 	}
 
-	if includeChildren {
-		activeChildren := map[AccWalletId]util.Empty{}
-		if filterChildrenByIdleTimeInDays.Present && filterChildrenByIdleTimeInDays.Value > 0 {
-			from := now.AddDate(0, 0, -filterChildrenByIdleTimeInDays.Value)
-			activeChildren = lUsageActiveChildrenInWindow(from, now, w.Id)
+	for _, childId := range childIds {
+		childWallet := b.WalletsById[childId]
+		childOwner := accGlobals.OwnersById[childWallet.OwnedBy]
+		g := childWallet.AllocationsByParent[w.Id]
+		wo := childOwner.WalletOwner()
+		child := accapi.ParentOrChildWallet{
+			ProjectId:    wo.ProjectId,
+			ProjectTitle: wo.Username, // NOTE(Dan): Stupid backwards compatible design
 		}
 
-		for childId := range w.ChildrenUsage {
-			if len(activeChildren) > 0 {
-				if _, isActive := activeChildren[childId]; isActive {
-					continue
-				}
-			}
-
-			childWallet := b.WalletsById[childId]
-			childOwner := accGlobals.OwnersById[childWallet.OwnedBy]
-			g := childWallet.AllocationsByParent[w.Id]
-			if !lInternalGroupHasCommittedAllocation(b, g) {
-				continue
-			}
-
-			wo := childOwner.WalletOwner()
-			child := accapi.ParentOrChildWallet{
-				ProjectId:    wo.ProjectId,
-				ProjectTitle: wo.Username, // NOTE(Dan): Stupid backwards compatible design
-			}
-
-			apiWallet.Children = append(apiWallet.Children, accapi.AllocationGroupWithChild{
-				Child: util.OptValue(child),
-				Group: allocGroupApi(g),
-			})
-		}
+		apiWallet.Children = append(apiWallet.Children, accapi.AllocationGroupWithChild{
+			Child:     util.OptValue(child),
+			Group:     allocGroupApi(g),
+			MaxUsable: lInternalMaxUsable(b, now, childWallet),
+		})
 	}
 
 	return apiWallet
@@ -2355,6 +2381,11 @@ func lUsageActiveChildrenInWindow(from time.Time, until time.Time, parentWallet 
 	for _, report := range reports {
 		for _, item := range report.UsageOverTime.Delta {
 			if item.Child.Present && item.Change != 0 {
+				result[item.Child.Value] = util.Empty{}
+			}
+		}
+		for _, item := range report.UsageOverTime.ChildEvents {
+			if item.Child.Present && (item.UsageChange != 0 || item.FlowShift != 0) {
 				result[item.Child.Value] = util.Empty{}
 			}
 		}

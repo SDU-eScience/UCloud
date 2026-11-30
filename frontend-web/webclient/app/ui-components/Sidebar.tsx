@@ -1,4 +1,5 @@
 import {Client} from "@/Authentication/HttpClientInstance";
+import {useHasProviderTools} from "@/Accounting/Allocations/ProviderTools";
 import * as React from "react";
 import {useCallback, useEffect} from "react";
 import {useDispatch, useSelector} from "react-redux";
@@ -226,7 +227,13 @@ const sideBarMenuElements: SidebarMenuElements[] = [
     {
         items: [
             {icon: "heroFolder", label: SidebarTabId.FILES, to: AppRoutes.files.drives()},
-            {icon: "heroUserGroup", label: SidebarTabId.PROJECT, to: AppRoutes.project.allocations()},
+            {
+                icon: "heroUserGroup",
+                label: SidebarTabId.PROJECT,
+                to: () => hasFeature(Feature.ALLOCATIONS_V2)
+                    ? AppRoutes.accounting.receivedAllocations()
+                    : AppRoutes.project.allocations(),
+            },
             {icon: "heroSquaresPlus", label: SidebarTabId.RESOURCES, to: AppRoutes.resources.publicLinks()},
             {icon: "heroShoppingBag", label: SidebarTabId.APPLICATIONS, to: AppRoutes.apps.landing()},
             {icon: "heroServer", label: SidebarTabId.COMPUTE, to: AppRoutes.compute.jobs()},
@@ -404,7 +411,8 @@ function allSidebarCommands(state: HookStore, navigate: NavigateFunction): Comma
 
     const projectId = state.projectCache?.project.id;
     const canApply = !projectId || isAdminOrPI(state.projectCache?.project.status.myRole);
-    const sidebarSubCommands = sidebarSubEntries(canApply, !projectId, projectId);
+    const managesAnyProvider = Object.values(Client.userInfo?.providerProjects ?? {}).includes(projectId ?? "");
+    const sidebarSubCommands = sidebarSubEntries(canApply, !projectId, projectId, managesAnyProvider);
 
     for (const group of sideBarMenuElements) {
         if (group.predicate(state)) {
@@ -415,7 +423,14 @@ function allSidebarCommands(state: HookStore, navigate: NavigateFunction): Comma
                 }
                 const sub = sidebarSubCommands[it.label];
                 for (const subIt of sub) {
-                    result.push(sidebarCommand(subIt.text, "", subIt.to, subIt.icon as IconName, navigate, subIt.defaultHidden));
+                    result.push(sidebarCommand(
+                        subIt.text,
+                        subIt.commandDescription ?? "",
+                        subIt.to,
+                        subIt.icon as IconName,
+                        navigate,
+                        subIt.defaultHidden,
+                    ));
                 }
             }
         }
@@ -424,7 +439,12 @@ function allSidebarCommands(state: HookStore, navigate: NavigateFunction): Comma
     return result;
 }
 
-function sidebarSubEntries(canApply: boolean, isPersonalWorkspace: boolean, projectId: string | undefined): Record<SidebarTabId, LinkInfo[]> {
+function sidebarSubEntries(
+    canApply: boolean,
+    isPersonalWorkspace: boolean,
+    projectId: string | undefined,
+    hasProviderTools: boolean,
+): Record<SidebarTabId, LinkInfo[]> {
     return {
         [SidebarTabId.FILES]: [
             {
@@ -447,7 +467,7 @@ function sidebarSubEntries(canApply: boolean, isPersonalWorkspace: boolean, proj
             },
             ...(isPersonalWorkspace ? sharesLinksInfo : [])
         ],
-        [SidebarTabId.PROJECT]: projectSidebarSubLinks(canApply, isPersonalWorkspace, projectId),
+        [SidebarTabId.PROJECT]: projectSidebarSubLinks(canApply, isPersonalWorkspace, projectId, hasProviderTools),
         [SidebarTabId.RESOURCES]: ResourceSubLinksEntries,
         [SidebarTabId.INFERENCE]: InferenceSubLinksEntries,
         [SidebarTabId.APPLICATIONS]: [],
@@ -824,13 +844,56 @@ ResourceSubLinksEntries.push({
     tab: SidebarTabId.RESOURCES,
 });
 
+interface ProjectSidebarSection {
+    title: string;
+    links: LinkInfo[];
+}
+
 function ProjectSubLinks({canApply, isPersonalWorkspace, projectId}: {
     canApply: boolean;
     isPersonalWorkspace: boolean;
     projectId?: string
 }) {
+    if (hasFeature(Feature.ALLOCATIONS_V2)) {
+        return <ProjectSubLinksV2
+            canApply={canApply}
+            isPersonalWorkspace={isPersonalWorkspace}
+            projectId={projectId}
+        />;
+    }
+
+    return <ProjectSubLinksV1
+        canApply={canApply}
+        isPersonalWorkspace={isPersonalWorkspace}
+        projectId={projectId}
+    />;
+}
+
+function ProjectSubLinksV2({canApply, isPersonalWorkspace, projectId}: {
+    canApply: boolean;
+    isPersonalWorkspace: boolean;
+    projectId?: string
+}) {
+    const hasProviderTools = useHasProviderTools();
+    const sections = React.useMemo(() =>
+            projectSidebarSections(canApply, isPersonalWorkspace, projectId, hasProviderTools)
+                .map(section => ({...section, links: section.links.filter(it => !it.disabled)}))
+                .filter(section => section.links.length > 0),
+        [canApply, isPersonalWorkspace, projectId, hasProviderTools]);
+    return sections.map(section => <React.Fragment key={section.title}>
+        <SidebarSectionHeader tab={SidebarTabId.PROJECT}>{section.title}</SidebarSectionHeader>
+        {section.links.map(it => <SidebarEntry key={it.text} {...it} />)}
+    </React.Fragment>);
+}
+
+function ProjectSubLinksV1({canApply, isPersonalWorkspace, projectId}: {
+    canApply: boolean;
+    isPersonalWorkspace: boolean;
+    projectId?: string
+}) {
     const sublinks = React.useMemo(() =>
-            projectSidebarSubLinks(canApply, isPersonalWorkspace, projectId).filter(it => !it.disabled),
+            projectSidebarSubLinksLegacy(canApply, isPersonalWorkspace, projectId)
+                .filter(it => !it.disabled),
         [canApply, isPersonalWorkspace, projectId]);
     return sublinks.map(it => <SidebarEntry key={it.text} {...it} />);
 }
@@ -851,10 +914,119 @@ const ComputeSubLinksEntries: LinkInfo[] = [{
     tab: SidebarTabId.COMPUTE,
 }];
 
-function projectSidebarSubLinks(canApply: boolean, isPersonalWorkspace: boolean, projectId?: string): LinkInfo[] {
+function projectSidebarSections(
+    canApply: boolean,
+    isPersonalWorkspace: boolean,
+    projectId: string | undefined,
+    hasProviderTools: boolean,
+): ProjectSidebarSection[] {
+    const tab = SidebarTabId.PROJECT;
+    const {receivedAllocations, subAllocations, usage, providerTools} = AppRoutes.accounting;
+    const {members, settings, subprojects} = AppRoutes.project;
+    const {ingoing, outgoing} = AppRoutes.grants;
+    return [{
+        title: "Project",
+        links: [{
+            to: members(),
+            text: "Members",
+            icon: "heroUsers",
+            tab,
+            disabled: isPersonalWorkspace,
+        }, {
+            to: settings(""),
+            text: "Settings",
+            icon: "heroWrenchScrewdriver",
+            tab,
+            disabled: isPersonalWorkspace,
+            defaultHidden: true,
+        }, {
+            to: subprojects(),
+            text: "Sub-projects",
+            icon: "heroUserGroup",
+            tab,
+            disabled: isPersonalWorkspace,
+            defaultHidden: true,
+        }],
+    }, {
+        title: "Allocations",
+        links: [{
+            to: receivedAllocations(),
+            text: "Received",
+            icon: "heroArrowDownTray",
+            tab,
+            defaultHidden: true,
+            commandDescription: "Allocations",
+        }, {
+            to: subAllocations(),
+            text: "Sub-allocated",
+            icon: "heroArrowUpTray",
+            tab,
+            disabled: isPersonalWorkspace,
+            defaultHidden: true,
+        }, {
+            to: usage(),
+            text: "Usage history",
+            icon: "heroPresentationChartLine",
+            tab,
+        }, {
+            to: providerTools(),
+            text: "Gifts and roots",
+            icon: "heroGift",
+            tab,
+            disabled: !hasProviderTools,
+            defaultHidden: true,
+        }],
+    }, {
+        title: "Grant applications",
+        links: [{
+            to: ingoing(),
+            text: "Received",
+            icon: "heroDocumentArrowDown",
+            tab,
+            disabled: !canApply || isPersonalWorkspace,
+            defaultHidden: true,
+            commandDescription: "Grant applications",
+        }, {
+            to: outgoing(),
+            text: "Sent",
+            icon: "heroDocumentArrowUp",
+            tab,
+            defaultHidden: true,
+        }, {
+            to: !canApply || isPersonalWorkspace
+                ? AppRoutes.grants.editor()
+                : AppRoutes.grants.newApplication({projectId: projectId}),
+            text: "Apply for resources",
+            icon: "heroPencilSquare",
+            disabled: !canApply,
+            tab,
+        }],
+    }];
+}
+
+function projectSidebarSubLinks(
+    canApply: boolean,
+    isPersonalWorkspace: boolean,
+    projectId: string | undefined,
+    hasProviderTools: boolean,
+): LinkInfo[] {
+    if (!hasFeature(Feature.ALLOCATIONS_V2)) {
+        return projectSidebarSubLinksLegacy(canApply, isPersonalWorkspace, projectId);
+    }
+
+    return projectSidebarSections(canApply, isPersonalWorkspace, projectId, hasProviderTools)
+        .flatMap(section => section.links)
+        .filter(it => !it.disabled);
+}
+
+function projectSidebarSubLinksLegacy(
+    canApply: boolean,
+    isPersonalWorkspace: boolean,
+    projectId: string | undefined,
+): LinkInfo[] {
     const tab = SidebarTabId.PROJECT;
     const {allocations, usage} = AppRoutes.accounting;
-    const {members, settings, subprojects} = AppRoutes.project;
+    const {members, settings} = AppRoutes.project;
     const {outgoing} = AppRoutes.grants;
     return [{
         to: members(), text: "Members", icon: "heroUsers", tab, disabled: isPersonalWorkspace,
@@ -868,7 +1040,7 @@ function projectSidebarSubLinks(canApply: boolean, isPersonalWorkspace: boolean,
     }, {
         to: allocations(), text: "Allocations", icon: "heroBanknotes", tab, defaultHidden: true,
     }, {
-        to: subprojects(),
+        to: allocations(),
         icon: "heroUserGroup",
         text: "Sub-projects",
         tab,
@@ -878,14 +1050,13 @@ function projectSidebarSubLinks(canApply: boolean, isPersonalWorkspace: boolean,
         to: usage(), text: "Usage", icon: "heroPresentationChartLine", tab
     }, {
         to: outgoing(), text: "Grant applications", icon: "heroDocumentText", tab, defaultHidden: true,
-    },
-        {
-            to: !canApply || isPersonalWorkspace ? AppRoutes.grants.editor() : AppRoutes.grants.newApplication({projectId: projectId}),
-            text: "Apply for resources",
-            icon: "heroPencilSquare",
-            disabled: !canApply,
-            tab,
-        }];
+    }, {
+        to: !canApply || isPersonalWorkspace ? AppRoutes.grants.editor() : AppRoutes.grants.newApplication({projectId: projectId}),
+        text: "Apply for resources",
+        icon: "heroPencilSquare",
+        disabled: !canApply,
+        tab,
+    }];
 }
 
 
@@ -1068,6 +1239,8 @@ function SecondarySidebar({
     const isOpen = clicked !== "" || hovered !== "";
     const active = !isOpen ? lastHover.current : hovered ? hovered : clicked;
     const asPopOver = hovered && !clicked;
+    const allocationsV2 = hasFeature(Feature.ALLOCATIONS_V2);
+    const activeTitle = allocationsV2 && active === SidebarTabId.PROJECT ? "Workspace" : active;
 
     lastHover.current = active;
 
@@ -1128,7 +1301,7 @@ function SecondarySidebar({
         onClick={onMenuClick}
     >
         <header>
-            <h1>{active}</h1>
+            <h1>{activeTitle}</h1>
 
             <Relative left="calc(var(--secondarySidebarWidth) - 46px)">
                 <Flex style={{position: "fixed", top: "calc(100vh - 68px)"}} alignItems="center" backgroundColor="white"
@@ -1198,7 +1371,7 @@ function SecondarySidebar({
             </>}
 
             {active !== SidebarTabId.PROJECT ? null : <>
-                <SidebarSectionEmptyHeader />
+                {allocationsV2 ? null : <SidebarSectionEmptyHeader />}
                 <ProjectSubLinks canApply={canApply} isPersonalWorkspace={isPersonalWorkspace} projectId={projectId} />
             </>}
 
@@ -1286,6 +1459,8 @@ function SecondarySidebar({
                 <SidebarEntry to={AppRoutes.admin.userCreation()} text={"User creation"} icon={"heroUser"}
                               tab={SidebarTabId.ADMIN} />
                 <SidebarEntry to={AppRoutes.admin.manageProjects()} text={"Manage Projects"} icon={"heroSquare3Stack3D"}
+                              tab={SidebarTabId.ADMIN} />
+                <SidebarEntry to={AppRoutes.admin.features()} text={"Features"} icon={"heroFlag"}
                               tab={SidebarTabId.ADMIN} />
                 <SidebarEntry to={AppRoutes.admin.news()} text={"News"} icon={"heroNewspaper"}
                               tab={SidebarTabId.ADMIN} />

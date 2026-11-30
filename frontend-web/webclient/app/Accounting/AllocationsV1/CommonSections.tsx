@@ -29,7 +29,6 @@ import AppRoutes from "@/Routes";
 import {ProviderLogo} from "@/Providers/ProviderLogo";
 import {bulkRequestOf, chunkedString, doNothing, timestampUnixMs} from "@/UtilityFunctions";
 import {dateToStringNoTime} from "@/Utilities/DateUtilities";
-import {formatNumber} from "@/Utilities/NumberFormatting";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import {OldProjectRole} from "@/Project";
 import {
@@ -39,7 +38,7 @@ import {
     subProjectsDefaultSettings,
     UIAction,
     UIEvent
-} from "@/Accounting/Allocations/State";
+} from "@/Accounting/AllocationsV1/State";
 import {VariableSizeList} from "react-window";
 import {AvatarState} from "@/AvataaarLib/hook";
 import AutoSizer from "react-virtualized-auto-sizer";
@@ -47,7 +46,7 @@ import Avatar from "@/AvataaarLib/avatar";
 import {classConcat, extractDataTags, injectStyle} from "@/Unstyled";
 import {IconName} from "@/ui-components/Icon";
 import {ThemeColor} from "@/ui-components/theme";
-import {ProgressBar} from "@/Accounting/Allocations/ProgressBar";
+import {ProgressBar} from "@/Accounting/AllocationsV1/ProgressBar";
 import {default as ReactModal} from "react-modal";
 import {largeModalStyle} from "@/Utilities/ModalUtilities";
 import {CardClass} from "@/ui-components/Card";
@@ -58,10 +57,8 @@ import HexSpin from "@/LoadingIcon/LoadingIcon";
 import {ExportHeader, exportUsage, header} from "@/Accounting/Usage";
 import {useProject} from "@/Project/cache";
 import {useProjectId} from "@/Project/Api";
-import {AllocationBar} from "@/Accounting/Allocations/AllocationBar";
 import {projectInfoPi, projectInfosPi, projectInfoTitle, useProjectInfo, useProjectInfos} from "@/Project/InfoCache";
 import {useForcedRender} from "@/Utilities/ReactUtilities";
-import {UsageReport} from "@/Accounting/UsageCore2";
 import {dialogStore} from "@/Dialog/DialogStore";
 import * as Heading from "@/ui-components/Heading";
 import DatePicker from "react-datepicker";
@@ -643,9 +640,8 @@ const keyMetricDefaultSettings: Record<string, KeyMetricSetting> = {
 export const KeyMetrics: React.FunctionComponent<{
     allocations: [string, AllocationDisplayTreeYourAllocation][];
     indent: number;
-    reports: UsageReport[];
     state: State;
-}> = ({allocations, indent, reports, state}) => {
+}> = ({allocations, indent, state}) => {
     const treeApi = useRef<TreeApi>(null);
     const [filtersShown, setFiltersShown] = useState(false);
     const closeFilters = useCallback(() => {
@@ -712,18 +708,6 @@ export const KeyMetrics: React.FunctionComponent<{
 
         usageAndQuotaByProduct[key] = uq;
     }
-
-    const computeReport = reports.find(it => it.title === "Core-hours");
-
-    const ok = computeReport?.subProjectHealth.ok ?? 0;
-    const atRisk = computeReport?.subProjectHealth.atRisk ?? 0;
-    const underused = computeReport?.subProjectHealth.underUtilized ?? 0;
-
-    const total = ok + atRisk + underused;
-
-    const okPercentage = total > 0 ? (ok / total) * 100 : 0;
-    const atRiskPercentage = total > 0 ? (atRisk / total) * 100 : 0;
-    const underusedPercentage = underused > 0 ? (underused / total) * 100 : 0;
 
     return <>
         <ReactModal
@@ -811,22 +795,6 @@ export const KeyMetrics: React.FunctionComponent<{
                                                 {Accounting.productAreaTitle(type)}
                                             </Flex>
                                         }
-                                        right={<Flex flexDirection={"row"} gap={"8px"}>
-                                            {tree.usageAndQuota.map((uq, idx) => {
-                                                let label = `${formatNumber(okPercentage, {precision: 2})}% Ok` +
-                                                    ` | ${formatNumber(atRiskPercentage, {precision: 2})}% At risk` +
-                                                    ` | ${formatNumber(underusedPercentage, {precision: 2})}% Underused`;
-                                                return <React.Fragment key={idx}>
-                                                    <AllocationBar
-                                                        label={label}
-                                                        okPercentage={okPercentage}
-                                                        atRiskPercentage={atRiskPercentage}
-                                                        underusedPercentage={underusedPercentage}
-                                                    />
-                                                </React.Fragment>;
-                                            }
-                                            )}
-                                        </Flex>}
                                         indent={indent}
                                     >
                                         {tree.wallets.map((wallet, idx) =>
@@ -856,13 +824,6 @@ export const KeyMetrics: React.FunctionComponent<{
                         <h3>41%</h3>
                         <br />
                         <h3>Storage <br /> utilization</h3>
-                    </div>
-                    <div className="key-metrics-card">
-                        <h3>{computeReport?.subProjectHealth.idle}</h3>
-                        <br />
-                        <h3>Idle <br />
-                            {computeReport?.subProjectHealth.idle === 1 ? "project" : "projects"}
-                        </h3>
                     </div>
                     <div className="key-metrics-list">
                         <div className="key-metrics-line">
