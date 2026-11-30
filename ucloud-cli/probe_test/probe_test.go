@@ -13,9 +13,7 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/ucloud_cli"
 )
 
-const probeEnv = "dev"
-
-//const probeEnv = "dev_ucloud"
+const probeEnv = "dev_ucloud"
 
 func TestMain(m *testing.M) {
 	if err := selectEnv(probeEnv); err != nil {
@@ -337,6 +335,24 @@ func waitForVmState(t *testing.T, vmId string, state orcapi.JobState, timeout ti
 
 func TestJobListProbeWithWorkspace(t *testing.T) {
 	input := []string{"job", "list", "--workspace", "test-workspace"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestJobMachineType(t *testing.T) {
+	input := []string{"job", "machine-type"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMMachineType(t *testing.T) {
+	input := []string{"vm", "machine-type", "--provider", "K8"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)

@@ -5,7 +5,6 @@ func CommandTree() map[string]*CommandNode {
 	return map[string]*CommandNode{
 		"app":             commandRoute("app", AppCommands),
 		"workspace":       commandRoute("workspace", WorkspaceCommands),
-		"compute":         commandRoute("compute", ComputeCommands),
 		"environment":     commandRoute("environment", EnvironmentCommands),
 		"ssh-key":         commandRoute("ssh-key", SSHKeyCommands),
 		"job":             commandRoute("job", JobCommands),
@@ -13,6 +12,7 @@ func CommandTree() map[string]*CommandNode {
 		"k8s-clusters":    k8s,
 		"vm":              commandRoute("vm", VMCommands),
 		"connect":         commandRoute("connect", ConnectCommands),
+		"shell":           commandRoute("shell", ShellCommands),
 		"public-ip":       commandRoute("public-ip", PublicIPCommands),
 		"public-link":     commandRoute("public-link", PublicLinkCommands),
 		"private-network": commandRoute("private-network", PrivateNetworkCommands),

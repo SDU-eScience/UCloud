@@ -12,28 +12,34 @@ import (
 const supportedVMs = "vm-ubuntu"
 
 type VMListCommand struct {
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 type VMGetCommand struct {
-	VMId string `positional:"vm-id" usage:"VM Id" required:"true"`
+	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 type VMDeleteCommand struct {
-	VMId string `positional:"vm-id" usage:"VM Id" required:"true"`
+	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 type VMStopCommand struct {
-	VMId string `positional:"vm-id" usage:"VM Id" required:"true"`
+	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 type VMStartCommand struct {
-	VMId string `positional:"vm-id" usage:"VM Id" required:"true"`
+	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 type VMShellCommand struct {
-	VMId    string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Rank    int    `flag:"rank" usage:"Rank" default:"0"`
-	Browser bool   `flag:"browser" usage:"Open the shell in a browser"`
+	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
+	Browser   bool   `flag:"browser" usage:"Open the shell in a browser"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 type VMCreateCommand struct {
@@ -49,19 +55,27 @@ type VMCreateCommand struct {
 	Id string
 }
 
+type VMMachineTypeCommand struct {
+	Provider  string `flag:"provider" usage:"Provider"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
+}
+
 var VMCommands = map[string]CommandFunc{
-	"list":   func() Command { return &VMListCommand{} },
-	"get":    func() Command { return &VMGetCommand{} },
-	"delete": func() Command { return &VMDeleteCommand{} },
-	"shell":  func() Command { return &VMShellCommand{} },
-	"create": func() Command { return &VMCreateCommand{} },
-	"stop":   func() Command { return &VMStopCommand{} },
-	"start":  func() Command { return &VMStartCommand{} },
+	"list":         func() Command { return &VMListCommand{} },
+	"get":          func() Command { return &VMGetCommand{} },
+	"delete":       func() Command { return &VMDeleteCommand{} },
+	"shell":        func() Command { return &VMShellCommand{} },
+	"create":       func() Command { return &VMCreateCommand{} },
+	"stop":         func() Command { return &VMStopCommand{} },
+	"start":        func() Command { return &VMStartCommand{} },
+	"machine-type": func() Command { return &VMMachineTypeCommand{} },
 }
 
 func (c *VMListCommand) Execute() error {
-
-	shared.InitializeUCloudClient()
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
 	jobs, httpErr := retrieveJobs(orcapi.JobFlags{
 		FilterApplication: util.OptStringIfNotEmpty(supportedVMs),
 	})
@@ -72,7 +86,10 @@ func (c *VMListCommand) Execute() error {
 }
 
 func (c *VMGetCommand) Execute() error {
-	shared.InitializeUCloudClient()
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
 	jobs, httpErr := retrieveJobs(orcapi.JobFlags{
 		ResourceFlags: orcapi.ResourceFlags{
 			FilterIds: util.OptStringIfNotEmpty(c.VMId),
@@ -85,7 +102,10 @@ func (c *VMGetCommand) Execute() error {
 }
 
 func (c *VMDeleteCommand) Execute() error {
-	shared.InitializeUCloudClient()
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
 
 	_, httpErr := orcapi.JobsTerminate.Invoke(fnd.BulkRequestOf(fnd.FindByStringId{
 		Id: c.VMId,
@@ -99,9 +119,11 @@ func (c *VMDeleteCommand) Execute() error {
 }
 
 func (c *VMShellCommand) Execute() error {
-	shared.InitializeUCloudClient()
-
-	return shared.JobShell(c.VMId, c.Rank, c.Browser)
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
+	return shared.JobShell(c.VMId, c.Rank, c.Browser, c.Workspace)
 }
 
 func (c *VMCreateCommand) Execute() error {
@@ -157,7 +179,10 @@ func (c *VMCreateCommand) Execute() error {
 }
 
 func (c *VMStopCommand) Execute() error {
-	shared.InitializeUCloudClient()
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
 
 	_, httpErr := orcapi.JobsSuspend.Invoke(fnd.BulkRequestOf(fnd.FindByStringId{
 		Id: c.VMId,
@@ -171,7 +196,10 @@ func (c *VMStopCommand) Execute() error {
 }
 
 func (c *VMStartCommand) Execute() error {
-	shared.InitializeUCloudClient()
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
 
 	_, httpErr := orcapi.JobsUnsuspend.Invoke(fnd.BulkRequestOf(fnd.FindByStringId{
 		Id: c.VMId,
@@ -182,4 +210,14 @@ func (c *VMStartCommand) Execute() error {
 
 	fmt.Printf("VM started: %s\n", c.VMId)
 	return nil
+}
+
+func (c VMMachineTypeCommand) Execute() error {
+	if c.Provider == "" {
+		return fmt.Errorf("provider is required")
+	}
+	return ListProducts(ComputeProductsCommand{
+		Provider:  c.Provider,
+		Workspace: c.Workspace,
+	}, MachineTypeSupportVM)
 }
