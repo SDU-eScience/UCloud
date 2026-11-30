@@ -767,62 +767,54 @@ export const VirtualMachineStatus: React.FunctionComponent<{
 
         <div className={VmContentGrid}>
             {!showRuntimePanels ? null : (<>
-                <TabbedCard
-                    style={{minHeight: "240px"}}
-                    rightControls={!hasPendingAccessRestart ? undefined : (
-                        <VirtualMachineRestartReminder
-                            tooltip="Restart the machine for changes to take effect"
-                            ariaLabel="Restart required for changes"
-                            onClick={confirmRestart}
+                <Access rightControls={!hasPendingAccessRestart ? undefined : (
+                    <VirtualMachineRestartReminder
+                        tooltip="Restart the machine for changes to take effect"
+                        ariaLabel="Restart required for changes"
+                        onClick={confirmRestart}
+                    />
+                )}>
+                    <dt>SSH access</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <code
+                            style={{cursor: "pointer"}}
+                            onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
+                            title={sshCommand ?? undefined}
+                        >
+                            {sshCommand ?? "Not announced by provider yet"}
+                        </code>
+                        <IconButton
+                            tooltip={"Copy to clipboard"}
+                            onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
+                            icon={"heroDocumentDuplicate"}
                         />
-                    )}
-                >
-                    <TabbedCardTab icon="heroSignal" name="Access">
-                        <div className={VmTabBody}>
-                            <div className={VmDetails}>
-                                <dt>SSH access</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <code
-                                        style={{cursor: "pointer"}}
-                                        onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
-                                        title={sshCommand ?? undefined}
-                                    >
-                                        {sshCommand ?? "Not announced by provider yet"}
-                                    </code>
-                                    <IconButton
-                                        tooltip={"Copy to clipboard"}
-                                        onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
-                                        icon={"heroDocumentDuplicate"}
-                                    />
-                                </dd>
+                    </dd>
 
-                                <dt>Public links</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <span>{accessIngresses.length > 0 ? accessIngresses.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={() => {
-                                        setAccessDialog("ingress");
-                                    }} icon={"heroWrenchScrewdriver"} />
-                                </dd>
+                    <dt>Public links</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{accessIngresses.length > 0 ? accessIngresses.length : "None"}</span>
+                        <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("ingress");
+                        }} icon={"heroWrenchScrewdriver"} />
+                    </dd>
 
-                                <dt>Public IPs</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <span>{accessPublicIps.length > 0 ? accessPublicIps.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={() => {
-                                        setAccessDialog("network");
-                                    }} icon={"heroWrenchScrewdriver"} />
-                                </dd>
+                    <dt>Public IPs</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{accessPublicIps.length > 0 ? accessPublicIps.length : "None"}</span>
+                        <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("network");
+                        }} icon={"heroWrenchScrewdriver"} />
+                    </dd>
 
-                                <dt>Connected networks</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <span>{accessPrivateNetworks.length > 0 ? accessPrivateNetworks.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={() => {
-                                        setAccessDialog("networks");
-                                    }} icon={"heroWrenchScrewdriver"} />
-                                </dd>
-                            </div>
-                        </div>
-                    </TabbedCardTab>
-                </TabbedCard>
+                    <dt>Connected networks</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{accessPrivateNetworks.length > 0 ? accessPrivateNetworks.length : "None"}</span>
+                        <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("networks");
+                        }} icon={"heroWrenchScrewdriver"} />
+                    </dd>
+                </Access>
+
                 <SystemInformation job={job} streamProperties={streamProperties} />
                 <VirtualMachineFolders
                     jobId={job.id}
@@ -1484,6 +1476,17 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
     </div>
 }
 
-function Access(): React.ReactNode {
-    return
+function Access({children, rightControls}: React.PropsWithChildren<{rightControls: React.ReactNode}>): React.ReactNode {
+    return <TabbedCard
+        style={{minHeight: "240px"}}
+        rightControls={rightControls}
+    >
+        <TabbedCardTab icon="heroSignal" name="Access">
+            <div className={VmTabBody}>
+                <div className={VmDetails}>
+                    {children}
+                </div>
+            </div>
+        </TabbedCardTab>
+    </TabbedCard>
 }
