@@ -1532,6 +1532,10 @@ func jobsValidateForSubmission(actor rpc.Actor, spec *orcapi.JobSpecification) (
 }
 
 func jobsValidateWithApplication(actor rpc.Actor, spec *orcapi.JobSpecification, app orcapi.Application) *util.HttpError {
+	if err := orcapi.JobValidateScalarParameters(spec.Parameters); err != nil {
+		return err
+	}
+
 	var err *util.HttpError
 	support, ok := SupportByProduct[orcapi.JobSupport](jobType, spec.Product)
 	if !ok {

@@ -3,6 +3,7 @@ package orchestrators
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"ucloud.dk/shared/pkg/rpc"
@@ -248,6 +249,55 @@ func EscapeBash(s string) string {
 type ParamAndValue struct {
 	Parameter ApplicationParameter
 	Value     AppParameterValue
+}
+
+func JobValidateScalarParameters(parameters map[string]AppParameterValue) *util.HttpError {
+	for name, value := range parameters {
+		var expected string
+		switch value.Type {
+		case AppParameterValueTypeBoolean:
+			if _, ok := value.Value.(bool); !ok {
+				expected = "a Boolean (true or false)"
+			}
+		case AppParameterValueTypeText:
+			if _, ok := value.Value.(string); !ok {
+				expected = "a string"
+			}
+		case AppParameterValueTypeInteger:
+			if n, ok := jobScalarNumber(value.Value); !ok || n != math.Trunc(n) {
+				expected = "an integer"
+			}
+		case AppParameterValueTypeFloatingPoint:
+			if _, ok := jobScalarNumber(value.Value); !ok {
+				expected = "a finite number"
+			}
+		}
+		if expected != "" {
+			return util.UserHttpError("parameter '%s' must be %s", name, expected)
+		}
+	}
+	return nil
+}
+
+func jobScalarNumber(value any) (float64, bool) {
+	var n float64
+	switch v := value.(type) {
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case float64:
+		n = v
+	case json.Number:
+		parsed, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
+	default:
+		return 0, false
+	}
+	return n, !math.IsNaN(n) && !math.IsInf(n, 0)
 }
 
 type ArgBuilder func(value ParamAndValue) string

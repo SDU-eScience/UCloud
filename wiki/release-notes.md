@@ -4,6 +4,13 @@ This page tracks a high-level overview of changes to the version of UCloud
 hosted at cloud.sdu.dk. This page is intended for internal
 use.
 
+## 29-11-27
+
+```
+SDU-Bitten/K8s @ 2026.7.8
+```
+
+
 ## 18-11-27
 
 ```
