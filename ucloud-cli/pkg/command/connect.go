@@ -16,7 +16,7 @@ import (
 
 const (
 	Port          = ":59421"
-	UCloudCliPath = "/login/external?service=ucloud-cli"
+	UCloudCliPath = "/app/login/external?service=ucloud-cli"
 )
 
 type ConnectCommand struct {

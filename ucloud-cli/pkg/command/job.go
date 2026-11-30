@@ -31,7 +31,7 @@ type JobListCommand struct {
 }
 type JobCreateCommand struct {
 	App        string            `flag:"app" usage:"Application name"`
-	Product    string            `flag:"product" usage:"Product name"`
+	Machine    string            `flag:"machine" usage:"Product name"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
@@ -312,7 +312,7 @@ func printJobDetails(job orcapi.Job) {
 	t.Cell("%v", job.Specification.Application.Version)
 	t.Cell("Provider")
 	t.Cell("%v", job.Specification.Product.Provider)
-	t.Cell("Product")
+	t.Cell("Machine")
 	t.Cell("%v", job.Specification.Product.Id)
 	t.Cell("ProductCategory")
 	t.Cell("%v", job.Specification.Product.Category)
@@ -598,7 +598,7 @@ func parseParameterValue(param orcapi.ApplicationParameter, rawValue string) (or
 }
 
 func createApp(job *JobCreateCommand, app *orcapi.Application, extraResources ...orcapi.AppParameterValue) error {
-	product, err := findProductForApp(app, job.Product)
+	product, err := findProductForApp(app, job.Machine)
 	if err != nil {
 		return err
 	}

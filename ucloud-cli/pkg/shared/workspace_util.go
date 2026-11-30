@@ -51,9 +51,12 @@ func FindWorkspaceByName(name string) (*Workspace, error) {
 
 func RetrieveWorkspaces() (map[string]fndapi.Project, error) {
 	result, httpErr := fndapi.ProjectBrowse.Invoke(fndapi.ProjectBrowseRequest{})
-	if httpErr.AsError() != nil {
-		return map[string]fndapi.Project{}, fmt.Errorf("failed to list workspaces: %s", httpErr.Why)
+	if httpErr != nil {
+		return map[string]fndapi.Project{}, handleHttpErr(httpErr)
 	}
+	//if httpErr.AsError() != nil {
+	//	return map[string]fndapi.Project{}, fmt.Errorf("failed to list workspaces: %s", httpErr.Why)
+	//}
 	workspaces := make(map[string]fndapi.Project)
 	for _, workspace := range result.Items {
 		repoName := RepositoryProjectName(workspace.Specification.Title)
