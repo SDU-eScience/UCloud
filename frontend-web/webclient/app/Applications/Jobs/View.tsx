@@ -54,7 +54,7 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {JobHeader, SystemInformation, VirtualMachineStatus, VmContentGrid, VmLayout} from "@/Applications/Jobs/VirtualMachines";
+import {JobHeader, SystemInformation, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 
@@ -616,18 +616,6 @@ const RunningInfoWrapper = injectStyle("running-info-wrapper", k => `
     }
 `);
 
-function AltButtonGroup(props: React.PropsWithChildren<{minButtonWidth: string} & MarginProps>) {
-    return <div
-        style={{
-            ...unbox({marginTop: props.marginTop ?? "8px", marginBottom: props.marginBottom ?? "8px", ...props}),
-            display: "flex",
-            gap: "8px"
-        }}
-    >
-        {props.children}
-    </div>
-}
-
 interface ParsedSshAccess {
     success: boolean;
     command: string | null;
@@ -926,56 +914,51 @@ const RunningContent: React.FunctionComponent<{
     const sshUrl = React.useMemo(() => transformToSSHUrl(sshAccess?.command), [sshAccess?.command]);
 
     return <>
-            <TabbedCard style={{flexBasis: "300px"}}>
-                <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
-                    <Flex flexDirection={"column"} height={"calc(100% - 57px)"}>
-                        <Box>
-                            <b>Job submitted at: </b> {dateToString(job.createdAt)}
-                        </Box>
-                        <Box>
-                            <b>Job
-                                start: </b> {status.startedAt ? dateToString(status.startedAt) : "Not started yet"}
-                        </Box>
+        <TabbedCard>
+            <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
+                <div className={VmTabBody}>
+                    <div className={VmDetails}>
+                        <dt>Job submitted at</dt>
+                        <dd>{dateToString(job.createdAt)}</dd>
+                        <dt>Job
+                            start: </dt><dd>{status.startedAt ? dateToString(status.startedAt) : "Not started yet"}</dd>
                         {!expiresAt && !localStorage.getItem("useFakeState") ? null :
                             <>
-                                <Box>
-                                    <b>Job expiry: </b> {dateToString(expiresAt ?? timestampUnixMs())}
-                                </Box>
-                                <Box>
-                                    <b>Time remaining: </b><TimeLeft expiresAt={expiresAt ?? -1} />
-                                </Box>
+
+                                <dt>Job expiry: </dt><dd>{dateToString(expiresAt ?? timestampUnixMs())}</dd>
+                                <dt>Time remaining: </dt><dd><TimeLeft expiresAt={expiresAt ?? -1} /></dd>
                             </>
                         }
-                        <Box flexGrow={1} />
-                        <Box mb="12px">
-                            {(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
-                                Extend allocation (hours):
-                                <AltButtonGroup minButtonWidth={"50px"} marginBottom={0}>
+
+                        {(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
+                            <dt style={{ paddingTop: "6px" }}>Extend allocation (hours)</dt>
+                            <dd>
+                                <Flex gap="8px">
                                     <Button onClick={() => extendJob(1)}>+1</Button>
                                     <Button onClick={() => extendJob(8)}>+8</Button>
                                     <Button onClick={() => extendJob(24)}>+24</Button>
-                                </AltButtonGroup>
-                            </>}
-                            {!supportsSuspend ? null :
-                                suspended ?
-                                    <Button color={"successMain"} fullWidth onClick={unsuspendJob}>
-                                        <Icon name={"heroPower"} mr={"8px"} />
-                                        Power on
-                                    </Button> :
-                                    <ConfirmationButton
-                                        actionText="Power off"
-                                        fullWidth
-                                        mt="8px"
-                                        mb="4px"
-                                        icon={"heroPower"}
-                                        onAction={suspendJob}
-                                    />
+                                </Flex>
+                            </dd>
+                        </>}
+                        {!supportsSuspend ? null :
+                            suspended ?
+                                <Button color={"successMain"} fullWidth onClick={unsuspendJob}>
+                                    <Icon name={"heroPower"} mr={"8px"} />
+                                    Power on
+                                </Button> :
+                                <ConfirmationButton
+                                    actionText="Power off"
+                                    fullWidth
+                                    mt="8px"
+                                    mb="4px"
+                                    icon={"heroPower"}
+                                    onAction={suspendJob}
+                                />
                             }
-                        </Box>
-                    </Flex>
-                </TabbedCardTab>
-            </TabbedCard>
-
+                    </div>
+                </div>
+            </TabbedCardTab>
+        </TabbedCard>
             <TabbedCard style={{flexBasis: "600px"}}>
                 <StandardPanelBody>
                     <JobViz.Renderer
@@ -1289,7 +1272,7 @@ function OutputFiles({job}: React.PropsWithChildren<{job: Job}>): React.ReactNod
         return null;
     }
 
-    return <Card p={"0px"} minHeight={"500px"} mt={"16px"}>
+    return <Card p={"0px"} minHeight={"500px"}>
         <FileBrowse
             opts={{
                 initialPath: outputFolder,
@@ -1424,9 +1407,9 @@ const RunningButtonGroup: React.FunctionComponent<{
         {!supportTerminal ? null : (
             <Flex>
                 <Link to={`/applications/shell/${job.id}/0?hide-frame`} target={"_blank"}>
-                    <Button attachedLeft={hasMultipleNodes}>
+                    <Button attachedLeft={hasMultipleNodes} width={hasMultipleNodes ? "130px" : "150px"}>
                         <Icon name="heroCommandLine" />
-                        <div style={{minWidth: hasMultipleNodes ? "130px" : "164px", maxWidth: "164px"}}>
+                        <div>
                             <Truncate>
                                 Open terminal{hasMultipleNodes ? ` (Node 1)` : null}
                             </Truncate>
@@ -1449,13 +1432,11 @@ const RunningButtonGroup: React.FunctionComponent<{
             <Flex>
                 <Link to={interfaceLinks[defaultInterfaceId]?.link ?? ""}
                     aria-disabled={!interfaceLinks[defaultInterfaceId]} target={"_blank"}>
-                    <Button attachedLeft={interfaceLinks.length > 1} disabled={!interfaceLinks[defaultInterfaceId]}>
+                    <Button attachedLeft={interfaceLinks.length > 1} disabled={!interfaceLinks[defaultInterfaceId]} width={hasMultipleNodes ? "130px" : "160px"}>
                         <Icon name="heroArrowTopRightOnSquare" />
-                        <div style={{minWidth: interfaceLinks.length > 1 ? "130px" : "164px", maxWidth: "164px"}}>
-                            <Truncate>
-                                {interfaceLinks[defaultInterfaceId]?.target ?? (defaultInterfaceName ?? "Open interface" + (hasMultipleNodes ? ` (Node 1)` : ""))}
-                            </Truncate>
-                        </div>
+                        <Truncate>
+                            {interfaceLinks[defaultInterfaceId]?.target ?? (defaultInterfaceName ?? "Open interface" + (hasMultipleNodes ? ` (Node 1)` : ""))}
+                        </Truncate>
                     </Button>
                 </Link>
                 {interfaceLinks.length <= 1 ? null :
@@ -1592,7 +1573,7 @@ function SaveAsFlavorButton({job, state}: {job: Job, state: JobState}): React.Re
 
     if (state !== "RUNNING" || !supportVariants) return null;
 
-    return <Button onClick={() => openCreateApplicationVariant(
+    return <Button width="140px" onClick={() => openCreateApplicationVariant(
         job,
         request => callAPI<BackgroundTask>({
             ...JobsApi.createApplicationVariant(request),
@@ -1600,7 +1581,7 @@ function SaveAsFlavorButton({job, state}: {job: Job, state: JobState}): React.Re
         }),
     )}>
         <Icon name="heroSquare3Stack3D" />
-        <div style={{minWidth: "130px", maxWidth: "164px"}}><Truncate>Save as flavor</Truncate></div>
+        <div><Truncate>Save as flavor</Truncate></div>
     </Button>
 }
 

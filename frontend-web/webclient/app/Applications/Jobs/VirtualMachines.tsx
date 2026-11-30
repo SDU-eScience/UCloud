@@ -1253,7 +1253,7 @@ const VmMetricsRow = injectStyle("vm-metrics-row", k => `
     }
 `);
 
-const VmTabBody = injectStyle("vm-tab-body", k => `
+export const VmTabBody = injectStyle("vm-tab-body", k => `
     ${k} {
         min-height: 165px;
         padding-right: 4px;
@@ -1263,7 +1263,7 @@ const VmTabBody = injectStyle("vm-tab-body", k => `
     }
 `);
 
-const VmDetails = injectStyle("vm-details", k => `
+export const VmDetails = injectStyle("vm-details", k => `
     ${k} {
         margin-top: 10px;
         display: grid;
