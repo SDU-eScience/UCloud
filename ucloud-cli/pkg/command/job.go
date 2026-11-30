@@ -30,7 +30,7 @@ type JobListCommand struct {
 	Provider  string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
-	App        string            `flag:"app" usage:"Application name"`
+	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)" required:"true"`
 	Machine    string            `flag:"machine" usage:"Product name"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
@@ -124,6 +124,13 @@ var JobCommands = map[string]CommandFunc{
 	"shell":        func() Command { return &JobShellCommand{} },
 	"logs":         func() Command { return &JobLogsCommand{} },
 	"machine-type": func() Command { return &JobMachineTypeCommand{} },
+}
+
+func (c *JobCreateCommand) HelpNotes() []string {
+	return []string{
+		"Use --app name:version to pin an application version, for example --app terminal-ubuntu:1.0.1.",
+		"Use app get <name> to list the application's parameters.",
+	}
 }
 
 func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
@@ -545,13 +552,22 @@ func validatePublicLinkForJob(link *orcapi.Ingress, productProvider string) erro
 }
 
 func buildParameters(app *orcapi.Application, userParams map[string]string) (map[string]orcapi.AppParameterValue, error) {
-	if len(userParams) == 0 {
-		return map[string]orcapi.AppParameterValue{}, nil
-	}
-
 	declared := make(map[string]orcapi.ApplicationParameter)
 	for _, p := range app.Invocation.Parameters {
 		declared[p.Name] = p
+	}
+
+	missing := make([]string, 0)
+	for _, p := range app.Invocation.Parameters {
+		if !p.Optional {
+			if _, supplied := userParams[p.Name]; !supplied {
+				missing = append(missing, p.Name)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("missing required parameter(s) for application %s: %s", app.Metadata.Name, strings.Join(missing, ", "))
 	}
 
 	result := make(map[string]orcapi.AppParameterValue, len(userParams))

@@ -237,6 +237,37 @@ func (c AppGetCommand) Execute() error {
 	}
 	t.Print()
 
+	if len(found.Invocation.Parameters) == 0 {
+		fmt.Println("\nParameters: none")
+		return nil
+	}
+
+	fmt.Println("\nParameters:")
+	pt := termio.Table{}
+	pt.AppendHeader("Name")
+	pt.AppendHeader("Title")
+	pt.AppendHeader("Type")
+	pt.AppendHeader("Required")
+	pt.AppendHeader("Default")
+	pt.AppendHeader("Description")
+	for _, param := range found.Invocation.Parameters {
+		defaultValue := strings.Trim(string(param.DefaultValue), "\"")
+		if defaultValue == "null" {
+			defaultValue = ""
+		}
+		required := "yes"
+		if param.Optional {
+			required = "no"
+		}
+		pt.Cell("%v", param.Name)
+		pt.Cell("%v", param.Title)
+		pt.Cell("%v", param.Type)
+		pt.Cell("%v", required)
+		pt.Cell("%v", defaultValue)
+		pt.Cell("%v", param.Description)
+	}
+	pt.Print()
+
 	return nil
 
 }
