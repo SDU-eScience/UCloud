@@ -757,12 +757,17 @@ func internalUpdateAllocation(
 	iAlloc.End = proposedNewEnd
 	iAlloc.Quota = proposedNewQuota
 
+	lifecycleHandled := false
 	if retire && iAlloc.Start.Equal(iAlloc.End) {
 		lInternalRecordRetirement(b, iAlloc, 0)
 	} else {
+		wasActive, wasRetired := iAlloc.Active, iAlloc.Retired
 		lInternalTransitionAllocationSet(b, now, true, []*internalAllocation{iAlloc})
+		lifecycleHandled = wasActive != iAlloc.Active || wasRetired != iAlloc.Retired
 	}
-	lInternalReevaluate(b, now, iWallet, true)
+	if !b.IsCapacityBased() || !lifecycleHandled {
+		lInternalReevaluate(b, now, iWallet, true)
+	}
 	lInternalMarkSignificantUpdate(b, now, iWallet)
 	lCheckAccountingOperation("update allocation", b, now, map[AccWalletId]bool{iWallet.Id: true, iParent.Id: true}, nil)
 
@@ -1051,7 +1056,14 @@ func lInternalWalletByOwner(b *internalBucket, now time.Time, owner accOwnerId) 
 // The graph algorithms themselves are implemented in `accounting_graph.go`.
 
 func lInternalReportUsage(b *internalBucket, now time.Time, w *internalWallet, delta int64) (int64, map[AccWalletId]bool) {
-	flags := internalGraphWithOverAllocation
+	return lInternalRouteUsage(b, now, w, delta, false)
+}
+
+func lInternalRouteUsage(b *internalBucket, now time.Time, w *internalWallet, delta int64, forwardOnly bool) (int64, map[AccWalletId]bool) {
+	var flags internalGraphFlag
+	if !forwardOnly {
+		flags = internalGraphWithOverAllocation
+	}
 	if delta < 0 {
 		// The caller already removes the reporting wallet's local excess from a decrease. Ancestor escape flow is still
 		// required so funded child flow can be reversed when an ancestor has no persisted upstream flow.
@@ -1064,9 +1076,9 @@ func lInternalReportUsage(b *internalBucket, now time.Time, w *internalWallet, d
 
 	maxUsable := int64(0)
 	if delta < 0 {
-		maxUsable = chargeGraph.MinCostFlow(walletVertex, rootVertex, -delta)
+		maxUsable = chargeGraph.MinCostFlow(walletVertex, rootVertex, -delta, false)
 	} else {
-		maxUsable = chargeGraph.MinCostFlow(rootVertex, walletVertex, delta)
+		maxUsable = chargeGraph.MinCostFlow(rootVertex, walletVertex, delta, forwardOnly)
 	}
 
 	walletsUpdated := map[AccWalletId]bool{}
@@ -1667,9 +1679,13 @@ func lInternalSortAllocations(allocations []*internalAllocation) {
 
 // lInternalTransitionSortedAllocationSet transitions allocations ordered by end, start, and ID.
 func lInternalTransitionSortedAllocationSet(b *internalBucket, now time.Time, logTransitions bool, allocations []*internalAllocation) {
+	isCapacity := b.IsCapacityBased()
 	changedWallets := map[AccWalletId]bool{}
+	activatedWallets := map[AccWalletId]bool{}
+	var retiredCapacityGroups map[*internalGroup]util.Empty
 	capacityRetirementUsage := map[accGroupId]int64{}
-	if b.IsCapacityBased() {
+	if isCapacity {
+		retiredCapacityGroups = map[*internalGroup]util.Empty{}
 		for _, alloc := range allocations {
 			if !alloc.Committed || alloc.Retired || now.Before(alloc.End) {
 				continue
@@ -1677,6 +1693,9 @@ func lInternalTransitionSortedAllocationSet(b *internalBucket, now time.Time, lo
 			wallet := b.WalletsById[alloc.BelongsTo]
 			group := wallet.AllocationsByParent[alloc.Parent]
 			capacityRetirementUsage[group.Id] = group.TreeUsage
+			if alloc.Active && group.TreeUsage > 0 {
+				retiredCapacityGroups[group] = util.Empty{}
+			}
 		}
 	}
 	previousDisableEvaluation := b.disableEvaluation
@@ -1686,6 +1705,9 @@ func lInternalTransitionSortedAllocationSet(b *internalBucket, now time.Time, lo
 		wasRetired := alloc.Retired
 		lInternalAttemptActivation(b, now, alloc, logTransitions)
 		lInternalAttemptRetirement(b, now, alloc, logTransitions, capacityRetirementUsage)
+		if isCapacity && !wasActive && alloc.Active && !alloc.Retired && alloc.Quota > 0 {
+			activatedWallets[alloc.BelongsTo] = true
+		}
 		if wasActive != alloc.Active || wasRetired != alloc.Retired {
 			changedWallets[alloc.BelongsTo] = true
 		}
@@ -1695,8 +1717,22 @@ func lInternalTransitionSortedAllocationSet(b *internalBucket, now time.Time, lo
 	if previousDisableEvaluation || len(changedWallets) == 0 {
 		return
 	}
-	if b.IsCapacityBased() {
-		lInternalRerouteCapacityUsage(b, now)
+	if isCapacity {
+		invalidatedWallets := map[AccWalletId]bool{}
+		for group := range retiredCapacityGroups {
+			if group.TreeUsage > lInternalGroupTotalQuotaContributing(b, group) {
+				invalidatedWallets[group.AssociatedWallet] = true
+			}
+		}
+		if len(invalidatedWallets) > 0 {
+			walletIds := lInternalCapacityFundingComponent(b, invalidatedWallets)
+			lInternalRerouteCapacityUsage(b, now, walletIds)
+			for _, id := range walletIds {
+				delete(activatedWallets, id)
+				delete(changedWallets, id)
+			}
+		}
+		lInternalUseNewCapacity(b, now, activatedWallets, changedWallets)
 	} else {
 		for walletId := range changedWallets {
 			lInternalReevaluate(b, now, b.WalletsById[walletId], true)
@@ -1704,15 +1740,62 @@ func lInternalTransitionSortedAllocationSet(b *internalBucket, now time.Time, lo
 	}
 }
 
+func lInternalUseNewCapacity(b *internalBucket, now time.Time, activatedWallets, changedWallets map[AccWalletId]bool) {
+	walletIds := make([]AccWalletId, 0, len(activatedWallets))
+	for id := range activatedWallets {
+		walletIds = append(walletIds, id)
+	}
+	for i := 0; i < len(walletIds); i++ {
+		for childId := range b.WalletsById[walletIds[i]].ChildrenUsage {
+			if !activatedWallets[childId] {
+				activatedWallets[childId] = true
+				walletIds = append(walletIds, childId)
+			}
+		}
+	}
+
+	slices.Sort(walletIds)
+	for _, id := range walletIds {
+		wallet := b.WalletsById[id]
+		excess := lInternalWalletTotalUsageInNode(b, wallet) - lInternalWalletTotalPropagatedUsage(b, wallet)
+		if excess > 0 {
+			_, updated := lInternalRouteUsage(b, now, wallet, excess, true)
+			for updatedId := range updated {
+				changedWallets[updatedId] = true
+			}
+		}
+	}
+	lInternalReevaluateAffected(b, now, changedWallets)
+}
+
+func lInternalCapacityFundingComponent(b *internalBucket, wallets map[AccWalletId]bool) []AccWalletId {
+	walletIds := make([]AccWalletId, 0, len(wallets))
+	for id := range wallets {
+		walletIds = append(walletIds, id)
+	}
+	for i := 0; i < len(walletIds); i++ {
+		wallet := b.WalletsById[walletIds[i]]
+		for parentId := range wallet.AllocationsByParent {
+			if parentId != internalGraphRoot && !wallets[parentId] {
+				wallets[parentId] = true
+				walletIds = append(walletIds, parentId)
+			}
+		}
+		for childId := range wallet.ChildrenUsage {
+			if !wallets[childId] {
+				wallets[childId] = true
+				walletIds = append(walletIds, childId)
+			}
+		}
+	}
+	return walletIds
+}
+
 // Capacity usage is a current gauge, so lifecycle changes may move all existing
 // flow without changing LocalUsage. Rebuilding once after the complete transition
 // batch avoids routing through a mixture of old and new allocation states.
-func lInternalRerouteCapacityUsage(b *internalBucket, now time.Time) {
+func lInternalRerouteCapacityUsage(b *internalBucket, now time.Time, walletIds []AccWalletId) {
 	started := time.Now()
-	walletIds := make([]AccWalletId, 0, len(b.WalletsById))
-	for walletId := range b.WalletsById {
-		walletIds = append(walletIds, walletId)
-	}
 	slices.Sort(walletIds)
 
 	for _, walletId := range walletIds {
@@ -1731,19 +1814,17 @@ func lInternalRerouteCapacityUsage(b *internalBucket, now time.Time) {
 		}
 	}
 
-	changedWallets := make(map[AccWalletId]bool, len(b.WalletsById))
+	changedWallets := make(map[AccWalletId]bool, len(walletIds))
 	for _, walletId := range walletIds {
 		wallet := b.WalletsById[walletId]
 		changedWallets[walletId] = true
 		if wallet.LocalUsage == 0 {
 			continue
 		}
-		_, updated := lInternalReportUsage(b, now, wallet, wallet.LocalUsage)
-		for updatedId := range updated {
-			changedWallets[updatedId] = true
-		}
+		lInternalReportUsage(b, now, wallet, wallet.LocalUsage)
 	}
 	lInternalReevaluateAffected(b, now, changedWallets)
+	accountingCapacityRerouteWallets.WithLabelValues(b.Category.Provider, b.Category.Name).Observe(float64(len(walletIds)))
 	accountingPhaseDuration.WithLabelValues("lifecycle", "capacity_reroute").Observe(time.Since(started).Seconds())
 }
 

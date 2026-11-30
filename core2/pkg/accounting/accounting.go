@@ -1474,6 +1474,14 @@ func accountingWakeProcessTasks() {
 }
 
 var (
+	accountingCapacityRerouteWallets = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "ucloud",
+		Subsystem: "accounting",
+		Name:      "capacity_reroute_wallets",
+		Help:      "Number of wallets rebuilt during a capacity reroute",
+		Buckets:   prometheus.ExponentialBuckets(1, 3, 13),
+	}, []string{"provider", "category"})
+
 	accountingPhaseStarted = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "ucloud",
 		Subsystem: "accounting",

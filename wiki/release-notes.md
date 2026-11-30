@@ -7,7 +7,7 @@ use.
 ## 30-11-27
 
 ```
-UCloud/Core @ 2026.8.5
+UCloud/Core @ 2026.8.8
 UCloud/Frontend @ 2026.8.4
 SDU-Bitten/K8s @ 2026.8.4
 SDU-Odense/K8s @ 2026.8.4

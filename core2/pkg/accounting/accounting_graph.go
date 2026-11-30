@@ -156,7 +156,7 @@ func (g *Graph) notVisited(node int, path []int) bool {
 	return true
 }
 
-func (g *Graph) leastExpensivePath(source, destination int) (*big.Int, []int) {
+func (g *Graph) leastExpensivePath(source, destination int, forwardOnly bool) (*big.Int, []int) {
 	parent := make([]int, g.VertexCount)
 	var minCost *big.Int
 
@@ -185,7 +185,7 @@ func (g *Graph) leastExpensivePath(source, destination int) (*big.Int, []int) {
 		}
 
 		for idx, edgeCap := range g.Adjacent[last] {
-			if edgeCap > 0 && g.notVisited(idx, path) {
+			if edgeCap > 0 && (!forwardOnly || g.Original[last][idx]) && g.notVisited(idx, path) {
 				clone := append(append([]int(nil), path...), idx)
 				queue = append(queue, clone)
 			}
@@ -195,7 +195,7 @@ func (g *Graph) leastExpensivePath(source, destination int) (*big.Int, []int) {
 }
 
 // MinCostFlow tries to push desiredFlow units and returns the amount actually sent.
-func (g *Graph) MinCostFlow(source, destination int, desiredFlow int64) int64 {
+func (g *Graph) MinCostFlow(source, destination int, desiredFlow int64, forwardOnly bool) int64 {
 	if source == destination {
 		return 0
 	}
@@ -203,7 +203,7 @@ func (g *Graph) MinCostFlow(source, destination int, desiredFlow int64) int64 {
 	var actualFlow int64
 
 	for actualFlow < desiredFlow {
-		pathCost, parent := g.leastExpensivePath(source, destination)
+		pathCost, parent := g.leastExpensivePath(source, destination, forwardOnly)
 		if pathCost == nil {
 			break
 		}
