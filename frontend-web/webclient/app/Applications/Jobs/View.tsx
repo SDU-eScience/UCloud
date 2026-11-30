@@ -373,7 +373,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
             <div className={VmContentGrid}>
                 {!job || !status ? null : (<>
                     <SystemInformation job={job} streamProperties={{}} />
-                    {(status.state === "IN_QUEUE" || status.state === "SUSPENDED") && !isVirtualMachine ? (
+                    {(status.state === "IN_QUEUE" || status.state === "SUSPENDED") ? (
                         <TabbedCard>
                             <TabbedCardTab icon={"id"} name={""}>
                                 <Flex flexDirection={"row"} flexWrap={"wrap"} className={"header"}>
@@ -391,14 +391,14 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
                             </TabbedCardTab>
                         </TabbedCard>) : null}
 
-                    {status.state === "RUNNING" || (isVirtualMachine && !isJobStateTerminal(status.state)) ?
+                    {status.state === "RUNNING" ?
                         <RunningContent
                             job={job}
                             state={jobUpdateState}
                             status={status}
                     /> : null}
                     {isJobStateTerminal(status.state) ?
-                            <CompletedContent job={job} state={jobUpdateState} />
+                        <CompletedContent job={job} state={jobUpdateState} />
                         : null}
                 </>)}
             </div>
@@ -792,7 +792,6 @@ const RunningContent: React.FunctionComponent<{
     const [commandLoading, invokeCommand] = useCloudCommand();
     const [expiresAt, setExpiresAt] = useState(status.expiresAt);
     const backendType = getBackend(job);
-    const [suspended, setSuspended] = useState(status.state === "SUSPENDED");
     const messagesRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     useScrollToBottom(scrollRef);
@@ -817,27 +816,6 @@ const RunningContent: React.FunctionComponent<{
     useEffectSkipMount(() => {
         setExpiresAt(status.expiresAt);
     }, [status.expiresAt]);
-
-
-    const suspendJob = React.useCallback(async () => {
-        try {
-            setSuspended(true);
-            invokeCommand(JobsApi.suspend(bulkRequestOf({id: job.id})));
-        } catch (e) {
-            setSuspended(false);
-            displayErrorMessageOrDefault(e, "Failed to suspend virtual machine.");
-        }
-    }, []);
-
-    const unsuspendJob = React.useCallback(() => {
-        try {
-            setSuspended(false);
-            invokeCommand(JobsApi.unsuspend(bulkRequestOf({id: job.id})));
-        } catch (e) {
-            setSuspended(true);
-            displayErrorMessageOrDefault(e, "Failed to resume virtual machine.");
-        }
-    }, []);
 
     const stream = useMemo(() => new JobViz.StreamProcessor(), [job.id]);
 
@@ -871,10 +849,6 @@ const RunningContent: React.FunctionComponent<{
     const supportsLogs = isSupported(backendType, support, "logs");
     const supportsSuspend = isSupported(backendType, support, "suspension");
     const supportsPeers = isSupported(backendType, support, "peers");
-
-    useEffect(() => {
-        setSuspended(status.state === "SUSPENDED");
-    }, [status.state]);
 
     const sshAccess: ParsedSshAccess | null = useMemo(() => {
         const res = parseUpdatesForAccess(job.updates);
@@ -924,7 +898,6 @@ const RunningContent: React.FunctionComponent<{
                             start: </dt><dd>{status.startedAt ? dateToString(status.startedAt) : "Not started yet"}</dd>
                         {!expiresAt && !localStorage.getItem("useFakeState") ? null :
                             <>
-
                                 <dt>Job expiry: </dt><dd>{dateToString(expiresAt ?? timestampUnixMs())}</dd>
                                 <dt>Time remaining: </dt><dd><TimeLeft expiresAt={expiresAt ?? -1} /></dd>
                             </>
@@ -940,21 +913,6 @@ const RunningContent: React.FunctionComponent<{
                                 </Flex>
                             </dd>
                         </>}
-                        {!supportsSuspend ? null :
-                            suspended ?
-                                <Button color={"successMain"} fullWidth onClick={unsuspendJob}>
-                                    <Icon name={"heroPower"} mr={"8px"} />
-                                    Power on
-                                </Button> :
-                                <ConfirmationButton
-                                    actionText="Power off"
-                                    fullWidth
-                                    mt="8px"
-                                    mb="4px"
-                                    icon={"heroPower"}
-                                    onAction={suspendJob}
-                                />
-                            }
                     </div>
                 </div>
             </TabbedCardTab>
@@ -1399,9 +1357,7 @@ const RunningButtonGroup: React.FunctionComponent<{
         window.open(`/applications/shell/${target.jobId}/${target.rank}?hide-frame`, "_blank");
     }, []);
 
-    // TODO(Jonas): Unreachable case?
-    const isVirtualMachine = status?.resolvedApplication?.invocation.tool?.tool?.description.backend === "VIRTUAL_MACHINE";
-    if (!(status.state === "RUNNING" || (isVirtualMachine && !isJobStateTerminal(status.state)))) return null;
+    if (status.state !== "RUNNING") return null;
     return <Flex gap="8px">
         <SaveAsFlavorButton job={job} state={status.state} />
         {!supportTerminal ? null : (

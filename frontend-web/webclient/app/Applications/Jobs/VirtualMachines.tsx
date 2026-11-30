@@ -456,10 +456,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
         };
     }, [accessIngresses]);
 
-    const openPublicLinksManager = useCallback(() => {
-        setAccessDialog("ingress");
-    }, []);
-
     const privateNetworkSelector = useMemo(() => {
         return (
             onSelect: (resource: compute.AppParameterValue, title: string) => void,
@@ -496,10 +492,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
             />;
         };
     }, [accessPrivateNetworks]);
-
-    const openPrivateNetworksManager = useCallback(() => {
-        setAccessDialog("networks");
-    }, []);
 
     const publicIpSelector = useMemo(() => {
         return (
@@ -538,10 +530,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
             />;
         };
     }, [accessPublicIps]);
-
-    const openPublicIpsManager = useCallback(() => {
-        setAccessDialog("network");
-    }, []);
 
     const interfaceDisabled = !showInterfaceControls || !(supportsTerminal || desktopTarget?.link);
 
@@ -811,19 +799,25 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                                 <dt>Public links</dt>
                                 <dd className={VmDetailRowWithAction}>
                                     <span>{accessIngresses.length > 0 ? accessIngresses.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={openPublicLinksManager} icon={"heroWrenchScrewdriver"} />
+                                    <IconButton tooltip={"Manage"} onClick={() => {
+                                        setAccessDialog("ingress");
+                                    }} icon={"heroWrenchScrewdriver"} />
                                 </dd>
 
                                 <dt>Public IPs</dt>
                                 <dd className={VmDetailRowWithAction}>
                                     <span>{accessPublicIps.length > 0 ? accessPublicIps.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={openPublicIpsManager} icon={"heroWrenchScrewdriver"} />
+                                    <IconButton tooltip={"Manage"} onClick={() => {
+                                        setAccessDialog("network");
+                                    }} icon={"heroWrenchScrewdriver"} />
                                 </dd>
 
                                 <dt>Connected networks</dt>
                                 <dd className={VmDetailRowWithAction}>
                                     <span>{accessPrivateNetworks.length > 0 ? accessPrivateNetworks.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={openPrivateNetworksManager} icon={"heroWrenchScrewdriver"} />
+                                    <IconButton tooltip={"Manage"} onClick={() => {
+                                        setAccessDialog("networks");
+                                    }} icon={"heroWrenchScrewdriver"} />
                                 </dd>
                             </div>
                         </div>
@@ -1488,4 +1482,8 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
             <span className={StatusDots}>{".".repeat(statusDotCount)}</span>
         )}
     </div>
+}
+
+function Access(): React.ReactNode {
+    return
 }
