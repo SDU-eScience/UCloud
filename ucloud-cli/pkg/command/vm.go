@@ -38,12 +38,13 @@ type VMShellCommand struct {
 
 type VMCreateCommand struct {
 	Image          string `positional:"image" usage:"Image" required:"true"`
-	Product        string `flag:"product" usage:"Product"`
+	Machine        string `flag:"product" usage:"Product"`
 	SSH            bool   `flag:"ssh" usage:"Enable SSH"`
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
 	PublicLink     string `flag:"public-link" usage:"Public Link"`
 	PrivateNetwork string `flag:"private-network" usage:"Private Network"`
 	Workspace      string `flag:"workspace" usage:"Workspace"`
+	Wait           bool   `flag:"wait" usage:"Wait until the VM starts running"`
 
 	Id string
 }
@@ -67,8 +68,7 @@ func (c *VMListCommand) Execute() error {
 	if httpErr != nil {
 		return httpErr
 	}
-	printJobs(jobs)
-	return nil
+	return printJobs(jobs)
 }
 
 func (c *VMGetCommand) Execute() error {
@@ -81,8 +81,7 @@ func (c *VMGetCommand) Execute() error {
 	if httpErr != nil {
 		return httpErr
 	}
-	printJobs(jobs)
-	return nil
+	return printJobs(jobs)
 }
 
 func (c *VMDeleteCommand) Execute() error {
@@ -142,7 +141,7 @@ func (c *VMCreateCommand) Execute() error {
 
 	job := &JobCreateCommand{
 		App:        c.Image,
-		Product:    c.Product,
+		Machine:    c.Machine,
 		SSH:        c.SSH,
 		PublicLink: c.PublicLink,
 		Workspace:  c.Workspace,
@@ -151,6 +150,9 @@ func (c *VMCreateCommand) Execute() error {
 		return err
 	}
 	c.Id = job.Id
+	if c.Wait {
+		return waitForJobStart(c.Id)
+	}
 	return nil
 }
 

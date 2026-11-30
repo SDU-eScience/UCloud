@@ -13,7 +13,9 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/ucloud_cli"
 )
 
-const probeEnv = "dev_ucloud"
+const probeEnv = "dev"
+
+//const probeEnv = "dev_ucloud"
 
 func TestMain(m *testing.M) {
 	if err := selectEnv(probeEnv); err != nil {
@@ -107,16 +109,18 @@ func TestVMGetProbe(t *testing.T) {
 }
 
 func TestVMCreateProbe(t *testing.T) {
-	input := []string{"vm", "create", "vm-ubuntu"}
+	input := []string{"vm", "create", "vm-ubuntu", "--wait"}
 	cmd, err := ucloud_cli.Parse(input)
-	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) {
+		return
+	}
 
 	concrete := cmd.(*command.VMCreateCommand)
-	assert.NotEmpty(t, concrete.Id)
+	assert.True(t, concrete.Wait)
 	t.Cleanup(func() {
+		if concrete.Id == "" {
+			return
+		}
 		terminate := []string{"job", "terminate", concrete.Id}
 		termCmd, termErr := ucloud_cli.Parse(terminate)
 		assert.NoError(t, termErr)
@@ -124,6 +128,11 @@ func TestVMCreateProbe(t *testing.T) {
 			_ = termCmd.Execute()
 		}
 	})
+
+	if !assert.NoError(t, cmd.Execute()) || !assert.NotEmpty(t, concrete.Id) {
+		return
+	}
+	waitForVmState(t, concrete.Id, orcapi.JobStateRunning, time.Second)
 }
 
 func TestVMDeleteProbe(t *testing.T) {
@@ -324,4 +333,13 @@ func waitForVmState(t *testing.T, vmId string, state orcapi.JobState, timeout ti
 
 		time.Sleep(2 * time.Second)
 	}
+}
+
+func TestJobListProbeWithWorkspace(t *testing.T) {
+	input := []string{"job", "list", "--workspace", "test-workspace"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
 }
