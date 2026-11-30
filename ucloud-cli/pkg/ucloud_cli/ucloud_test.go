@@ -310,7 +310,7 @@ func TestJobCreateWithProviderProduct(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.JobCreateCommand)
-	assert.Equal(t, productStr, concrete.Product)
+	assert.Equal(t, productStr, concrete.Machine)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 	t.Cleanup(func() { cleanupTestJob(t, concrete.Id) })
@@ -1009,7 +1009,7 @@ func TestFolderShell(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		_ = w.Close()
 	}()
-	input := []string{"folder", "shell", path, "--provider", "k8s"}
+	input := []string{"shell", path, "--provider", "k8s"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -1023,6 +1023,30 @@ func TestVMList(t *testing.T) {
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
+	concrete := cmd.(*command.VMListCommand)
+	assert.Equal(t, "", concrete.Workspace)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMListWithWorkspace(t *testing.T) {
+	input := []string{"vm", "list", "--workspace", Workspace}
+	cmd, err := Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	concrete := cmd.(*command.VMListCommand)
+	assert.Equal(t, Workspace, concrete.Workspace)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMMachineTypeWithWorkspace(t *testing.T) {
+	input := []string{"vm", "machine-type", "--provider", "K8", "--workspace", Workspace}
+	cmd, err := Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	concrete := cmd.(*command.VMMachineTypeCommand)
+	assert.Equal(t, Workspace, concrete.Workspace)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }

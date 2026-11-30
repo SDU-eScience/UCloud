@@ -15,6 +15,8 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/templates"
 )
 
+var hiddenCommands = map[string]struct{}{"folder": {}}
+
 type FlagSpec struct {
 	Name      string
 	Usage     string
@@ -162,6 +164,9 @@ func completionDataFromTree() (completionData, error) {
 	tree := CommandTree()
 	names := make([]string, 0, len(tree))
 	for name := range tree {
+		if _, hidden := hiddenCommands[name]; hidden {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)

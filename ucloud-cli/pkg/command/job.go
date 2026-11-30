@@ -75,10 +75,16 @@ type JobLogsCommand struct {
 	Follow    bool   `flag:"follow" usage:"Follow logs"`
 }
 
+type JobMachineTypeCommand struct {
+	Provider  string `flag:"provider" usage:"Provider"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
+}
+
 type JobShellCommand struct {
-	JobID   string `positional:"job-id" usage:"Job ID"`
-	Rank    int    `flag:"rank" usage:"Rank" default:"0"`
-	Browser bool   `flag:"browser" usage:"Browser to use"`
+	JobID     string `positional:"job-id" usage:"Job ID"`
+	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
+	Browser   bool   `flag:"browser" usage:"Browser to use"`
+	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
 // open primary interface to the job, if one eixst (web or VNC in a browser)
@@ -114,9 +120,10 @@ var JobCommands = map[string]CommandFunc{
 	"attach": func() Command { return &JobAttachCommand{} },
 	"detach": func() Command { return &JobDetachCommand{} },
 	// Interactive commands
-	"open":  func() Command { return &JobOpenCommand{} },
-	"shell": func() Command { return &JobShellCommand{} },
-	"logs":  func() Command { return &JobLogsCommand{} },
+	"open":         func() Command { return &JobOpenCommand{} },
+	"shell":        func() Command { return &JobShellCommand{} },
+	"logs":         func() Command { return &JobLogsCommand{} },
+	"machine-type": func() Command { return &JobMachineTypeCommand{} },
 }
 
 func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
@@ -832,10 +839,17 @@ func (c JobOpenCommand) Execute() error {
 }
 
 func (c JobShellCommand) Execute() error {
-	return shared.JobShell(c.JobID, c.Rank, c.Browser)
+	return shared.JobShell(c.JobID, c.Rank, c.Browser, c.Workspace)
 }
 
 func (c JobLogsCommand) Execute() error {
 	shared.InitializeUCloudClient()
 	return shared.JobLogs(c.JobID, c.Workspace, c.Provider, c.Follow)
+}
+
+func (c JobMachineTypeCommand) Execute() error {
+	return ListProducts(ComputeProductsCommand{
+		Provider:  c.Provider,
+		Workspace: c.Workspace,
+	}, MachineTypeSupportJob)
 }
