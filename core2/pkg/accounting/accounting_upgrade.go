@@ -40,10 +40,11 @@ type accountingUpgradeWallet struct {
 }
 
 type accountingUpgradeResource struct {
-	Id          int64
-	Provider    string
-	Category    string
-	ProductType string
+	Id                 int64
+	Provider           string
+	Category           string
+	ProductType        string
+	HasProductCategory bool
 }
 
 type accountingUpgradeMapping struct {
@@ -380,8 +381,8 @@ func accountingUpgradeRaw(tx *db.Transaction) map[string][]json.RawMessage {
 			select jsonb_build_object('id', r.id, 'provider', pc.provider, 'category', pc.category, 'productType', pc.product_type)::text as data
 			from
 				provider.resource r
-				join accounting.products p on p.id = r.product
-				join accounting.product_categories pc on pc.id = p.category
+				left join accounting.products p on p.id = r.product
+				left join accounting.product_categories pc on pc.id = p.category
 			where r.id::text in (
 				select substring(key from '([0-9]+)$') from accounting.scoped_usage
 				union
@@ -461,11 +462,16 @@ func accountingUpgradeScopes(tx *db.Transaction, bundle *accountingUpgradeBundle
 	)
 	resources := db.Select[accountingUpgradeResource](
 		tx,
-		`select r.id, pc.provider, pc.category, pc.product_type
+		`select
+			r.id,
+			coalesce(pc.provider, '') as provider,
+			coalesce(pc.category, '') as category,
+			coalesce(pc.product_type::text, '') as product_type,
+			pc.id is not null as has_product_category
 		from
 			provider.resource r
-			join accounting.products p on p.id = r.product
-			join accounting.product_categories pc on pc.id = p.category
+			left join accounting.products p on p.id = r.product
+			left join accounting.product_categories pc on pc.id = p.category
 		where r.id::text in (
 			select substring(key from '([0-9]+)$') from accounting.scoped_usage
 			union
@@ -551,6 +557,20 @@ func accountingUpgradeScopes(tx *db.Transaction, bundle *accountingUpgradeBundle
 				Reason:      reason,
 			})
 			continue
+		}
+		if value, ok := strings.CutPrefix(scope.Key, "repository-"); scope.Usage == 0 && ok {
+			id, err := strconv.ParseInt(value, 10, 64)
+			_, exists := byResource[id]
+			if err == nil && id > 0 && value == strconv.FormatInt(id, 10) && !exists {
+				bundle.Discarded = append(bundle.Discarded, accountingUpgradeDiscard{
+					OriginalKey: originalKey,
+					Key:         scope.Key,
+					Usage:       scope.Usage,
+					Rule:        "deleted-repository-zero-usage-discard",
+					Reason:      "repository resource is absent and scope usage is zero",
+				})
+				continue
+			}
 		}
 
 		selected, key, targetReason := accountingUpgradeScopeTarget(scope.Key, candidates, byResource)
@@ -686,7 +706,7 @@ func accountingUpgradeScopeTarget(key string, candidates []accountingUpgradeWall
 		candidates = filtered
 	}
 	resource, exists := resources[resourceId]
-	if exists {
+	if exists && resource.HasProductCategory {
 		matches := []accountingUpgradeWallet{}
 		for _, wallet := range candidates {
 			if wallet.Category == resource.Category &&
