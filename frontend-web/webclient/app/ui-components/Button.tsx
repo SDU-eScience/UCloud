@@ -25,6 +25,8 @@ export interface ButtonProps extends HeightProps, SpaceProps, WidthProps, WithEv
     borderRadius?: string;
     className?: string;
     ariaLabel?: string;
+    ariaDisabled?: boolean;
+    ariaKeyshortcuts?: string;
 }
 
 export enum StandardButtonSize {
@@ -56,12 +58,23 @@ export const ButtonClass = injectStyle("button", k => `
         background: var(--hoverColor, var(--primaryLight));
     }
 
-    ${k}:disabled {
+    ${k}[data-color="ghost"] {
+        border-width: 1px;
+        border-color: var(--borderColor);
+        gap: 6px;
+    }
+
+    ${k}[data-color="ghost"] svg {
+        margin-right: 0;
+    }
+
+    ${k}:disabled, ${k}[aria-disabled="true"] {
         opacity: 0.25;
     }
 
-    ${k}:disabled:hover {
+    ${k}:disabled:hover, ${k}[aria-disabled="true"]:hover {
         background: var(--bgColor, var(--primaryMain));
+        cursor: default;
     }
 
     ${k}:focus {
@@ -169,14 +182,17 @@ export const Button: React.FunctionComponent<ButtonProps> = props => {
         data-square={props.asSquare === true}
         data-fullwidth={props.fullWidth === true}
         data-size={sizeName}
+        data-color={props.color}
         style={inlineStyles}
         disabled={props.disabled}
+        aria-label={props.ariaLabel}
+        aria-disabled={props.ariaDisabled === true ? true : undefined}
+        aria-keyshortcuts={props.ariaKeyshortcuts}
         type={props.type as any}
         {...extractEventHandlers(props)}
         {...extractDataTags(props)}
         ref={props.btnRef}
         title={props.title}
-        aria-label={props.ariaLabel}
         tabIndex={0}
     >
         {props.children}

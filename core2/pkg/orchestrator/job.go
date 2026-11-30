@@ -106,6 +106,8 @@ func initJobs() {
 
 	go jobNotificationsLoopSendPending()
 
+	jobInitUsageBreakdown()
+
 	orcapi.JobsCreate.Handler(func(info rpc.RequestInfo, request fndapi.BulkRequest[orcapi.JobSpecification]) (fndapi.BulkResponse[fndapi.FindByStringId], *util.HttpError) {
 		created, err := JobCreate(info.Actor, request)
 		if err != nil {
@@ -1532,6 +1534,10 @@ func jobsValidateForSubmission(actor rpc.Actor, spec *orcapi.JobSpecification) (
 }
 
 func jobsValidateWithApplication(actor rpc.Actor, spec *orcapi.JobSpecification, app orcapi.Application) *util.HttpError {
+	if err := orcapi.JobValidateScalarParameters(spec.Parameters); err != nil {
+		return err
+	}
+
 	var err *util.HttpError
 	support, ok := SupportByProduct[orcapi.JobSupport](jobType, spec.Product)
 	if !ok {

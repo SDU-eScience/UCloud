@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
     AccountingFrequency,
+    AccountingModel,
     AccountingUnit,
     balanceToStringFromUnit,
     explainUnitEx,
@@ -43,6 +44,7 @@ export interface UsageRetrieveResponse {
 }
 
 export interface UsageReport {
+    accountingModel: AccountingModel;
     title: string;
     productsCovered: ProductCategoryId[];
     unitAndFrequency: {
@@ -224,7 +226,7 @@ const UsagePage: React.FunctionComponent = () => {
                 let foundOldReport = false;
                 if (s.openReport !== undefined) {
                     for (const r of s.reports) {
-                        if (s.openReport.title === r.title) {
+                        if (s.openReport.title === r.title && s.openReport.accountingModel === r.accountingModel) {
                             foundOldReport = true;
                             s.openReport = r;
                             break;
@@ -688,7 +690,7 @@ const UsagePage: React.FunctionComponent = () => {
                     </Flex>
                 </Card>
 
-                {r.subProjectHealth.subProjectCount == 0 ? null :
+                {r.kpis.totalAllocatedAtEnd === 0 ? null :
                     <>
                         <Card flexBasis={300} borderRadius={8} padding={16} flexGrow={1} flexShrink={0}>
                             <Box mb={"8px"}><b>Sub-project allocation summary</b></Box>
@@ -741,39 +743,12 @@ const UsagePage: React.FunctionComponent = () => {
                                 </tbody>
                             </table>
                         </Card>
-                        {r.productsCovered.length > 1 ? null : <>
-                            <Card flexBasis={300} borderRadius={8} padding={16} flexGrow={1} flexShrink={0}>
-                                <Box mb={"8px"}><b>Sub-project health</b></Box>
-                                <table width={"100%"}>
-                                    <tbody>
-                                        <tr>
-                                            <th align={"left"}>Healthy:</th>
-                                            <td align={"right"} width={"42px"}>
-                                                {((r.subProjectHealth.ok / r.subProjectHealth.subProjectCount) * 100).toFixed(2)}%
-                                            </td>
-                                        </tr>
-                                        <tr>
-                                            <th align={"left"}>Underutilized:</th>
-                                            <td align={"right"} width={"42px"}>
-                                                {((r.subProjectHealth.underUtilized / r.subProjectHealth.subProjectCount) * 100).toFixed(2)}%
-                                            </td>
-                                        </tr>
-                                        <tr>
-                                            <th align={"left"}>At risk:</th>
-                                            <td align={"right"} width={"42px"}>
-                                                {((r.subProjectHealth.atRisk / r.subProjectHealth.subProjectCount) * 100).toFixed(2)}%
-                                            </td>
-                                        </tr>
-                                    </tbody>
-                                </table>
-                            </Card>
-                        </>}
                     </>
                 }
             </Flex>
 
 
-            {r.subProjectHealth.subProjectCount === 0 || breakdownChart.table.length === 0 ? null :
+            {breakdownChart.table.length === 0 ? null :
                 <Card>
                     <Flex alignItems="center" gap="6px">
                         <h3 style={{margin: 0}}>Usage breakdown</h3>
@@ -815,7 +790,7 @@ const UsagePage: React.FunctionComponent = () => {
             }
 
             {r.usageOverTime.delta.length <= 1 ? null : (
-                r.unitAndFrequency.frequency == "ONCE" ? null : (
+                r.accountingModel !== "CONSUMPTION" ? null : (
                     <Card>
                         <Flex mb={8}>
                             <h3 style={{flexGrow: 1}}>Change in usage over time</h3>

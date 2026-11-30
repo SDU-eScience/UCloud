@@ -1,8 +1,50 @@
 import * as React from "react";
-import {useEffect} from "react";
+import {useEffect, useState} from "react";
 import {createKeyboardShortcut, isLikelyMac} from "@/UtilityFunctions";
+import type {KeyboardShortcutModifier} from "@/UtilityFunctions";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {injectStyle} from "@/Unstyled";
+
+export function isModalOpen(): boolean {
+    return document.querySelector(".ReactModal__Overlay") !== null;
+}
+
+export function useShortcutReveal(): boolean {
+    const [visible, setVisible] = useState(false);
+    useEffect(() => {
+        const update = (event: KeyboardEvent) => {
+            const primaryPressed = isLikelyMac ? event.metaKey : event.ctrlKey;
+            setVisible(!isModalOpen() && event.altKey && primaryPressed);
+        };
+        const hide = () => setVisible(false);
+        const onKeyDown = (event: KeyboardEvent) => update(event);
+        const onKeyUp = (event: KeyboardEvent) => update(event);
+        document.addEventListener("keydown", onKeyDown);
+        document.addEventListener("keyup", onKeyUp);
+        window.addEventListener("blur", hide);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("keyup", onKeyUp);
+            window.removeEventListener("blur", hide);
+        };
+    }, []);
+    return visible;
+}
+
+export function ShortcutHint(props: {
+    shortcut: string;
+    modifiers?: KeyboardShortcutModifier[];
+    compact?: boolean;
+    hideUntilReveal?: boolean;
+}): React.ReactNode {
+    return <span
+        className={ShortcutClass}
+        style={{marginLeft: 8, marginRight: 4}}
+        data-allocation-shortcut-hint={props.hideUntilReveal ? "" : undefined}
+    >
+        {createKeyboardShortcut(props.shortcut, props.modifiers ?? ["ctrl", "alt"], props.compact)}
+    </span>;
+}
 
 export const FIELD_NAVIGATION_SELECTOR = [
     "[data-job-info-field]",
@@ -35,8 +77,7 @@ export function focusFirstNavigationTarget(root: HTMLElement, selector = FIELD_N
 }
 
 export function closeOpenDropdown(field: HTMLElement): void {
-    const dropdown = field.getAttribute("aria-expanded") === "true" ? field :
-        field.querySelector<HTMLElement>("[aria-expanded='true']");
+    const dropdown = field.closest<HTMLElement>("[aria-expanded='true']");
     dropdown?.querySelector<HTMLElement>("[data-dropdown-trigger]")?.click();
 }
 
@@ -50,17 +91,29 @@ function findSpatialNavigationTarget(
     const forward = key === "ArrowRight" || key === "ArrowDown";
     const overlaps = (aStart: number, aEnd: number, bStart: number, bEnd: number) =>
         Math.min(aEnd, bEnd) > Math.max(aStart, bStart);
-    const visible = candidates.map(element => ({element, rect: element.getBoundingClientRect()})).filter(candidate => {
+    const currentCenter = vertical ? currentRect.top + currentRect.height / 2 : currentRect.left + currentRect.width / 2;
+    const centerDistance = (rect: DOMRect) => Math.abs((vertical ?
+        rect.top + rect.height / 2 : rect.left + rect.width / 2) - currentCenter);
+    const isAhead = (rect: DOMRect) => {
+        const candidateCenter = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
+        return (candidateCenter - currentCenter) * (forward ? 1 : -1) > 4;
+    };
+    const available = candidates.map(element => ({element, rect: element.getBoundingClientRect()})).filter(candidate => {
         if (candidate.element === current || candidate.element.offsetParent === null ||
             isDisabledNavigationTarget(candidate.element)) return false;
-        const currentCenter = vertical ? currentRect.top + currentRect.height / 2 : currentRect.left + currentRect.width / 2;
-        const candidateCenter = vertical ? candidate.rect.top + candidate.rect.height / 2 : candidate.rect.left + candidate.rect.width / 2;
-        if ((candidateCenter - currentCenter) * (forward ? 1 : -1) <= 4) return false;
-        return vertical ?
-            overlaps(currentRect.left, currentRect.right, candidate.rect.left, candidate.rect.right) :
-            overlaps(currentRect.top, currentRect.bottom, candidate.rect.top, candidate.rect.bottom);
+        return isAhead(candidate.rect);
     });
-    if (visible.length === 0) return null;
+    const visible = available.filter(candidate => vertical ?
+        overlaps(currentRect.left, currentRect.right, candidate.rect.left, candidate.rect.right) :
+        overlaps(currentRect.top, currentRect.bottom, candidate.rect.top, candidate.rect.bottom)
+    );
+    if (visible.length === 0) {
+        if (available.length === 0) return null;
+        const nearest = available.reduce((best, candidate) =>
+            centerDistance(candidate.rect) < centerDistance(best.rect) ? candidate : best
+        );
+        return nearest.element;
+    }
 
     const primaryDistance = (rect: DOMRect) => Math.max(0, vertical ?
         (forward ? rect.top - currentRect.bottom : currentRect.top - rect.bottom) :
@@ -72,11 +125,8 @@ function findSpatialNavigationTarget(
         overlaps(nearest.rect.top, nearest.rect.bottom, candidate.rect.top, candidate.rect.bottom) :
         overlaps(nearest.rect.left, nearest.rect.right, candidate.rect.left, candidate.rect.right)
     );
-    const secondaryDistance = (rect: DOMRect) => vertical ?
-        Math.abs(rect.left + rect.width / 2 - (currentRect.left + currentRect.width / 2)) :
-        Math.abs(rect.top + rect.height / 2 - (currentRect.top + currentRect.height / 2));
     return sameLane.reduce((best, candidate) =>
-        secondaryDistance(candidate.rect) < secondaryDistance(best.rect) ? candidate : best
+        centerDistance(candidate.rect) < centerDistance(best.rect) ? candidate : best
     ).element;
 }
 
@@ -145,10 +195,10 @@ export function KeyboardNavigation({children, className, style, horizontalSelect
     return <div className={className} style={style} onKeyDown={onKeyDown} onKeyDownCapture={onKeyDownCapture}>{children}</div>;
 }
 
-export function useSubmitShortcut(submit: () => void, disabled = false): void {
+export function useSubmitShortcut(submit: () => void, disabled = false, opts?: {allowInModal?: boolean}): void {
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
-            if (document.querySelector(".ReactModal__Overlay")) return;
+            if (!opts?.allowInModal && document.querySelector(".ReactModal__Overlay")) return;
             if (event.defaultPrevented) return;
             const primaryPressed = isLikelyMac ? event.metaKey : event.ctrlKey;
             if (!event.altKey || !primaryPressed || event.key !== "Enter") return;
@@ -158,7 +208,7 @@ export function useSubmitShortcut(submit: () => void, disabled = false): void {
 
         document.addEventListener("keydown", onKeyDown);
         return () => document.removeEventListener("keydown", onKeyDown);
-    }, [disabled, submit]);
+    }, [disabled, opts?.allowInModal, submit]);
 }
 
 const SubmitShortcutClass = injectStyle("submit-shortcut", key => `
@@ -169,16 +219,20 @@ const SubmitShortcutClass = injectStyle("submit-shortcut", key => `
     }
 `);
 
-export function SubmitShortcut(): React.ReactNode {
+export function SubmitShortcut(props: {
+    shortcut?: string;
+    modifiers?: KeyboardShortcutModifier[];
+    compact?: boolean;
+}): React.ReactNode {
     return <span
         className={`${ShortcutClass} ${SubmitShortcutClass}`}
         style={{
             marginLeft: "12px",
-            backgroundColor: "var(--successDark)",
-            color: "var(--fixedWhite)",
+            backgroundColor: "var(--hoverColor, var(--successDark))",
+            color: "inherit",
             mixBlendMode: "normal"
         }}
     >
-        {createKeyboardShortcut("Enter", ["ctrl", "alt"])}
+        {createKeyboardShortcut(props.shortcut ?? "Enter", props.modifiers ?? ["ctrl", "alt"], props.compact)}
     </span>;
 }

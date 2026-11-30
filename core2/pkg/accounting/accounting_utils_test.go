@@ -32,6 +32,7 @@ var capacityCategory = accapi.ProductCategory{
 		DisplayFrequencySuffix: false,
 	},
 	AccountingFrequency: accapi.AccountingFrequencyOnce,
+	AccountingModel:     accapi.AccountingModelCapacity,
 	FreeToUse:           false,
 	AllowSubAllocations: true,
 }
@@ -47,6 +48,7 @@ var timeCategory = accapi.ProductCategory{
 		DisplayFrequencySuffix: true,
 	},
 	AccountingFrequency: accapi.AccountingFrequencyPeriodicHour,
+	AccountingModel:     accapi.AccountingModelConsumption,
 	FreeToUse:           false,
 	AllowSubAllocations: true,
 }
@@ -231,7 +233,7 @@ func (e *env) UpdateAllocation(
 	newStart util.Option[fndapi.Timestamp],
 	newEnd util.Option[fndapi.Timestamp],
 ) *util.HttpError {
-	_, _, err := internalUpdateAllocation(owner, e.Tm(now), e.Bucket, allocationId, newQuota, newStart, newEnd, "testing")
+	_, _, err := internalUpdateAllocation(owner, e.Tm(now), e.Bucket, allocationId, newQuota, newStart, newEnd, "testing", false)
 	return err
 }
 

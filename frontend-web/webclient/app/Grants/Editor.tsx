@@ -5,6 +5,7 @@ import {Client} from "@/Authentication/HttpClientInstance";
 import {UserAvatar} from "@/AvataaarLib/UserAvatar";
 import {useAvatars} from "@/AvataaarLib/hook";
 import {dialogStore} from "@/Dialog/DialogStore";
+import {Feature, hasFeature} from "@/Features";
 import {ProjectLogo} from "@/Grants/ProjectLogo";
 import HexSpin from "@/LoadingIcon/LoadingIcon";
 import {usePage} from "@/Navigation/Redux";
@@ -772,7 +773,9 @@ function stateReducer(state: EditorState, action: EditorAction): EditorState {
                 const alreadyThere = [...category.allocators.values()].find(allocator => allocator.grantGiverId === request.grantGiver && allocator.grantGiverTitle === request.grantGiverTitle)
                 const inputValue = Accounting.allocationInputValue(category.category, request.balanceRequested);
                 if (alreadyThere) {
-                    category.totalBalanceRequested[request.grantGiver] = inputValue;
+                    category.totalBalanceRequested[request.grantGiver] = request.allocationPackage
+                        ? (category.totalBalanceRequested[request.grantGiver] ?? 0) + inputValue
+                        : inputValue;
                 } else {
                     category.allocators.add({
                         grantGiverId: request.grantGiver,
@@ -1754,7 +1757,9 @@ export function Editor(): React.ReactNode {
                 if (result) {
                     state.allocators = []; // clearing, since we are repopulating the list
                     if (isGrantGiverInitiated) {
-                        navigate(AppRoutes.accounting.allocations());
+                        navigate(hasFeature(Feature.ALLOCATIONS_V2)
+                            ? AppRoutes.accounting.subAllocations()
+                            : AppRoutes.accounting.allocations());
                         return true;
                     }
                     dispatchEvent({type: "Init", grantId: result.id});

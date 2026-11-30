@@ -40,10 +40,11 @@ type accountingUpgradeWallet struct {
 }
 
 type accountingUpgradeResource struct {
-	Id          int64
-	Provider    string
-	Category    string
-	ProductType string
+	Id                 int64
+	Provider           string
+	Category           string
+	ProductType        string
+	HasProductCategory bool
 }
 
 type accountingUpgradeMapping struct {
@@ -112,14 +113,45 @@ func accountingUpgradeLockTables(tx *db.Transaction) {
 }
 
 func accountingUpgradeDirectory() string {
+	directory := ""
 	if path := os.Getenv("UCLOUD_ACCOUNTING_UPGRADE_DIR"); path != "" {
-		return path
+		directory = path
+	} else {
+		base := "/var/log/ucloud"
+		if cfg.Configuration != nil && cfg.Configuration.Logs.Directory != "" {
+			base = cfg.Configuration.Logs.Directory
+		}
+		directory = filepath.Join(base, "accounting-upgrade")
 	}
-	base := "/var/log/ucloud"
-	if cfg.Configuration != nil && cfg.Configuration.Logs.Directory != "" {
-		base = cfg.Configuration.Logs.Directory
+
+	if accountingUpgradeDirectoryWritable(directory) {
+		return directory
 	}
-	return filepath.Join(base, "accounting-upgrade")
+
+	fallback, err := os.MkdirTemp("", "ucloud-accounting-upgrade-*")
+	if err != nil {
+		panic(fmt.Sprintf("cannot create accounting upgrade directory %q or a temporary fallback: %v", directory, err))
+	}
+
+	log.Warn("Accounting upgrade directory %q is not writable. Using temporary directory %q", directory, fallback)
+	return fallback
+}
+
+func accountingUpgradeDirectoryWritable(directory string) bool {
+	err := os.MkdirAll(directory, 0700)
+	if err != nil {
+		return false
+	}
+
+	file, err := os.CreateTemp(directory, ".accounting-write-check-*")
+	if err != nil {
+		return false
+	}
+
+	path := file.Name()
+	closeErr := file.Close()
+	removeErr := os.Remove(path)
+	return closeErr == nil && removeErr == nil
 }
 
 func accountingUpgradeEncode(value any) []byte {
@@ -228,7 +260,7 @@ func AccountingUpgrade(tx *db.Transaction) {
 	bundle.Blockers = append(bundle.Blockers, bundle.Duplicates.Blockers...)
 	accountingUpgradeCheck(tx, &bundle)
 	bundle.Phase = "approved findings repairs"
-	bundle.Repairs = accountingRepairFindingsTx(tx)
+	bundle.Repairs = accountingUpgradeRepairFindingsTx(tx)
 	bundle.Blockers = append(bundle.Blockers, bundle.Repairs.Blockers...)
 	accountingUpgradeCheck(tx, &bundle)
 	bundle.Phase = "derived flow"
@@ -349,8 +381,8 @@ func accountingUpgradeRaw(tx *db.Transaction) map[string][]json.RawMessage {
 			select jsonb_build_object('id', r.id, 'provider', pc.provider, 'category', pc.category, 'productType', pc.product_type)::text as data
 			from
 				provider.resource r
-				join accounting.products p on p.id = r.product
-				join accounting.product_categories pc on pc.id = p.category
+				left join accounting.products p on p.id = r.product
+				left join accounting.product_categories pc on pc.id = p.category
 			where r.id::text in (
 				select substring(key from '([0-9]+)$') from accounting.scoped_usage
 				union
@@ -430,11 +462,16 @@ func accountingUpgradeScopes(tx *db.Transaction, bundle *accountingUpgradeBundle
 	)
 	resources := db.Select[accountingUpgradeResource](
 		tx,
-		`select r.id, pc.provider, pc.category, pc.product_type
+		`select
+			r.id,
+			coalesce(pc.provider, '') as provider,
+			coalesce(pc.category, '') as category,
+			coalesce(pc.product_type::text, '') as product_type,
+			pc.id is not null as has_product_category
 		from
 			provider.resource r
-			join accounting.products p on p.id = r.product
-			join accounting.product_categories pc on pc.id = p.category
+			left join accounting.products p on p.id = r.product
+			left join accounting.product_categories pc on pc.id = p.category
 		where r.id::text in (
 			select substring(key from '([0-9]+)$') from accounting.scoped_usage
 			union
@@ -520,6 +557,20 @@ func accountingUpgradeScopes(tx *db.Transaction, bundle *accountingUpgradeBundle
 				Reason:      reason,
 			})
 			continue
+		}
+		if value, ok := strings.CutPrefix(scope.Key, "repository-"); scope.Usage == 0 && ok {
+			id, err := strconv.ParseInt(value, 10, 64)
+			_, exists := byResource[id]
+			if err == nil && id > 0 && value == strconv.FormatInt(id, 10) && !exists {
+				bundle.Discarded = append(bundle.Discarded, accountingUpgradeDiscard{
+					OriginalKey: originalKey,
+					Key:         scope.Key,
+					Usage:       scope.Usage,
+					Rule:        "deleted-repository-zero-usage-discard",
+					Reason:      "repository resource is absent and scope usage is zero",
+				})
+				continue
+			}
 		}
 
 		selected, key, targetReason := accountingUpgradeScopeTarget(scope.Key, candidates, byResource)
@@ -655,7 +706,7 @@ func accountingUpgradeScopeTarget(key string, candidates []accountingUpgradeWall
 		candidates = filtered
 	}
 	resource, exists := resources[resourceId]
-	if exists {
+	if exists && resource.HasProductCategory {
 		matches := []accountingUpgradeWallet{}
 		for _, wallet := range candidates {
 			if wallet.Category == resource.Category &&
@@ -740,7 +791,7 @@ func accountingUpgradeCycles(tx *db.Transaction, bundle *accountingUpgradeBundle
 		}
 	}
 	accountingUpgradeCheck(tx, bundle)
-	bundle.Cycles = planFindingsRepairCycles(groups, selectFindingsRepairAllocations(tx))
+	bundle.Cycles = planFindingsRepairCycles(groups, accountingUpgradeSelectRepairAllocations(tx))
 	ids := []int64{}
 	for _, deletion := range bundle.Cycles.AllocationDeletions {
 		ids = append(ids, deletion.Id)
@@ -762,7 +813,7 @@ func accountingUpgradeCycles(tx *db.Transaction, bundle *accountingUpgradeBundle
 }
 
 func accountingUpgradeCapture(tx *db.Transaction, now time.Time, legacy bool) AccountingAuditCapture {
-	snapshot := analyzeSnapshotFromTx(tx, now)
+	snapshot := accountingUpgradeAnalyzeSnapshotFromTx(tx, now)
 	for _, bucket := range accGlobals.BucketsByCategory {
 		bucket.legacyProjection = legacy
 		if legacy {
@@ -774,7 +825,7 @@ func accountingUpgradeCapture(tx *db.Transaction, now time.Time, legacy bool) Ac
 	result := AccountingAuditCapture{
 		SchemaVersion: accountingAuditSchemaVersion, CapturedAt: now, Database: "upgrade",
 		Totals: snapshot.Totals, Findings: accountingAuditFindings(snapshot),
-		Wallets: captureAccountingAuditWallets(tx, now), Groups: captureAccountingAuditGroups(tx),
+		Wallets: accountingUpgradeCaptureAuditWallets(tx, now), Groups: captureAccountingAuditGroups(tx),
 		Allocations: captureAccountingAuditAllocations(tx, now), Scopes: captureAccountingAuditScopes(tx),
 	}
 	allocationCounts := map[AccWalletId]int{}
@@ -801,8 +852,8 @@ func accountingUpgradeCapture(tx *db.Transaction, now time.Time, legacy bool) Ac
 }
 
 func accountingUpgradeFlow(tx *db.Transaction, bundle *accountingUpgradeBundle) {
-	productsLoadFromTx(tx)
-	accountingLoadFromTx(tx, bundle.CapturedAt, func(message string) { bundle.Blockers = append(bundle.Blockers, message) })
+	accountingUpgradeLoadProducts(tx)
+	accountingUpgradeLoadAccounting(tx, bundle.CapturedAt, func(message string) { bundle.Blockers = append(bundle.Blockers, message) })
 	accountingUpgradeCheck(tx, bundle)
 	categories := make([]accapi.ProductCategoryIdV2, 0, len(accGlobals.BucketsByCategory))
 	for category := range accGlobals.BucketsByCategory {

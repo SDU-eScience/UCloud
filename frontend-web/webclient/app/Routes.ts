@@ -15,6 +15,7 @@ const news = {
 
 const admin = {
     userCreation: () => "/admin/userCreation",
+    features: () => "/admin/features",
     news: () => "/admin/news",
     manageProjects: () => "/admin/manageProjects",
     providers: () => "/admin/providers",
@@ -46,7 +47,7 @@ const project = {
     members: () => `/projects/members`,
     allocations: () => accounting.allocations(),
     settings: (page: string) => `/project/settings${page === "" ? "" : "/" + page}`,
-    subprojects: () => accounting.allocations(),
+    subprojects: () => accounting.subAllocations(),
 }
 
 const syncthing = {
@@ -152,6 +153,9 @@ const grants = {
 const accounting = {
     usage: () => "/usage",
     allocations: () => "/allocations",
+    receivedAllocations: () => "/allocations/received",
+    subAllocations: () => "/allocations/sub-allocated",
+    providerTools: () => "/allocations/provider-tools",
 }
 
 const files = {

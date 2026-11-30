@@ -63,6 +63,21 @@ export function productCategoryEquals(a: ProductCategoryId, b: ProductCategoryId
     return a.provider === b.provider && a.name === b.name;
 }
 
+export function usageGeneratorDisplayName(name: string, provider: string): string {
+    if (!provider.startsWith("usagegen")) return name;
+    const match = /^(.+?)-([0-9a-f]{12})(?:-(.+))?$/.exec(name);
+    if (match === null) return name;
+    return match[3] ?? match[1];
+}
+
+export function productCategoryDisplayName(category: {name: string; provider: string}): string {
+    return usageGeneratorDisplayName(category.name, category.provider);
+}
+
+export function productDisplayName(product: {name: string; category: {provider: string}}): string {
+    return usageGeneratorDisplayName(product.name, product.category.provider);
+}
+
 export type ChargeType = "ABSOLUTE" | "DIFFERENTIAL_QUOTA";
 export type ProductPriceUnit =
     "PER_UNIT" |
@@ -229,6 +244,7 @@ export interface AccountingUnit {
 }
 
 export type AccountingFrequency = "ONCE" | "PERIODIC_SECOND" | "PERIODIC_MINUTE" | "PERIODIC_HOUR" | "PERIODIC_DAY";
+export type AccountingModel = "CAPACITY" | "CONSUMPTION";
 
 export function frequencyToMillis(frequency: AccountingFrequency): number {
     switch (frequency) {
@@ -267,6 +283,7 @@ export interface ProductCategoryV2 {
     productType: ProductType;
     accountingUnit: AccountingUnit;
     accountingFrequency: AccountingFrequency;
+    accountingModel: AccountingModel;
     freeToUse: boolean;
 }
 
@@ -314,8 +331,8 @@ export function categoryComparator(a: ProductCategoryV2, b: ProductCategoryV2): 
     if (aType < bType) return -1;
     if (aType > bType) return 1;
 
-    const aName = a.name;
-    const bName = b.name;
+    const aName = productCategoryDisplayName(a);
+    const bName = productCategoryDisplayName(b);
     return aName.localeCompare(bName);
 }
 
@@ -438,7 +455,7 @@ export function guesstimateProductCategoryDescription(
 }
 
 type BalanceAndCategory = {balance: number; category: ProductCategoryV2;}
-type CombinedBalance = {productType: ProductType, normalizedBalance: number, unit: string};
+type CombinedBalance = {productType: ProductType, accountingModel: AccountingModel, normalizedBalance: number, unit: string};
 
 export function combineBalances(
     balances: BalanceAndCategory[]
@@ -451,11 +468,13 @@ export function combineBalances(
         const unit = explainUnit(it.category);
         const normalizedBalance = unit.balanceFactor * it.balance;
 
-        const existing = result.find(it => it.unit === unit.name && it.productType === unit.productType);
+        const existing = result.find(balance =>
+            balance.unit === unit.name && balance.productType === unit.productType
+            && balance.accountingModel === it.category.accountingModel);
         if (existing) {
             existing.normalizedBalance += normalizedBalance;
         } else {
-            result.push({unit: unit.name, normalizedBalance, productType: it.category.productType});
+            result.push({unit: unit.name, normalizedBalance, productType: it.category.productType, accountingModel: it.category.accountingModel});
         }
     }
 
@@ -778,8 +797,11 @@ export interface AllocationDisplayTreeRecipient {
 
         allocations: {
             allocationId: number;
+            allocationPackage?: boolean;
+            retired?: boolean;
             quota: number;
             retiredQuota?: number;
+            retiredUsage?: number;
             note?: AllocationNote;
             isEditing: boolean;
             grantedIn?: number;
@@ -942,16 +964,12 @@ export function buildYourAllocations(allWallets: WalletV2[]): AllocationDisplayT
             const combineMaxUsable = combineBalances(maxUsableBalances);
             const combineRetire = combineBalances(retired)
 
-            const combineShouldUseRetired = wallets.map(wallet =>
-                wallet.paysFor.accountingFrequency === "ONCE"
-            );
-
             for (let i = 0; i < combinedQuotas.length; i++) {
                 const usage = combinedUsage[i];
                 const quota = combinedQuotas[i];
                 const maxUsable = combineMaxUsable[i]
                 const retired = combineRetire[i]
-                const shouldUseRetired = combineShouldUseRetired[i]
+                const shouldUseRetired = quota.accountingModel === "CAPACITY";
                 if (quota.normalizedBalance !== 0) {
                     entry.usageAndQuota.push(new UsageAndQuota({
                         usage: usage.normalizedBalance,
@@ -981,7 +999,7 @@ export function buildYourAllocations(allWallets: WalletV2[]): AllocationDisplayT
                 )
 
                 const retiredAmount = combineBalances([{balance: totalRetired, category: wallet.paysFor}])
-                const shouldUseRetired = wallet.paysFor.accountingFrequency === "ONCE";
+                const shouldUseRetired = wallet.paysFor.accountingModel === "CAPACITY";
 
                 const visibleAllocations = wallet.allocationGroups.flatMap(({group}) =>
                     group.allocations.filter(alloc => allocationIsVisible(alloc, now))
@@ -1005,13 +1023,13 @@ export function buildYourAllocations(allWallets: WalletV2[]): AllocationDisplayT
                         totalAllocated: wallet.totalAllocated,
 
                         allocations: visibleAllocations.map(alloc => {
-                            const shouldShowRetiredAmount = wallet.paysFor.accountingFrequency !== "ONCE";
+                            const shouldShowRetiredAmount = wallet.paysFor.accountingModel === "CONSUMPTION";
 
                             const note = allocationNote(alloc);
 
                             let quotaString = "";
                             if (shouldShowRetiredAmount && note !== undefined) {
-                                const isCapacityBased = wallet.paysFor.accountingFrequency === "ONCE";
+                                const isCapacityBased = wallet.paysFor.accountingModel === "CAPACITY";
                                 if (isCapacityBased) {
                                     quotaString = balanceToString(
                                         wallet.paysFor,
@@ -1105,7 +1123,7 @@ export function buildSubAllocations(allWallets: WalletV2[], onlyProjects: boolea
                 subAllocations.recipients.push(recipient);
             }
 
-            const shouldUseRetired = wallet.paysFor.accountingFrequency === "ONCE";
+            const shouldUseRetired = wallet.paysFor.accountingModel === "CAPACITY";
 
 
             const combinedRetired = childGroup.group.allocations.reduce((acc, val) => acc + (val.retiredUsage ?? 0), 0);
@@ -1149,6 +1167,9 @@ export function buildSubAllocations(allWallets: WalletV2[], onlyProjects: boolea
                     end: alloc.endDate,
                     grantedIn: alloc.grantedIn ?? undefined,
                     retiredQuota: alloc.retiredQuota,
+                    retiredUsage: alloc.retiredUsage ?? undefined,
+                    retired: alloc.retired,
+                    allocationPackage: alloc.allocationPackage,
                 });
             }
             newGroup.totalGranted = totalAllocated;
@@ -1159,7 +1180,8 @@ export function buildSubAllocations(allWallets: WalletV2[], onlyProjects: boolea
             const uqBuilder: UsageAndQuota[] = [];
             for (const group of recipient.groups) {
                 const existing = uqBuilder.find(it =>
-                    it.type === group.category.productType && it.raw.unit === group.usageAndQuota.raw.unit);
+                    it.type === group.category.productType && it.raw.unit === group.usageAndQuota.raw.unit
+                    && it.raw.retiredAmountStillCounts === group.usageAndQuota.raw.retiredAmountStillCounts);
 
                 if (existing) {
                     existing.raw.usage += group.usageAndQuota.raw.usage;
@@ -1185,7 +1207,7 @@ export function buildSubAllocations(allWallets: WalletV2[], onlyProjects: boolea
                 if (providerCmp !== 0) return providerCmp;
                 const productTypeCmp = a.category.productType.localeCompare(b.category.productType);
                 if (productTypeCmp !== 0) return productTypeCmp;
-                const categoryCmp = a.category.name.localeCompare(b.category.name);
+                const categoryCmp = productCategoryDisplayName(a.category).localeCompare(productCategoryDisplayName(b.category));
                 if (categoryCmp !== 0) return categoryCmp;
                 return 0;
             });
@@ -1248,7 +1270,7 @@ export interface AllocationInputUnit {
 export function allocationInputUnit(category: ProductCategoryV2): AllocationInputUnit {
     if (
         category.productType === "STORAGE" &&
-        category.accountingFrequency === "ONCE" &&
+        category.accountingModel === "CAPACITY" &&
         category.accountingUnit.name === "B"
     ) {
         return {name: "GB", rawUnitsPerInputUnit: 1_000_000_000};
@@ -1458,6 +1480,7 @@ export interface AllocationGroupWithParent {
 export interface AllocationGroupWithChild {
     child: ParentOrChildWallet;
     group: AllocationGroup;
+    maxUsable?: number;
 }
 
 export interface ParentOrChildWallet {
@@ -1467,6 +1490,7 @@ export interface ParentOrChildWallet {
 }
 
 export interface AllocationGroup {
+    id?: number;
     usage: number;
     allocations: Allocation[];
 
@@ -1477,6 +1501,7 @@ export interface AllocationGroup {
 }
 
 export interface Allocation {
+    allocationPackage?: boolean;
     id: number;
     startDate: number;
     endDate: number;
@@ -1507,6 +1532,10 @@ export interface RootAllocateRequestItem {
     end: number;
 }
 
+export function retrieveAllocationRecipients(query: string): APICallParameters {
+    return apiRetrieve({query}, baseContextV2, "allocationRecipients");
+}
+
 export function rootAllocate(request: BulkRequest<RootAllocateRequestItem>): APICallParameters {
     return apiUpdate(request, baseContextV2, "rootAllocate");
 }
@@ -1516,6 +1545,7 @@ export function updateAllocationV2(request: BulkRequest<{
     newQuota?: number | null,
     newStart?: number | null,
     newEnd?: number | null,
+    retire?: boolean,
     reason: string
 }>): APICallParameters {
     return apiUpdate(request, baseContextV2, "updateAllocation");

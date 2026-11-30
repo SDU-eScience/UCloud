@@ -1,6 +1,6 @@
 import * as Accounting from "@/Accounting";
 import * as Gifts from "@/Accounting/Gifts";
-import {deepCopy, newFuzzyMatchFuse} from "@/Utilities/CollectionUtilities";
+import {newFuzzyMatchFuse} from "@/Utilities/CollectionUtilities";
 import * as React from "react";
 import {useCallback, useEffect, useState} from "react";
 import {fetchAll} from "@/Utilities/PageUtilities";
@@ -15,8 +15,6 @@ import {
 } from "@/Accounting";
 import {ProjectInfo, projectInfoPi, projectInfoTitle} from "@/Project/InfoCache";
 import {Client} from "@/Authentication/HttpClientInstance";
-import {UsageReport, usageReportRetrieve} from "@/Accounting/UsageCore2";
-import {timestampUnixMs} from "@/UtilityFunctions";
 import {produce} from "immer";
 
 import {getProviderTitle, getShortProviderTitle} from "@/Providers/ProviderTitle";
@@ -41,7 +39,6 @@ export interface State extends Accounting.AllocationDisplayTree {
         managedProviders?: string[];
         managedProducts?: Record<string, Accounting.ProductCategoryV2[]>;
         gifts?: Gifts.GiftWithCriteria[];
-        reports?: UsageReport[];
     };
 
     cache: {
@@ -113,7 +110,6 @@ export type UIAction =
     | {type: "ToggleViewOnlyProjects"}
     | {type: "SortSubprojects", sortBy?: string, ascending: boolean}
     | {type: "SubProjectData", projects: Record<string, ProjectInfo | null>}
-    | {type: "UsageReportLoaded", reports: UsageReport[]}
     | {type: "SubProjectFilterSettingUpdated", setting: SubProjectFilterSetting, newValue: string | undefined, enabled: boolean}
     | {type: "SubProjectFilterSettingsLoad", settings: Record<SubProjectFilterSetting, SubProjectFilter>}
     ;
@@ -515,14 +511,6 @@ export function stateReducer(state: State, action: UIAction): State {
             }));
         }
 
-        case "UsageReportLoaded": {
-            const newState = produce(state, draft => {
-                draft.remoteData.reports = action.reports;
-            });
-
-            return rebuildTree(newState);
-        }
-
         case "Reset": {
             return initialState();
         }
@@ -843,13 +831,6 @@ export function useEventReducer(didCancel: React.RefObject<boolean>, doDispatch:
                     fetchAll(next => callAPI(Gifts.browse({itemsPerPage: 250, next}))).then(gifts => {
                         dispatch({type: "GiftsLoaded", gifts});
                     });
-                });
-
-                callAPI(usageReportRetrieve({
-                    start: timestampUnixMs() - (1000 * 60 * 60 * 24 * 7),
-                    end: timestampUnixMs()
-                })).then(result => {
-                    dispatch({type: "UsageReportLoaded", reports: result.reports});
                 });
 
                 break;

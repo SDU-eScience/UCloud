@@ -11,10 +11,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	lru "github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"ucloud.dk/core/pkg/coreutil"
 	accapi "ucloud.dk/shared/pkg/accounting"
 	db "ucloud.dk/shared/pkg/database"
 	fndapi "ucloud.dk/shared/pkg/foundation"
@@ -61,6 +63,12 @@ func initAccounting() {
 
 	accapi.WalletsBrowse.Handler(func(info rpc.RequestInfo, request accapi.WalletsBrowseRequest) (fndapi.PageV2[accapi.WalletV2], *util.HttpError) {
 		return WalletsBrowse(info.Actor, request), nil
+	})
+	accapi.AllocationRecipientsRetrieve.Handler(func(info rpc.RequestInfo, request accapi.AllocationRecipientsRequest) (accapi.AllocationRecipientsResponse, *util.HttpError) {
+		if err := coreutil.FeatureIsEnabled(info.Actor, fndapi.FeatureAllocationsV2); err != nil {
+			return accapi.AllocationRecipientsResponse{}, err
+		}
+		return accountingAllocationRecipients(info.Actor, request.Query)
 	})
 
 	accapi.WalletsBrowseInternal.Handler(
@@ -265,9 +273,14 @@ func RootAllocate(actor rpc.Actor, request accapi.RootAllocateRequest) (string, 
 }
 
 func UpdateAllocation(actor rpc.Actor, requests []accapi.UpdateAllocationRequest) (util.Empty, *util.HttpError) {
+	now := time.Now()
 	for _, request := range requests {
 		if !actor.Membership[actor.Project.Value].Satisfies(rpc.ProjectRoleAdmin) {
 			return util.Empty{}, util.HttpErr(http.StatusForbidden, "You need admin privileges in your project to perform this action")
+		}
+
+		if request.Retire && (request.NewQuota.Present || request.NewStart.Present || request.NewEnd.Present) {
+			return util.Empty{}, util.HttpErr(http.StatusBadRequest, "Retirement cannot be combined with other allocation changes")
 		}
 
 		bucket, _, ok := internalWalletByAllocationId(accAllocId(request.AllocationId))
@@ -284,13 +297,14 @@ func UpdateAllocation(actor rpc.Actor, requests []accapi.UpdateAllocationRequest
 
 		grantedIn, comment, err := internalUpdateAllocation(
 			iOwner,
-			time.Now(),
+			now,
 			bucket,
 			accAllocId(request.AllocationId),
 			request.NewQuota,
 			request.NewStart,
 			request.NewEnd,
 			request.Reason,
+			request.Retire,
 		)
 
 		// If update failed will break the update
@@ -393,6 +407,129 @@ func WalletV2ByAllocationID(actor rpc.Actor, allocationId int) (AccWalletId, acc
 	return AccWalletId(-1), accapi.WalletV2{}, false
 }
 
+func accountingAllocationRecipients(actor rpc.Actor, query string) (accapi.AllocationRecipientsResponse, *util.HttpError) {
+	admin := actor.Role == rpc.RoleAdmin
+	if !admin && (!actor.Project.Present || !actor.Membership[actor.Project.Value].Satisfies(rpc.ProjectRoleAdmin)) {
+		return accapi.AllocationRecipientsResponse{}, util.HttpErr(http.StatusForbidden, "You need admin privileges in your project to list allocation recipients")
+	}
+	query = strings.TrimSpace(query)
+	if len(query) > 256 {
+		return accapi.AllocationRecipientsResponse{}, util.HttpErr(http.StatusBadRequest, "Recipient search is too long")
+	}
+	chars := []string{}
+	for _, char := range strings.ToLower(query) {
+		if unicode.IsLetter(char) || unicode.IsNumber(char) {
+			chars = append(chars, string(char))
+		}
+	}
+	needle := strings.Join(chars, "")
+	fuzzy := ""
+	if len(chars) >= 4 {
+		fuzzy = strings.Join(chars, ".{0,2}")
+	}
+	const limit = 50
+	result := db.NewTx(func(tx *db.Transaction) accapi.AllocationRecipientsResponse {
+		canSearchCatalog := admin
+		if !canSearchCatalog {
+			_, canSearchCatalog = db.Get[fndapi.FindByStringId](
+				tx,
+				`select project_id as id from "grant".is_enabled where project_id = :parent`,
+				db.Params{
+					"parent": actor.Project.Value,
+				},
+			)
+		}
+		rows := db.Select[accapi.AllocationRecipient](
+			tx,
+			`
+				with funded as (
+					select distinct recipient.project_id
+					from
+						accounting.wallet_owner owner
+						join accounting.wallets_v2 parent_wallet on parent_wallet.wallet_owner = owner.id
+						join accounting.allocation_groups g on g.parent_wallet = parent_wallet.id
+						join accounting.wallets_v2 child_wallet on child_wallet.id = g.associated_wallet
+						join accounting.wallet_owner recipient on recipient.id = child_wallet.wallet_owner
+					where
+						owner.project_id = :parent
+						and recipient.project_id is not null
+						and exists (
+							select 1 from accounting.wallet_allocations_v2 a where a.associated_allocation_group = g.id
+						)
+				), candidates as (
+					select
+						p.id, 'project' as type, p.title,
+						(p.parent = :parent or f.project_id is not null) is true as is_local,
+						p.title as search_title
+					from
+						project.projects p
+						left join funded f on f.project_id = p.id
+					where
+						p.id <> :parent
+						and not p.archived
+						and p.provider_project_for is null
+						and (:catalog or p.parent = :parent or f.project_id is not null)
+					union all
+					select
+						u.id, 'user', coalesce(nullif(trim(concat_ws(' ', u.first_names, u.last_name)), ''), u.id),
+						false, concat_ws(' ', u.first_names, u.last_name)
+					from auth.principals u
+					where :catalog and u.dtype = 'PERSON'
+				), normalized as (
+					select
+						c.*,
+						regexp_replace(lower(c.id), E'\\W|_', '', 'g') as search_id,
+						regexp_replace(lower(c.search_title), E'\\W|_', '', 'g') as search_name
+					from candidates c
+				), ranked as (
+					select
+						n.*,
+						case
+							when :empty_search then 0
+							when search_id = :needle or search_name = :needle then 0
+							when starts_with(search_id, :needle) or starts_with(search_name, :needle) then 1
+							when strpos(search_id, :needle) > 0 or strpos(search_name, :needle) > 0 then 2
+							when :fuzzy <> '' and (search_id ~ :fuzzy or search_name ~ :fuzzy) then 3
+						end as rank
+					from normalized n
+					where :empty_search or :needle <> ''
+				), results as (
+					select *
+					from ranked
+					where rank is not null
+					order by rank, is_local desc, lower(title), id, type
+					limit :limit
+				)
+				select
+					r.id, r.type, r.title,
+					case when r.type = 'user' then r.id else coalesce(pi.username, '') end as pi_username
+				from
+					results r
+					left join lateral (
+						select min(m.username) as username
+						from project.project_members m
+						where r.type = 'project' and m.project_id = r.id and m.role = 'PI'
+					) pi on true
+				order by r.rank, r.is_local desc, lower(r.title), r.id, r.type
+			`,
+			db.Params{
+				"parent":       actor.Project.Value,
+				"catalog":      canSearchCatalog && len(chars) >= 2,
+				"empty_search": query == "",
+				"needle":       needle,
+				"fuzzy":        fuzzy,
+				"limit":        limit + 1,
+			},
+		)
+		return accapi.AllocationRecipientsResponse{
+			Items:            util.NonNilSlice(rows[:min(len(rows), limit)]),
+			CanSearchCatalog: canSearchCatalog,
+			HasMore:          len(rows) > limit,
+		}
+	})
+	return result, nil
+}
+
 func WalletsBrowse(actor rpc.Actor, request accapi.WalletsBrowseRequest) fndapi.PageV2[accapi.WalletV2] {
 	reference := actor.Username
 	if actor.Project.Present {
@@ -441,6 +578,47 @@ type accountingLoadTimes struct {
 	Allocations      time.Duration
 }
 
+type accountingAllocationRow struct {
+	Id                  int
+	WalletId            int
+	ParentWallet        int
+	GrantedIn           int
+	AllocationPackage   bool
+	AllocGroup          int
+	Quota               int64
+	AllocationStartTime time.Time
+	AllocationEndTime   time.Time
+	Retired             bool
+	RetiredUsage        int64
+	RetiredQuota        int64
+}
+
+func accountingSelectAllocations(tx *db.Transaction) []accountingAllocationRow {
+	return db.Select[accountingAllocationRow](
+		tx,
+		`
+			select
+				alloc.id,
+				ag.associated_wallet as wallet_id,
+				coalesce(ag.parent_wallet, 0) as parent_wallet,
+				coalesce(alloc.granted_in, 0) as granted_in,
+				alloc.allocation_package,
+				alloc.associated_allocation_group as alloc_group,
+				alloc.quota,
+				alloc.allocation_start_time,
+				alloc.allocation_end_time,
+				alloc.retired,
+				alloc.retired_usage,
+				alloc.retired_quota
+			from
+				accounting.wallet_allocations_v2 alloc
+				join accounting.allocation_groups ag on alloc.associated_allocation_group = ag.id
+			order by alloc.id
+		`,
+		db.Params{},
+	)
+}
+
 func accountingLoad() {
 	loadTimes := db.NewTx(func(tx *db.Transaction) accountingLoadTimes {
 		return accountingLoadFromTx(tx, time.Now(), nil)
@@ -460,6 +638,15 @@ func accountingLoad() {
 }
 
 func accountingLoadFromTx(tx *db.Transaction, now time.Time, onLoadError func(string)) accountingLoadTimes {
+	return accountingLoadWithAllocationsFromTx(tx, now, onLoadError, accountingSelectAllocations)
+}
+
+func accountingLoadWithAllocationsFromTx(
+	tx *db.Transaction,
+	now time.Time,
+	onLoadError func(string),
+	loadAllocations func(*db.Transaction) []accountingAllocationRow,
+) accountingLoadTimes {
 	var loadTimes accountingLoadTimes
 	{
 		timer := util.NewTimer()
@@ -684,40 +871,7 @@ func accountingLoadFromTx(tx *db.Transaction, now time.Time, onLoadError func(st
 
 		// Allocations
 		// -------------------------------------------------------------------------------------------------------------
-		allocations := db.Select[struct {
-			Id                  int
-			WalletId            int
-			ParentWallet        int
-			GrantedIn           int
-			AllocGroup          int
-			Quota               int64
-			AllocationStartTime time.Time
-			AllocationEndTime   time.Time
-			Retired             bool
-			RetiredUsage        int64
-			RetiredQuota        int64
-		}](
-			tx,
-			`
-				select
-					alloc.id,
-					ag.associated_wallet as wallet_id,
-					coalesce(ag.parent_wallet, 0) as parent_wallet,
-					coalesce(alloc.granted_in, 0) as granted_in,
-					alloc.associated_allocation_group as alloc_group,
-					alloc.quota,
-					alloc.allocation_start_time,
-					alloc.allocation_end_time,
-					alloc.retired,
-					alloc.retired_usage,
-					alloc.retired_quota
-				from
-					accounting.wallet_allocations_v2 alloc
-					join accounting.allocation_groups ag on alloc.associated_allocation_group = ag.id
-				order by alloc.id
-		    `,
-			db.Params{},
-		)
+		allocations := loadAllocations(tx)
 
 		for _, row := range allocations {
 			b, wallet, ok := internalWalletById(AccWalletId(row.WalletId))
@@ -736,19 +890,20 @@ func accountingLoadFromTx(tx *db.Transaction, now time.Time, onLoadError func(st
 				ag.Allocations[accAllocId(row.Id)] = util.Empty{}
 
 				alloc := &internalAllocation{
-					Id:           accAllocId(row.Id),
-					BelongsTo:    wallet.Id,
-					Parent:       AccWalletId(row.ParentWallet),
-					Group:        accGroupId(row.AllocGroup),
-					Quota:        row.Quota,
-					Start:        row.AllocationStartTime,
-					End:          row.AllocationEndTime,
-					Retired:      row.Retired,
-					RetiredUsage: row.RetiredUsage,
-					RetiredQuota: row.RetiredQuota,
-					Active:       !now.Before(row.AllocationStartTime), // TODO we don't know if it was activated
-					Dirty:        false,
-					Committed:    true,
+					Id:                accAllocId(row.Id),
+					BelongsTo:         wallet.Id,
+					Parent:            AccWalletId(row.ParentWallet),
+					Group:             accGroupId(row.AllocGroup),
+					Quota:             row.Quota,
+					Start:             row.AllocationStartTime,
+					End:               row.AllocationEndTime,
+					Retired:           row.Retired,
+					RetiredUsage:      row.RetiredUsage,
+					RetiredQuota:      row.RetiredQuota,
+					AllocationPackage: row.AllocationPackage,
+					Active:            !now.Before(row.AllocationStartTime), // TODO we don't know if it was activated
+					Dirty:             false,
+					Committed:         true,
 				}
 
 				if row.GrantedIn != 0 {
@@ -773,164 +928,270 @@ func accountingLoadFromTx(tx *db.Transaction, now time.Time, onLoadError func(st
 var accountingScansDisabled = atomic.Bool{}
 
 var accountingProcessMutex = sync.Mutex{}
+var accountingProcessTasksWake = make(chan util.Empty, 1)
+var accountingScheduledSampleRunning atomic.Bool
 var accountingScanUsageReportCanResumeAt = time.Now().Add(10 * time.Minute)
 var usageReportSamplingHours = []int{0, 4, 8, 12, 16, 20}
 
 func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) bool) {
 	accountingProcessMutex.Lock()
+	defer accountingProcessMutex.Unlock()
+	inProgress := accountingPhaseStarted.WithLabelValues("scan")
+	inProgress.SetToCurrentTime()
+	defer inProgress.Set(0)
 
 	timer := util.NewTimer()
-	internalCompleteScan(now, func(buckets []*internalBucket, onPersistHandlers []internalOnPersistHandler) {
-		var actualBuckets []*internalBucket
-		for _, b := range buckets {
-			if filter == nil || filter(b) {
-				actualBuckets = append(actualBuckets, b)
+	buckets := accountingBuckets()
+	if filter != nil {
+		buckets = slices.DeleteFunc(buckets, func(b *internalBucket) bool { return !filter(b) })
+	}
+	accountingPersistChanges(now, buckets, nil)
+	accountingPersistGrants(now, filter)
+
+	accountingScansDuration.Observe(timer.Mark().Seconds())
+	accountingScheduleUsageSample(filter == nil)
+}
+
+func accountingBuckets() []*internalBucket {
+	accGlobals.Mu.RLock()
+	buckets := make([]*internalBucket, 0, len(accGlobals.BucketsByCategory))
+	for _, b := range accGlobals.BucketsByCategory {
+		buckets = append(buckets, b)
+	}
+	accGlobals.Mu.RUnlock()
+	accountingSortBuckets(buckets)
+	return buckets
+}
+
+func accountingSortBuckets(buckets []*internalBucket) {
+	slices.SortFunc(buckets, func(a, b *internalBucket) int {
+		if result := strings.Compare(a.Category.Provider, b.Category.Provider); result != 0 {
+			return result
+		}
+		return strings.Compare(a.Category.Name, b.Category.Name)
+	})
+}
+
+func accountingLockBucket(b *internalBucket, operation string) time.Time {
+	started := time.Now()
+	b.Mu.Lock()
+	acquired := time.Now()
+	accountingPhaseDuration.WithLabelValues(operation, "bucket_lock_wait").Observe(acquired.Sub(started).Seconds())
+	return acquired
+}
+
+func accountingPersistGrants(now time.Time, filter func(b *internalBucket) bool) {
+	accGlobals.Mu.Lock()
+
+	var handlers, remaining []internalOnPersistHandler
+	bucketSet := map[*internalBucket]util.Empty{}
+	for _, handler := range accGlobals.OnPersistHandlers {
+		include := true
+		for b := range handler.Allocations {
+			if filter != nil && !filter(b) {
+				include = false
+				break
 			}
 		}
-		buckets = actualBuckets
-
-		persistHandlersByGrant := map[accGrantId]internalOnPersistHandler{}
-		for _, handler := range onPersistHandlers {
-			persistHandlersByGrant[handler.GrantId] = handler
+		if !include {
+			remaining = append(remaining, handler)
+			continue
 		}
-		handlersToTrigger := map[accGrantId]internalOnPersistHandler{}
-		for _, b := range buckets {
+		handlers = append(handlers, handler)
+		for b := range handler.Allocations {
+			bucketSet[b] = util.Empty{}
+		}
+	}
+	if len(handlers) == 0 {
+		accGlobals.Mu.Unlock()
+		return
+	}
+	acquired := time.Now()
+
+	buckets := make([]*internalBucket, 0, len(bucketSet))
+	for b := range bucketSet {
+		buckets = append(buckets, b)
+	}
+	accountingSortBuckets(buckets)
+	for _, b := range buckets {
+		b.Mu.Lock()
+	}
+	accountingPersistChanges(now, buckets, handlers)
+	accGlobals.OnPersistHandlers = remaining
+	for _, b := range buckets {
+		b.Mu.Unlock()
+	}
+	accGlobals.Mu.Unlock()
+	accountingPhaseDuration.WithLabelValues("grant", "global_lock_hold").Observe(time.Since(acquired).Seconds())
+}
+
+func accountingPersistChanges(now time.Time, buckets []*internalBucket, handlers []internalOnPersistHandler) {
+	commitGrants := len(handlers) > 0
+	operation := "scan"
+	if commitGrants {
+		operation = "grant"
+	}
+	captureStarted := time.Now()
+
+	grantAllocations := map[*internalBucket][]accAllocId{}
+	for _, handler := range handlers {
+		for b, ids := range handler.Allocations {
+			grantAllocations[b] = append(grantAllocations[b], ids...)
+		}
+	}
+
+	ownerRequest := struct {
+		Id        []int64
+		Username  []string
+		ProjectId []string
+	}{}
+
+	walletRequest := struct {
+		Id                      []int64
+		WalletOwner             []int64
+		CategoryName            []string
+		CategoryProvider        []string
+		LocalUsage              []int64
+		WasLocked               []bool
+		LastSignificantUpdateAt []int64
+	}{}
+
+	usageRequests := struct {
+		WalletId      []int64
+		Key           []string
+		Usage         []int64
+		LastUpdatedAt []int64
+	}{}
+
+	allocationRequests := struct {
+		Id                []int64
+		AllocationGroup   []int64
+		GrantedIn         []int64 // 0 -> null
+		AllocationPackage []bool
+		Quota             []int64
+		Start             []int64
+		End               []int64
+		Retired           []bool
+		RetiredUsage      []int64
+		RetiredQuota      []int64
+	}{}
+
+	groupRequests := struct {
+		Id        []int64
+		Parent    []int64 // 0 -> null
+		Wallet    []int64
+		TreeUsage []int64
+	}{}
+
+	for _, b := range buckets {
+		var acquired time.Time
+		if !commitGrants {
+			acquired = accountingLockBucket(b, "scan")
+		}
+		started := time.Now()
+		if !commitGrants {
+			lInternalScanAllocations(b, now)
+			lCheckAccountingOperation("complete scan", b, now, nil, nil)
+		} else {
 			var committedAllocations []*internalAllocation
-			for _, allocation := range b.AllocationsById {
-				if allocation.Committed || !allocation.GrantedIn.Present {
-					continue
-				}
-				handler, ok := persistHandlersByGrant[allocation.GrantedIn.Value]
-				if !ok {
-					continue
-				}
+			for _, id := range grantAllocations[b] {
+				allocation := b.AllocationsById[id]
 				allocation.Committed = true
 				allocation.Dirty = true
 				wallet := b.WalletsById[allocation.BelongsTo]
 				wallet.AllocationsByParent[allocation.Parent].Dirty = true
 				committedAllocations = append(committedAllocations, allocation)
-				handlersToTrigger[allocation.GrantedIn.Value] = handler
 			}
 			lInternalTransitionAllocationSet(b, now, false, committedAllocations)
 		}
-
-		ownerRequest := struct {
-			Id        []int64
-			Username  []string
-			ProjectId []string
-		}{}
-
-		walletRequest := struct {
-			Id                      []int64
-			WalletOwner             []int64
-			CategoryName            []string
-			CategoryProvider        []string
-			LocalUsage              []int64
-			WasLocked               []bool
-			LastSignificantUpdateAt []int64
-		}{}
-
-		usageRequests := struct {
-			WalletId      []int64
-			Key           []string
-			Usage         []int64
-			LastUpdatedAt []int64
-		}{}
-
-		allocationRequests := struct {
-			Id              []int64
-			AllocationGroup []int64
-			GrantedIn       []int64 // 0 -> null
-			Quota           []int64
-			Start           []int64
-			End             []int64
-			Retired         []bool
-			RetiredUsage    []int64
-			RetiredQuota    []int64
-		}{}
-
-		groupRequests := struct {
-			Id        []int64
-			Parent    []int64 // 0 -> null
-			Wallet    []int64
-			TreeUsage []int64
-		}{}
-
-		for _, owner := range accGlobals.OwnersById {
-			if owner.Dirty {
-				ownerRequest.Id = append(ownerRequest.Id, int64(owner.Id))
-				wo := owner.WalletOwner()
-				if wo.Type == accapi.WalletOwnerTypeUser {
-					ownerRequest.Username = append(ownerRequest.Username, wo.Username)
-					ownerRequest.ProjectId = append(ownerRequest.ProjectId, "")
-				} else {
-					ownerRequest.ProjectId = append(ownerRequest.ProjectId, wo.ProjectId)
-					ownerRequest.Username = append(ownerRequest.Username, "")
-				}
-				owner.Dirty = false
+		accountingPhaseDuration.WithLabelValues(operation, "lifecycle").Observe(time.Since(started).Seconds())
+		for _, wallet := range b.WalletsById {
+			if wallet.Dirty {
+				walletRequest.Id = append(walletRequest.Id, int64(wallet.Id))
+				walletRequest.WalletOwner = append(walletRequest.WalletOwner, int64(wallet.OwnedBy))
+				walletRequest.CategoryName = append(walletRequest.CategoryName, b.Category.Name)
+				walletRequest.CategoryProvider = append(walletRequest.CategoryProvider, b.Category.Provider)
+				walletRequest.LocalUsage = append(walletRequest.LocalUsage, wallet.LocalUsage)
+				walletRequest.WasLocked = append(walletRequest.WasLocked, wallet.WasLocked)
+				walletRequest.LastSignificantUpdateAt = append(walletRequest.LastSignificantUpdateAt, wallet.LastSignificantUpdate.UnixMilli())
+				wallet.Dirty = false
 			}
-		}
-
-		for _, b := range buckets {
-			for _, wallet := range b.WalletsById {
-				if wallet.Dirty {
-					walletRequest.Id = append(walletRequest.Id, int64(wallet.Id))
-					walletRequest.WalletOwner = append(walletRequest.WalletOwner, int64(wallet.OwnedBy))
-					walletRequest.CategoryName = append(walletRequest.CategoryName, b.Category.Name)
-					walletRequest.CategoryProvider = append(walletRequest.CategoryProvider, b.Category.Provider)
-					walletRequest.LocalUsage = append(walletRequest.LocalUsage, wallet.LocalUsage)
-					walletRequest.WasLocked = append(walletRequest.WasLocked, wallet.WasLocked)
-					walletRequest.LastSignificantUpdateAt = append(walletRequest.LastSignificantUpdateAt, wallet.LastSignificantUpdate.UnixMilli())
-
-					wallet.Dirty = false
-				}
-				for _, scope := range wallet.ScopedUsage {
-					if scope.Dirty {
-						usageRequests.WalletId = append(usageRequests.WalletId, int64(wallet.Id))
-						usageRequests.Key = append(usageRequests.Key, scope.Key)
-						usageRequests.Usage = append(usageRequests.Usage, scope.Usage)
-						usageRequests.LastUpdatedAt = append(usageRequests.LastUpdatedAt, scope.LastUpdatedAt.UnixMilli())
-						scope.Dirty = false
-					}
-				}
-
-				for _, ag := range wallet.AllocationsByParent {
-					if ag.Dirty && lInternalGroupHasCommittedAllocation(b, ag) {
-						groupRequests.Id = append(groupRequests.Id, int64(ag.Id))
-						groupRequests.Parent = append(groupRequests.Parent, int64(ag.ParentWallet))
-						groupRequests.Wallet = append(groupRequests.Wallet, int64(ag.AssociatedWallet))
-						groupRequests.TreeUsage = append(groupRequests.TreeUsage, ag.TreeUsage)
-
-						ag.Dirty = false
-					}
+			for _, scope := range wallet.ScopedUsage {
+				if scope.Dirty {
+					usageRequests.WalletId = append(usageRequests.WalletId, int64(wallet.Id))
+					usageRequests.Key = append(usageRequests.Key, scope.Key)
+					usageRequests.Usage = append(usageRequests.Usage, scope.Usage)
+					usageRequests.LastUpdatedAt = append(usageRequests.LastUpdatedAt, scope.LastUpdatedAt.UnixMilli())
+					scope.Dirty = false
 				}
 			}
-
-			for _, alloc := range b.AllocationsById {
-				if alloc.Dirty && alloc.Committed {
-					allocationRequests.Id = append(allocationRequests.Id, int64(alloc.Id))
-					allocationRequests.AllocationGroup = append(allocationRequests.AllocationGroup, int64(alloc.Group))
-					allocationRequests.GrantedIn = append(allocationRequests.GrantedIn, int64(alloc.GrantedIn.GetOrDefault(0)))
-					allocationRequests.Quota = append(allocationRequests.Quota, alloc.Quota)
-					allocationRequests.Start = append(allocationRequests.Start, alloc.Start.UnixMilli())
-					allocationRequests.End = append(allocationRequests.End, alloc.End.UnixMilli())
-					allocationRequests.Retired = append(allocationRequests.Retired, alloc.Retired)
-					allocationRequests.RetiredUsage = append(allocationRequests.RetiredUsage, alloc.RetiredUsage)
-					allocationRequests.RetiredQuota = append(allocationRequests.RetiredQuota, alloc.RetiredQuota)
-
-					alloc.Dirty = false
+			for _, ag := range wallet.AllocationsByParent {
+				if ag.Dirty && lInternalGroupHasCommittedAllocation(b, ag) {
+					groupRequests.Id = append(groupRequests.Id, int64(ag.Id))
+					groupRequests.Parent = append(groupRequests.Parent, int64(ag.ParentWallet))
+					groupRequests.Wallet = append(groupRequests.Wallet, int64(ag.AssociatedWallet))
+					groupRequests.TreeUsage = append(groupRequests.TreeUsage, ag.TreeUsage)
+					ag.Dirty = false
 				}
 			}
 		}
+		for _, alloc := range b.AllocationsById {
+			if alloc.Dirty && alloc.Committed {
+				allocationRequests.Id = append(allocationRequests.Id, int64(alloc.Id))
+				allocationRequests.AllocationGroup = append(allocationRequests.AllocationGroup, int64(alloc.Group))
+				allocationRequests.GrantedIn = append(allocationRequests.GrantedIn, int64(alloc.GrantedIn.GetOrDefault(0)))
+				allocationRequests.AllocationPackage = append(allocationRequests.AllocationPackage, alloc.AllocationPackage)
+				allocationRequests.Quota = append(allocationRequests.Quota, alloc.Quota)
+				allocationRequests.Start = append(allocationRequests.Start, alloc.Start.UnixMilli())
+				allocationRequests.End = append(allocationRequests.End, alloc.End.UnixMilli())
+				allocationRequests.Retired = append(allocationRequests.Retired, alloc.Retired)
+				allocationRequests.RetiredUsage = append(allocationRequests.RetiredUsage, alloc.RetiredUsage)
+				allocationRequests.RetiredQuota = append(allocationRequests.RetiredQuota, alloc.RetiredQuota)
+				alloc.Dirty = false
+			}
+		}
+		lCheckAccountingOperation("capture accounting state", b, now, nil, nil)
+		if !commitGrants {
+			b.Mu.Unlock()
+			accountingPhaseDuration.WithLabelValues("scan", "bucket_lock_hold").Observe(time.Since(acquired).Seconds())
+		}
+	}
 
-		accountingWalletsUpdated.Add(float64(len(walletRequest.Id)))
-		accountingAllocationsUpdated.Add(float64(len(allocationRequests.Id)))
+	if !commitGrants {
+		accGlobals.Mu.Lock()
+	}
+	for _, owner := range accGlobals.OwnersById {
+		if owner.Dirty {
+			ownerRequest.Id = append(ownerRequest.Id, int64(owner.Id))
+			wo := owner.WalletOwner()
+			if wo.Type == accapi.WalletOwnerTypeUser {
+				ownerRequest.Username = append(ownerRequest.Username, wo.Username)
+				ownerRequest.ProjectId = append(ownerRequest.ProjectId, "")
+			} else {
+				ownerRequest.ProjectId = append(ownerRequest.ProjectId, wo.ProjectId)
+				ownerRequest.Username = append(ownerRequest.Username, "")
+			}
+			owner.Dirty = false
+		}
+	}
 
-		db.NewTx0(func(tx *db.Transaction) {
-			if len(ownerRequest.Id) > 0 {
-				db.Exec(
-					tx,
-					`
+	if !commitGrants {
+		accGlobals.Mu.Unlock()
+	}
+	accountingPhaseDuration.WithLabelValues(operation, "capture").Observe(time.Since(captureStarted).Seconds())
+
+	accountingWalletsUpdated.Add(float64(len(walletRequest.Id)))
+	accountingAllocationsUpdated.Add(float64(len(allocationRequests.Id)))
+
+	if len(ownerRequest.Id)+len(walletRequest.Id)+len(groupRequests.Id)+len(allocationRequests.Id)+len(usageRequests.Key)+len(handlers) == 0 {
+		return
+	}
+	writeStarted := time.Now()
+	db.NewTx0(func(tx *db.Transaction) {
+		if len(ownerRequest.Id) > 0 {
+			db.Exec(
+				tx,
+				`
 							with data as (
 								select
 									unnest(cast(:id as int8[])) as id,
@@ -952,18 +1213,18 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 								data d
 							on conflict do nothing
 						`,
-					db.Params{
-						"id":       ownerRequest.Id,
-						"project":  ownerRequest.ProjectId,
-						"username": ownerRequest.Username,
-					},
-				)
-			}
+				db.Params{
+					"id":       ownerRequest.Id,
+					"project":  ownerRequest.ProjectId,
+					"username": ownerRequest.Username,
+				},
+			)
+		}
 
-			if len(walletRequest.Id) > 0 {
-				db.Exec(
-					tx,
-					`
+		if len(walletRequest.Id) > 0 {
+			db.Exec(
+				tx,
+				`
 							with data as (
 								select
 									unnest(cast(:id as int8[])) as id,
@@ -1001,22 +1262,22 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 								wallets_v2.wallet_owner = excluded.wallet_owner
 								and wallets_v2.product_category = excluded.product_category
 						`,
-					db.Params{
-						"id":                         walletRequest.Id,
-						"wallet_owner":               walletRequest.WalletOwner,
-						"category_name":              walletRequest.CategoryName,
-						"category_provider":          walletRequest.CategoryProvider,
-						"local_usage":                walletRequest.LocalUsage,
-						"was_locked":                 walletRequest.WasLocked,
-						"last_significant_update_at": walletRequest.LastSignificantUpdateAt,
-					},
-				)
-			}
+				db.Params{
+					"id":                         walletRequest.Id,
+					"wallet_owner":               walletRequest.WalletOwner,
+					"category_name":              walletRequest.CategoryName,
+					"category_provider":          walletRequest.CategoryProvider,
+					"local_usage":                walletRequest.LocalUsage,
+					"was_locked":                 walletRequest.WasLocked,
+					"last_significant_update_at": walletRequest.LastSignificantUpdateAt,
+				},
+			)
+		}
 
-			if len(groupRequests.Id) > 0 {
-				db.Exec(
-					tx,
-					`
+		if len(groupRequests.Id) > 0 {
+			db.Exec(
+				tx,
+				`
 							with data as (
 								select
 									unnest(cast(:id as int8[])) as id,
@@ -1043,25 +1304,26 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 								allocation_groups.associated_wallet = excluded.associated_wallet
 								and allocation_groups.parent_wallet is not distinct from excluded.parent_wallet
 						`,
-					db.Params{
-						"id":         groupRequests.Id,
-						"parent":     groupRequests.Parent,
-						"wallet":     groupRequests.Wallet,
-						"tree_usage": groupRequests.TreeUsage,
-					},
-				)
-			}
+				db.Params{
+					"id":         groupRequests.Id,
+					"parent":     groupRequests.Parent,
+					"wallet":     groupRequests.Wallet,
+					"tree_usage": groupRequests.TreeUsage,
+				},
+			)
+		}
 
-			if len(allocationRequests.Id) > 0 {
-				log.Info("Synchronizing %v allocations", len(allocationRequests.Id))
-				db.Exec(
-					tx,
-					`
+		if len(allocationRequests.Id) > 0 {
+			log.Info("Synchronizing %v allocations", len(allocationRequests.Id))
+			db.Exec(
+				tx,
+				`
 							with data as (
 								select
 									unnest(cast(:id as int8[])) as id,
 									unnest(cast(:allocation_group as int8[])) as allocation_group,
 									unnest(cast(:granted_in as int8[])) as granted_in,
+									unnest(cast(:allocation_package as bool[])) as allocation_package,
 									unnest(cast(:quota as int8[])) as quota,
 									unnest(cast(:start as int8[])) as start_time,
 									unnest(cast(:end as int8[])) as end_time,
@@ -1071,7 +1333,7 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 							)
 							insert into accounting.wallet_allocations_v2
 								(id, associated_allocation_group, granted_in, quota, allocation_start_time, 
-									allocation_end_time, retired, retired_usage, retired_quota) 
+									allocation_end_time, retired, retired_usage, retired_quota, allocation_package)
 							select
 								d.id,
 								d.allocation_group,
@@ -1084,11 +1346,13 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 								to_timestamp(d.end_time / 1000.0),
 								d.retired,
 								d.retired_usage,
-								d.retired_quota
+								d.retired_quota,
+								d.allocation_package
 							from
 								data d
 							on conflict (id) do update set
 								granted_in = excluded.granted_in,
+								allocation_package = excluded.allocation_package,
 								quota = excluded.quota,
 								allocation_start_time = excluded.allocation_start_time,
 								allocation_end_time = excluded.allocation_end_time,
@@ -1097,24 +1361,25 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 								retired_quota = excluded.retired_quota
 							where wallet_allocations_v2.associated_allocation_group = excluded.associated_allocation_group
 						`,
-					db.Params{
-						"id":               allocationRequests.Id,
-						"allocation_group": allocationRequests.AllocationGroup,
-						"granted_in":       allocationRequests.GrantedIn,
-						"quota":            allocationRequests.Quota,
-						"start":            allocationRequests.Start,
-						"end":              allocationRequests.End,
-						"retired":          allocationRequests.Retired,
-						"retired_usage":    allocationRequests.RetiredUsage,
-						"retired_quota":    allocationRequests.RetiredQuota,
-					},
-				)
-			}
+				db.Params{
+					"id":                 allocationRequests.Id,
+					"allocation_group":   allocationRequests.AllocationGroup,
+					"granted_in":         allocationRequests.GrantedIn,
+					"allocation_package": allocationRequests.AllocationPackage,
+					"quota":              allocationRequests.Quota,
+					"start":              allocationRequests.Start,
+					"end":                allocationRequests.End,
+					"retired":            allocationRequests.Retired,
+					"retired_usage":      allocationRequests.RetiredUsage,
+					"retired_quota":      allocationRequests.RetiredQuota,
+				},
+			)
+		}
 
-			if len(usageRequests.Key) > 0 {
-				db.Exec(
-					tx,
-					`
+		if len(usageRequests.Key) > 0 {
+			db.Exec(
+				tx,
+				`
 						with data as (
 							select
 								unnest(cast(:wallet_id as int8[])) as wallet_id,
@@ -1134,32 +1399,26 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 							usage = excluded.usage,
 							last_updated_at = excluded.last_updated_at
 					`,
-					db.Params{
-						"wallet_id":       usageRequests.WalletId,
-						"key":             usageRequests.Key,
-						"usage":           usageRequests.Usage,
-						"last_updated_at": usageRequests.LastUpdatedAt,
-					},
-				)
-			}
-
-			for _, handler := range handlersToTrigger {
-				handler.OnPersist(tx)
-			}
-		})
-
-		var remainingHandlers []internalOnPersistHandler
-		for _, handler := range persistHandlersByGrant {
-			if _, wasHandled := handlersToTrigger[handler.GrantId]; !wasHandled {
-				remainingHandlers = append(remainingHandlers, handler)
-			}
+				db.Params{
+					"wallet_id":       usageRequests.WalletId,
+					"key":             usageRequests.Key,
+					"usage":           usageRequests.Usage,
+					"last_updated_at": usageRequests.LastUpdatedAt,
+				},
+			)
 		}
-		accGlobals.OnPersistHandlers = remainingHandlers
+
+		for _, handler := range handlers {
+			handler.OnPersist(tx)
+		}
 	})
+	accountingPhaseDuration.WithLabelValues(operation, "database").Observe(time.Since(writeStarted).Seconds())
+}
 
-	accountingProcessMutex.Unlock()
-	accountingScansDuration.Observe(timer.Mark().Seconds())
-
+func accountingScheduleUsageSample(enabled bool) {
+	if !enabled || !reportGlobals.Ready.Load() {
+		return
+	}
 	// NOTE(Dan): This is a very simple version of a reliable cron-job which runs in our code and does not require
 	// anything special at all. This only works because it is perfectly safe to sample too many times. This code does
 	// reasonable protection against sampling too many times, but if the Core ends up crashing at the right time, then
@@ -1177,18 +1436,21 @@ func accountingProcessTasksNow(now time.Time, filter func(b *internalBucket) boo
 		}
 	}
 
-	now = time.Now()
-	if reportGlobals.Ready.Load() {
-		if now.After(accountingScanUsageReportCanResumeAt) || forceUsageReport {
-			if slices.Contains(usageReportSamplingHours, now.Hour()) && now.Minute() < 10 || forceUsageReport {
-				accountingScanUsageReportCanResumeAt = time.Now().Add(15 * time.Minute)
-
-				timer.Mark()
-				usageSample(now)
-				accountingSampleDuration.Observe(timer.Mark().Seconds())
-			}
-		}
+	now := time.Now()
+	if !forceUsageReport && (!now.After(accountingScanUsageReportCanResumeAt) ||
+		!slices.Contains(usageReportSamplingHours, now.Hour()) || now.Minute() >= 10) {
+		return
 	}
+	if !accountingScheduledSampleRunning.CompareAndSwap(false, true) {
+		return
+	}
+	accountingScanUsageReportCanResumeAt = now.Add(15 * time.Minute)
+	go func() {
+		defer accountingScheduledSampleRunning.Store(false)
+		started := time.Now()
+		usageSample(now)
+		accountingSampleDuration.Observe(time.Since(started).Seconds())
+	}()
 }
 
 func accountingProcessTasks() {
@@ -1196,11 +1458,37 @@ func accountingProcessTasks() {
 		if !accountingScansDisabled.Load() {
 			accountingProcessTasksNow(time.Now(), nil)
 		}
-		time.Sleep(30 * time.Second)
+
+		select {
+		case <-accountingProcessTasksWake:
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+func accountingWakeProcessTasks() {
+	select {
+	case accountingProcessTasksWake <- util.Empty{}:
+	default:
 	}
 }
 
 var (
+	accountingPhaseStarted = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "ucloud",
+		Subsystem: "accounting",
+		Name:      "background_job_started_timestamp_seconds",
+		Help:      "Unix timestamp of the current accounting background job, or zero when idle",
+	}, []string{"operation"})
+
+	accountingPhaseDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "ucloud",
+		Subsystem: "accounting",
+		Name:      "phase_duration_seconds",
+		Help:      "Duration of accounting background work by operation and phase",
+		Buckets:   prometheus.ExponentialBuckets(0.001, 2, 20),
+	}, []string{"operation", "phase"})
+
 	accountingAllocationsUpdated = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "ucloud",
 		Subsystem: "accounting",

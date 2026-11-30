@@ -47,6 +47,7 @@ export type ClickableDropdownProps<T> = {
     arrowkeyNavigationKey?: string; // e.g. "data-entry";
     hoverColor?: ThemeColor;
     triggerAriaLabel?: string;
+    triggerAriaKeyshortcuts?: string;
     /**
      * Requires `arrowkeyNavigationKey` to be set or that `props.children` are provided.
      **/
@@ -63,6 +64,7 @@ export type ClickableDropdownProps<T> = {
     closeFnRef?: React.RefObject<() => void>;
     openFnRef?: React.RefObject<(left: number, top: number) => void>;
     onKeyDown?: (ev: KeyboardEvent) => boolean | void;
+    isolateKeyboard?: boolean;
     focusable?: boolean;
     autoFocus?: boolean;
 } & DataAttributes;
@@ -172,7 +174,8 @@ function ClickableDropdown<T>({
     const counter = useRef(-1);
     const divRef = useRef<HTMLDivElement>(null);
 
-    const handleKeyPress: (ev: KeyboardEvent) => void = useCallback((event): void => {
+    const handleKeyPress = useCallback((event: KeyboardEvent | React.KeyboardEvent): void => {
+        if (props.isolateKeyboard) event.stopPropagation();
         if (props.arrowkeyNavigationKey) {
             const navigationKey = props.arrowkeyNavigationKey ?? "data-active";
             _onKeyDown(event, divRef, counter, navigationKey, props.hoverColor ?? "primaryLight", props.onSelect)
@@ -180,28 +183,29 @@ function ClickableDropdown<T>({
         }
 
         if (event.key === "Escape" && open) {
+            event.preventDefault();
             close();
             focusAfterSelect();
         } else {
-            props.onKeyDown?.(event)
+            props.onKeyDown?.(event instanceof KeyboardEvent ? event : event.nativeEvent);
         }
-    }, [open, focusAfterSelect]);
+    }, [
+        open, close, focusAfterSelect, props.isolateKeyboard, props.arrowkeyNavigationKey,
+        props.hoverColor, props.onSelect, props.onKeyDown,
+    ]);
 
     useEffect(() => {
         counter.current = -1;
     }, [open]);
 
     useEffect(() => {
-        if (open) {
-            document.addEventListener("click", handleClickOutside);
-            divRef.current?.addEventListener("keydown", handleKeyPress);
-        } else {
-            document.removeEventListener("click", handleClickOutside);
-            divRef.current?.removeEventListener("keydown", handleKeyPress);
-        }
+        if (!open) return;
+        const content = divRef.current;
+        document.addEventListener("click", handleClickOutside);
+        content?.addEventListener("keydown", handleKeyPress);
         return () => {
             document.removeEventListener("click", handleClickOutside);
-            divRef.current?.removeEventListener("keydown", handleKeyPress);
+            content?.removeEventListener("keydown", handleKeyPress);
         };
     }, [handleClickOutside, handleKeyPress, open]);
 
@@ -332,9 +336,11 @@ function ClickableDropdown<T>({
             tabIndex={props.focusable ? 0 : undefined}
             role={props.focusable ? "button" : undefined}
             ariaLabel={props.triggerAriaLabel}
+            ariaKeyshortcuts={props.triggerAriaKeyshortcuts}
             ariaExpanded={props.focusable ? open : undefined}
             autoFocus={props.autoFocus}
             onKeyDown={event => {
+                if (open && props.isolateKeyboard) event.stopPropagation();
                 if (event.key === "Escape" && open) {
                     event.preventDefault();
                     event.stopPropagation();
@@ -343,11 +349,10 @@ function ClickableDropdown<T>({
                     return;
                 }
                 const navigationKey = props.arrowkeyNavigationKey;
-                const arrowKeyPressed = event.key === "ArrowUp" || event.key === "ArrowDown";
-                if (navigationKey && open && arrowKeyPressed && event.target === event.currentTarget) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    _onKeyDown(event, divRef, counter, navigationKey, props.hoverColor ?? "primaryLight", props.onSelect);
+                const navigationPressed = event.key === "ArrowUp" || event.key === "ArrowDown" ||
+                    event.key === "Enter" || event.key === " ";
+                if (navigationKey && open && navigationPressed && event.target === event.currentTarget) {
+                    handleKeyPress(event);
                     return;
                 }
                 if (!props.focusable || event.target !== event.currentTarget) return;
@@ -404,12 +409,16 @@ function _onKeyDown(
     onSelect?: ((el: Element | undefined) => void),
 ) {
     if (e.key === "Enter" && e.altKey && (e.metaKey || e.ctrlKey)) return;
+    if (e.target instanceof Element && e.target.closest("button, [role='switch']")) return;
+    if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable='true']") &&
+        e.key === " ") return;
     if (!wrapper.current) return;
     const isUp = e.key === "ArrowUp";
     const isDown = e.key === "ArrowDown";
     const isEnter = e.key === "Enter";
+    const isSpace = e.key === " ";
 
-    if (isUp || isDown || isEnter) {
+    if (isUp || isDown || isEnter || isSpace) {
         e.preventDefault();
         e.stopPropagation();
     }
@@ -419,7 +428,6 @@ function _onKeyDown(
     // have used the keys yet, so -1 can be the active index.
     index.current = clamp(index.current, -1, listEntries.length - 1);
     if (listEntries.length === 0) return;
-    if (listEntries.length === 1 && (isUp || isDown)) return;
 
     const oldIndex = index.current;
     if (isDown) {
@@ -439,7 +447,7 @@ function _onKeyDown(
         if (oldIndex !== -1) listEntries.item(oldIndex)["style"].backgroundColor = "";
         listEntries.item(index.current)["style"].backgroundColor = `var(--${hoverColor})`;
         listEntries.item(index.current).scrollIntoView({behavior: "instant", block: "nearest"});
-    } else if (isEnter && index.current !== -1) {
+    } else if ((isEnter || isSpace) && index.current !== -1) {
         onSelect?.(listEntries.item(index.current));
     }
 }
