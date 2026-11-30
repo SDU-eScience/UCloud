@@ -38,7 +38,7 @@ type VMShellCommand struct {
 
 type VMCreateCommand struct {
 	Image          string `positional:"image" usage:"Image" required:"true"`
-	Product        string `flag:"product" usage:"Product"`
+	Machine        string `flag:"product" usage:"Product"`
 	SSH            bool   `flag:"ssh" usage:"Enable SSH"`
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
 	PublicLink     string `flag:"public-link" usage:"Public Link"`
@@ -141,7 +141,7 @@ func (c *VMCreateCommand) Execute() error {
 
 	job := &JobCreateCommand{
 		App:        c.Image,
-		Product:    c.Product,
+		Machine:    c.Machine,
 		SSH:        c.SSH,
 		PublicLink: c.PublicLink,
 		Workspace:  c.Workspace,

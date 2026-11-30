@@ -1,7 +1,10 @@
 package shared
 
 import (
+	"fmt"
+
 	fndapi "ucloud.dk/shared/pkg/foundation"
+	"ucloud.dk/shared/pkg/util"
 )
 
 func LoginDirectlyIntoDev() {
@@ -22,4 +25,12 @@ func LoginDirectlyIntoDev() {
 	if err != nil {
 		panic(err)
 	}
+}
+
+func handleHttpErr(httpErr *util.HttpError) error {
+	switch httpErr.StatusCode {
+	case 403:
+		return fmt.Errorf("Please re-connect by using: ucloud connect")
+	}
+	return httpErr.AsError()
 }
