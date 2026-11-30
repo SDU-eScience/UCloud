@@ -248,7 +248,7 @@ func TestEnvironmentList(t *testing.T) {
 }
 
 func TestJobCreateParams(t *testing.T) {
-	input := []string{"job", "create", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
+	input := []string{"job", "create", "--app", "terminal-ubuntu", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)

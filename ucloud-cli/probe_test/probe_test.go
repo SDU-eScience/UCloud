@@ -352,7 +352,16 @@ func TestJobMachineType(t *testing.T) {
 }
 
 func TestVMMachineType(t *testing.T) {
-	input := []string{"vm", "machine-type", "--provider", "K8"}
+	input := []string{"vm", "machine-type"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppListProbe(t *testing.T) {
+	input := []string{"app", "get", "ansys"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
