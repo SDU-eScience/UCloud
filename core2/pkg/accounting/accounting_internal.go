@@ -486,8 +486,6 @@ func internalReportUsage(now time.Time, request accapi.ReportUsageRequest) (bool
 	return !w.WasLocked, nil
 }
 
-// If grantedIn is specified, then the allocations will not be committed to the database before
-// internalCommitGrantAllocations is invoked with the same ID.
 func internalAllocateNoCommit(
 	now time.Time,
 	b *internalBucket,
@@ -578,21 +576,21 @@ func internalAllocateNoCommit(
 }
 
 type internalOnPersistHandler struct {
-	// GrantId identifies the set of uncommitted allocations which must become visible with this callback.
-	GrantId accGrantId
+	Allocations map[*internalBucket][]accAllocId
 
 	// OnPersist runs in the same database transaction which persists the grant allocations. It writes the external
 	// synchronization marker which makes the logical grant commit atomic to readers.
 	OnPersist func(tx *db.Transaction)
 }
 
-// internalCommitGrantAllocations ensures that all allocations granted in grantId are committed together. If onPersist is
-// specified, then it will be run when the data is persisted.
-func internalCommitGrantAllocations(grantId accGrantId, onPersist func(tx *db.Transaction)) {
+func internalCommitGrantAllocations(allocations map[*internalBucket][]accAllocId, onPersist func(tx *db.Transaction)) {
+	if len(allocations) == 0 {
+		return
+	}
 	accGlobals.Mu.Lock()
 	accGlobals.OnPersistHandlers = append(accGlobals.OnPersistHandlers, internalOnPersistHandler{
-		GrantId:   grantId,
-		OnPersist: onPersist,
+		Allocations: allocations,
+		OnPersist:   onPersist,
 	})
 	accGlobals.Mu.Unlock()
 
@@ -814,50 +812,6 @@ func internalUpdateAllocation(
 		changelog += fmt.Sprintf("Reason: %s", reason)
 	}
 	return grantedIn, changelog, nil
-}
-
-func internalCompleteScan(now time.Time, persistence func(buckets []*internalBucket, onPersistHandlers []internalOnPersistHandler)) {
-	var buckets []*internalBucket
-	accGlobals.Mu.Lock()
-	for _, b := range accGlobals.BucketsByCategory {
-		buckets = append(buckets, b)
-	}
-
-	slices.SortFunc(buckets, func(a, b *internalBucket) int {
-		if a.Category.Provider < b.Category.Provider {
-			return -1
-		} else if a.Category.Provider > b.Category.Provider {
-			return 1
-		} else if a.Category.Name < b.Category.Name {
-			return -1
-		} else if a.Category.Name > b.Category.Name {
-			return 1
-		} else {
-			return 0
-		}
-	})
-
-	for _, b := range buckets {
-		b.Mu.Lock()
-	}
-
-	for _, b := range buckets {
-		lInternalScanAllocations(b, now)
-		lCheckAccountingOperation("complete scan", b, now, nil, nil)
-	}
-
-	if persistence != nil {
-		persistence(buckets, accGlobals.OnPersistHandlers)
-	}
-	for _, b := range buckets {
-		lCheckAccountingOperation("persist accounting state", b, now, nil, nil)
-	}
-
-	for _, b := range buckets {
-		b.Mu.Unlock()
-	}
-
-	accGlobals.Mu.Unlock()
 }
 
 func internalScanAllocations(b *internalBucket, now time.Time) {
@@ -1198,7 +1152,16 @@ func lInternalBuildGraph(b *internalBucket, now time.Time, leaf *internalWallet,
 			return vertex + gSize
 		}
 
-		g := NewGraph(graphSize)
+		maxFlowOnly := flags&internalGraphMaxFlowOnly != 0
+		var g *Graph
+		if maxFlowOnly {
+			g = &Graph{VertexCount: graphSize, Adjacent: make([][]int64, graphSize)}
+			for i := range g.Adjacent {
+				g.Adjacent[i] = make([]int64, graphSize)
+			}
+		} else {
+			g = NewGraph(graphSize)
+		}
 		g.VertexToWallet = vertexToWallet
 		g.WalletToVertex = walletToVertex
 		normalCostBound := big.NewInt(0)
@@ -1224,8 +1187,11 @@ func lInternalBuildGraph(b *internalBucket, now time.Time, leaf *internalWallet,
 					if !b.IsCapacityBased() && !b.legacyProjection {
 						floor = lInternalGroupTotalRetired(b, allocationGroup)
 					}
-					g.Floor[sourceVertex][destinationVertex] = floor
 					g.AddEdge(sourceVertex, destinationVertex, capacity, max(0, allocationGroup.TreeUsage-floor))
+					if maxFlowOnly {
+						continue
+					}
+					g.Floor[sourceVertex][destinationVertex] = floor
 					g.Original[sourceVertex][destinationVertex] = true
 				}
 
@@ -1305,6 +1271,9 @@ func lInternalBuildGraph(b *internalBucket, now time.Time, leaf *internalWallet,
 			}
 		}
 
+		if maxFlowOnly {
+			return g
+		}
 		pathLength := big.NewInt(int64(graphSize + 1))
 		excessCost := new(big.Int).Mul(normalCostBound, pathLength)
 		excessCost.Add(excessCost, big.NewInt(1))
@@ -1630,11 +1599,18 @@ func lInternalScanAllocations(b *internalBucket, now time.Time) {
 }
 
 func lInternalTransitionAllocations(b *internalBucket, now time.Time, logTransitions bool) {
-	allocations := make([]*internalAllocation, 0, len(b.AllocationsById))
+	var allocations []*internalAllocation
 	for _, allocation := range b.AllocationsById {
-		allocations = append(allocations, allocation)
+		if lInternalAllocationTransitionDue(now, allocation) {
+			allocations = append(allocations, allocation)
+		}
 	}
 	lInternalTransitionAllocationSet(b, now, logTransitions, allocations)
+}
+
+func lInternalAllocationTransitionDue(now time.Time, allocation *internalAllocation) bool {
+	return allocation.Committed && !allocation.Retired &&
+		(!now.Before(allocation.End) || (!allocation.Active && !now.Before(allocation.Start)))
 }
 
 func lInternalTransitionWallets(b *internalBucket, now time.Time, logTransitions bool, walletIds ...AccWalletId) {
@@ -1654,7 +1630,10 @@ func lInternalTransitionWallets(b *internalBucket, now time.Time, logTransitions
 		for parentId, group := range wallet.AllocationsByParent {
 			walletIds = append(walletIds, parentId)
 			for allocationId := range group.Allocations {
-				allocationsById[allocationId] = b.AllocationsById[allocationId]
+				allocation := b.AllocationsById[allocationId]
+				if lInternalAllocationTransitionDue(now, allocation) {
+					allocationsById[allocationId] = allocation
+				}
 			}
 		}
 	}
@@ -1667,6 +1646,9 @@ func lInternalTransitionWallets(b *internalBucket, now time.Time, logTransitions
 }
 
 func lInternalTransitionAllocationSet(b *internalBucket, now time.Time, logTransitions bool, allocations []*internalAllocation) {
+	if len(allocations) == 0 {
+		return
+	}
 	lInternalSortAllocations(allocations)
 	lInternalTransitionSortedAllocationSet(b, now, logTransitions, allocations)
 }
@@ -1726,6 +1708,7 @@ func lInternalTransitionSortedAllocationSet(b *internalBucket, now time.Time, lo
 // flow without changing LocalUsage. Rebuilding once after the complete transition
 // batch avoids routing through a mixture of old and new allocation states.
 func lInternalRerouteCapacityUsage(b *internalBucket, now time.Time) {
+	started := time.Now()
 	walletIds := make([]AccWalletId, 0, len(b.WalletsById))
 	for walletId := range b.WalletsById {
 		walletIds = append(walletIds, walletId)
@@ -1761,6 +1744,7 @@ func lInternalRerouteCapacityUsage(b *internalBucket, now time.Time) {
 		}
 	}
 	lInternalReevaluateAffected(b, now, changedWallets)
+	accountingPhaseDuration.WithLabelValues("lifecycle", "capacity_reroute").Observe(time.Since(started).Seconds())
 }
 
 func lInternalAttemptActivation(b *internalBucket, now time.Time, alloc *internalAllocation, logActivation bool) {
@@ -1896,7 +1880,10 @@ func internalMaxUsable(now time.Time, wallet AccWalletId) (int64, bool) {
 }
 
 func lInternalMaxUsable(b *internalBucket, now time.Time, wallet *internalWallet) int64 {
-	graph := lInternalBuildGraph(b, now, wallet, 0)
+	if len(wallet.AllocationsByParent) == 0 {
+		return 0
+	}
+	graph := lInternalBuildGraph(b, now, wallet, internalGraphMaxFlowOnly)
 	rootIndex := graph.WalletToVertex[internalGraphRoot]
 	return graph.MaxFlow(rootIndex, 0)
 }
@@ -2682,6 +2669,7 @@ type internalGraphFlag int
 const (
 	internalGraphWithOverAllocation internalGraphFlag = 1 << iota
 	internalGraphWithoutLeafOverAllocation
+	internalGraphMaxFlowOnly
 )
 
 const (
