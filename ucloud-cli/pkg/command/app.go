@@ -198,13 +198,21 @@ func printCategories(categories map[string]orcapi.ApplicationCategory) {
 
 func searchForApp(query string) ([]orcapi.Application, error) {
 	shared.InitializeUCloudClient()
+	apps := make([]orcapi.Application, 0)
 	result, httpErr := orcapi.AppsSearch.Invoke(orcapi.AppCatalogSearchRequest{
 		Query: query,
 	})
 	if httpErr.AsError() != nil {
 		return nil, fmt.Errorf("failed to search for applications: %s", httpErr.Why)
 	}
-	return result.Items, nil
+	for _, app := range result.Items {
+		// Skipping vm apps for now
+		if strings.HasPrefix(app.Metadata.NameAndVersion.Name, "vm") {
+			continue
+		}
+		apps = append(apps, app)
+	}
+	return apps, nil
 }
 
 func (c AppSearchCommand) Execute() error {
@@ -218,7 +226,7 @@ func (c AppSearchCommand) Execute() error {
 	t.AppendHeader("Description")
 	t.AppendHeader("Version")
 	for _, app := range apps {
-		t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(""))
+		t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(app.Metadata.NameAndVersion.Name))
 		t.Cell("%v", app.Metadata.Title)
 		t.Cell("%v", app.Metadata.Description)
 		t.Cell("%v", app.Metadata.Version)
