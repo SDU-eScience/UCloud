@@ -6,6 +6,7 @@ import {FitAddon as XtermFitAddon} from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import {Terminal as XtermTerminal} from "@xterm/xterm";
 import type {GhosttyCell, Terminal as GhosttyTerminalType} from "ghostty-web";
+import ghosttyWasmUrl from "ghostty-web/ghostty-vt.wasm?url";
 import {
     getActiveTerminalTheme,
     isHexColorLight,
@@ -1542,7 +1543,7 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
             void loadGhosttyModule().then(async mod => {
                 if (disposed || !termRef.current) return;
 
-                const ghostty = await mod.Ghostty.load();
+                const ghostty = await mod.Ghostty.load(ghosttyWasmUrl);
                 if (disposed || !termRef.current) return;
 
                 const currentSettings = getTerminalSettings();
