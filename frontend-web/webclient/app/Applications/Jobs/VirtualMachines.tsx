@@ -1358,9 +1358,10 @@ export function JobHeader<T extends string>({
     </Card>
 }
 
-function AppLogo({ job }: { job: Job }) {
-    const appTitle = job.specification.name ?? job.status.resolvedApplication?.metadata?.title ?? "Virtual machine";
+function AppLogo({job}: {job: Job}) {
+    const appTitle = job.status.resolvedApplication?.metadata?.title ?? "Virtual machine";
     const appVersion = job.status.resolvedApplication?.metadata?.version ?? "";
+
 
     return <Box>
         <Flex gap={"8px"} alignItems={"center"}>
@@ -1370,7 +1371,12 @@ function AppLogo({ job }: { job: Job }) {
                 groupId={job?.status.resolvedApplication?.metadata.groupId ?? job?.status.resolvedApplication?.metadata.group?.metadata.id}
                 size={"32px"} />
 
-            <Heading.h2>{appTitle} {appVersion}</Heading.h2>
+            {job.specification.name ?
+                <Box mt="-4px">
+                    <Box mb="-6px"><Heading.h3><i>{job.specification.name}</i></Heading.h3></Box>
+                    <Heading.h3>{appTitle} {appVersion}</Heading.h3>
+                </Box> :
+                <Heading.h2>{appTitle} {appVersion}</Heading.h2>}
         </Flex>
     </Box>
 }

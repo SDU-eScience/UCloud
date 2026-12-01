@@ -393,7 +393,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     return <MainContainer main={main} />;
 }
 
-function QueueContent({ job }: { job: Job;  jobUpdateState}) {
+function QueueContent({job, jobUpdateState}: {job: Job; jobUpdateState: React.RefObject<JobUpdates>}) {
     return <TabbedCard>
         <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
             <ProviderUpdates key={job.id} job={job} state={jobUpdateState} addOverflow={true} />
