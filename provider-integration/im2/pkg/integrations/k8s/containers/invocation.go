@@ -419,6 +419,10 @@ func containersPrepareJinjaInvocation(
 }
 
 func containersRenderInvocation(job *orc.Job) (string, *util.HttpError) {
+	if err := orc.JobValidateScalarParameters(job.Specification.Parameters); err != nil {
+		return "", err
+	}
+
 	internalJobFolder := filepath.Join(ServiceConfig.FileSystem.MountPoint, ".preview", job.Id)
 	mounts, mountsValid := calculateMounts(job, internalJobFolder)
 	if !mountsValid {

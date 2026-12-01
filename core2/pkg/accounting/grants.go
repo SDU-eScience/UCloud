@@ -2351,11 +2351,7 @@ func lGrantsAwardResources(app *grantApplication) {
 
 	accOwner := internalOwnerByReference(owner.Reference()).Id
 	grantedIn := app.lId()
-	type createdAllocation struct {
-		bucket *internalBucket
-		id     accAllocId
-	}
-	var createdAllocations []createdAllocation
+	createdAllocations := map[*internalBucket][]accAllocId{}
 
 	requests := app.Application.CurrentRevision.Document.AllocationRequests
 	for _, req := range requests {
@@ -2388,9 +2384,10 @@ func lGrantsAwardResources(app *grantApplication) {
 		allocationId, err = internalAllocateNoCommit(now, accBucket, allocationStart, allocationEnd, quota, wallet, parentWallet, util.OptValue(grantedIn))
 		if err != nil {
 			log.Warn("could not allocate resources in %s: %s", app.Application.Id, err.Error())
-			for i := len(createdAllocations) - 1; i >= 0; i-- {
-				created := createdAllocations[i]
-				internalRollbackAllocation(created.bucket, created.id)
+			for bucket, ids := range createdAllocations {
+				for _, id := range ids {
+					internalRollbackAllocation(bucket, id)
+				}
 			}
 			return
 		}
@@ -2399,11 +2396,13 @@ func lGrantsAwardResources(app *grantApplication) {
 			accBucket.AllocationsById[allocationId].AllocationPackage = true
 			accBucket.Mu.Unlock()
 		}
-		createdAllocations = append(createdAllocations, createdAllocation{bucket: accBucket, id: allocationId})
+		createdAllocations[accBucket] = append(createdAllocations[accBucket], allocationId)
 	}
 
 	app.Awarded = true
-	internalCommitGrantAllocations(grantedIn, func(tx *db.Transaction) {
+	giftId := app.GiftId
+	giftRecipient := app.Application.CurrentRevision.Document.Recipient.Username.Value
+	internalCommitGrantAllocations(createdAllocations, func(tx *db.Transaction) {
 		db.Exec(
 			tx,
 			`
@@ -2414,11 +2413,11 @@ func lGrantsAwardResources(app *grantApplication) {
 					id = :id
 		    `,
 			db.Params{
-				"id": app.lId(),
+				"id": grantedIn,
 			},
 		)
 
-		if app.GiftId.Present {
+		if giftId.Present {
 			db.Exec(
 				tx,
 				`
@@ -2428,8 +2427,8 @@ func lGrantsAwardResources(app *grantApplication) {
 					do update set claimed_at = excluded.claimed_at;
 			    `,
 				db.Params{
-					"username": app.Application.CurrentRevision.Document.Recipient.Username.Value,
-					"gift_id":  app.GiftId.Value,
+					"username": giftRecipient,
+					"gift_id":  giftId.Value,
 				},
 			)
 		}

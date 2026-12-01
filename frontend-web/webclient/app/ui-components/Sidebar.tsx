@@ -236,15 +236,10 @@ const sideBarMenuElements: SidebarMenuElements[] = [
             },
             {icon: "heroSquaresPlus", label: SidebarTabId.RESOURCES, to: AppRoutes.resources.publicLinks()},
             {icon: "heroShoppingBag", label: SidebarTabId.APPLICATIONS, to: AppRoutes.apps.landing()},
-            {icon: "heroServer", label: SidebarTabId.COMPUTE, to: AppRoutes.compute.jobs()}
+            {icon: "heroServer", label: SidebarTabId.COMPUTE, to: AppRoutes.compute.jobs()},
+            {icon: "heroSparkles", label: SidebarTabId.INFERENCE, to: AppRoutes.inference.models()}
         ],
         predicate: () => Client.isLoggedIn
-    },
-    {
-        items: [
-            {icon:"heroSparkles", label: SidebarTabId.INFERENCE, to: AppRoutes.inference.models()},
-        ],
-        predicate: () => Client.isLoggedIn && hasFeature(Feature.INFERENCE)
     },
     {
         items: [
@@ -464,12 +459,12 @@ function sidebarSubEntries(
                 icon: "ftFileSystem",
                 tab: SidebarTabId.FILES
             },
-            ...(hasFeature(Feature.CONTAINER_REPOSITORIES) ? [{
+            {
                 to: AppRoutes.containerRepositories.browse(),
                 text: "Container repositories",
                 icon: "heroArchiveBox" as IconName,
                 tab: SidebarTabId.FILES,
-            }] : []),
+            },
             ...(isPersonalWorkspace ? sharesLinksInfo : [])
         ],
         [SidebarTabId.PROJECT]: projectSidebarSubLinks(canApply, isPersonalWorkspace, projectId, hasProviderTools),
@@ -922,16 +917,12 @@ const ComputeSubLinksEntries: LinkInfo[] = [{
     text: "Jobs",
     icon: "heroServer",
     tab: SidebarTabId.COMPUTE,
+}, {
+    to: AppRoutes.compute.stacks(),
+    text: "Stacks",
+    icon: "heroServerStack",
+    tab: SidebarTabId.COMPUTE,
 }];
-
-if (hasFeature(Feature.STACKS)) {
-    ComputeSubLinksEntries.push({
-        to: AppRoutes.compute.stacks(),
-        text: "Stacks",
-        icon: "heroServerStack",
-        tab: SidebarTabId.COMPUTE,
-    });
-}
 
 function projectSidebarSections(
     canApply: boolean,
@@ -1379,15 +1370,13 @@ function SecondarySidebar({
                     tab={SidebarTabId.FILES}
                 />
 
-                {!hasFeature(Feature.CONTAINER_REPOSITORIES) ? null : <>
-                    <SidebarSectionHeader tab={SidebarTabId.FILES} to={AppRoutes.containerRepositories.browse()}>Registries</SidebarSectionHeader>
-                    <SidebarEntry
-                        to={AppRoutes.containerRepositories.browse()}
-                        text="Container registry"
-                        icon="heroArchiveBox"
-                        tab={SidebarTabId.FILES}
-                    />
-                </>}
+                <SidebarSectionHeader tab={SidebarTabId.FILES} to={AppRoutes.containerRepositories.browse()}>Registries</SidebarSectionHeader>
+                <SidebarEntry
+                    to={AppRoutes.containerRepositories.browse()}
+                    text="Container registry"
+                    icon="heroArchiveBox"
+                    tab={SidebarTabId.FILES}
+                />
 
             </>}
 

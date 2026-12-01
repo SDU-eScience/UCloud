@@ -69,6 +69,10 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 		}
 	}
 
+	if err := orc.JobValidateScalarParameters(job.Specification.Parameters); err != nil {
+		return err
+	}
+
 	jobFolder, drive, herr := FindJobFolder(job)
 	if herr != nil {
 		return util.UserHttpError("failed to initialize job folder")

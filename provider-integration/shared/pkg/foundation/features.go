@@ -1,6 +1,8 @@
 package foundation
 
 import (
+	"slices"
+
 	"ucloud.dk/shared/pkg/rpc"
 	"ucloud.dk/shared/pkg/util"
 )
@@ -8,12 +10,10 @@ import (
 const FeaturesContext = "features"
 
 const (
-	FeatureContainerRepositories = "container-repositories"
-	FeatureApplicationFlavors    = "application-flavors"
-	FeatureCustomApplications    = "custom-applications"
-	FeatureUsageV2               = "usage-v2"
-	FeatureAllocationsV2         = "allocations-v2"
-	FeatureTerminalV2            = "terminal-v2"
+	FeatureCustomApplications = "custom-applications"
+	FeatureUsageV2            = "usage-v2"
+	FeatureAllocationsV2      = "allocations-v2"
+	FeatureTerminalV2         = "terminal-v2"
 )
 
 type FeatureDefinition struct {
@@ -24,16 +24,6 @@ type FeatureDefinition struct {
 }
 
 var FeatureDefinitions = []FeatureDefinition{
-	{
-		Feature:     FeatureContainerRepositories,
-		Title:       "Container repositories",
-		Description: "Use container repositories to store, share and pull container images.",
-	},
-	{
-		Feature:     FeatureApplicationFlavors,
-		Title:       "Application flavors",
-		Description: "Use additional application flavors when launching applications.",
-	},
 	{
 		Feature:     FeatureCustomApplications,
 		Title:       "Custom applications",
@@ -80,9 +70,18 @@ func FeatureDefinitionById(feature string) (FeatureDefinition, bool) {
 	return definition, ok
 }
 
+var featureOptionsRemoved = []string{
+	"container-repositories",
+	"application-flavors",
+}
+
 func FeatureIsValid(feature string) bool {
 	_, ok := featureDefinitionsById[feature]
 	return ok
+}
+
+func FeatureIsValidForConfig(feature string) bool {
+	return FeatureIsValid(feature) || slices.Contains(featureOptionsRemoved, feature)
 }
 
 type FeatureGrant struct {

@@ -230,6 +230,7 @@ type internalSnapshotComparison struct {
 
 var reportGlobals struct {
 	Ready                       atomic.Bool
+	SampleMu                    sync.Mutex
 	Mu                          sync.RWMutex
 	Reports                     map[AccWalletId]*internalUsageReport
 	Snapshots                   map[AccWalletId]internalWalletSnapshot
@@ -375,16 +376,9 @@ func usageRetrieveHistoricReports(from time.Time, until time.Time, wallet AccWal
 
 				result := make([]internalUsageReport, 0, len(rows))
 				for _, row := range rows {
-					var report internalUsageReport
-					_ = json.Unmarshal([]byte(row.ReportData), &report)
-					if report.Format == 0 {
-						if row.ReportFormat >= usageReportFormatV2 {
-							report.Format = row.ReportFormat
-						} else {
-							report.Format = usageReportFormatV1
-						}
+					if report, valid := usageDecodeReport(row.ReportData, row.ReportFormat); valid {
+						result = append(result, report)
 					}
-					result = append(result, report)
 				}
 				return result
 			})
@@ -450,54 +444,15 @@ func accountingCloneUsageReport(report *internalUsageReport) internalUsageReport
 	return result
 }
 
-func lUsageRetireReport(report *internalUsageReport, b *db.Batch) {
-	lUsageCacheReport(report)
-	lUsagePersistReport(report, b)
-}
-
-func lUsagePersistReport(report *internalUsageReport, b *db.Batch) {
-	if accGlobals.TestingEnabled {
-		return
+func usageDecodeReport(data string, format int) (internalUsageReport, bool) {
+	var report internalUsageReport
+	if err := json.Unmarshal([]byte(data), &report); err != nil {
+		return report, false
 	}
-
-	formatVersion := report.Format
-	if formatVersion == 0 {
-		formatVersion = usageReportFormatV2
-		report.Format = formatVersion
+	if report.Format == 0 {
+		report.Format = max(usageReportFormatV1, format)
 	}
-
-	reportJson, _ := json.Marshal(report)
-	walletId := report.Wallet
-	validFrom := report.ValidFrom
-
-	db.BatchExec(
-		b,
-		`
-			insert into accounting.usage_report(wallet_id, valid_from, report_format, report_data)
-			select
-				cast(:wallet as int),
-				:valid_from,
-				:report_format,
-				cast(:data as jsonb)
-			where
-				exists (
-					select 1
-					from
-						accounting.wallets_v2
-					where
-						id = cast(:wallet as int)
-				)
-			on conflict (wallet_id, valid_from) do update set
-				report_format = excluded.report_format,
-				report_data = excluded.report_data
-		`,
-		db.Params{
-			"wallet":        int64(walletId),
-			"valid_from":    validFrom,
-			"report_format": formatVersion,
-			"data":          string(reportJson),
-		},
-	)
+	return report, true
 }
 
 func lUsageCacheReport(report *internalUsageReport) {
@@ -599,116 +554,288 @@ func lUsageEvictHistoricCache() {
 }
 
 func usageSample(now time.Time) {
-	usageSampleEx(now, nil)
+	usageSampleCycle(now, nil, !accGlobals.TestingEnabled)
 }
 
 func usageSampleEx(now time.Time, bucketFilter func(cat accapi.ProductCategory) bool) {
-	batch := db.BatchNewDeferred()
+	usageSampleCycle(now, bucketFilter, false)
+}
 
-	reportGlobals.Mu.Lock()
+func usageSampleCycle(now time.Time, bucketFilter func(cat accapi.ProductCategory) bool, useCaptureTime bool) {
+	reportGlobals.SampleMu.Lock()
+	defer reportGlobals.SampleMu.Unlock()
+	inProgress := accountingPhaseStarted.WithLabelValues("sample")
+	inProgress.SetToCurrentTime()
+	defer inProgress.Set(0)
 
-	var buckets []*internalBucket
-	accGlobals.Mu.Lock()
-	for _, b := range accGlobals.BucketsByCategory {
+	type categorySample struct {
+		bucket    *internalBucket
+		timestamp time.Time
+	}
+	var captures []categorySample
+	var firstCapture, lastCapture time.Time
+	for _, b := range accountingBuckets() {
 		if bucketFilter == nil || bucketFilter(b.Category) {
-			buckets = append(buckets, b)
+			captured, capturedAt := usageCaptureBucket(b)
+			lastCapture = capturedAt
+			if firstCapture.IsZero() {
+				firstCapture = lastCapture
+			}
+			timestamp := now
+			if useCaptureTime {
+				timestamp = capturedAt
+			}
+			captures = append(captures, categorySample{bucket: captured, timestamp: timestamp})
 		}
 	}
-
-	slices.SortFunc(buckets, func(a, b *internalBucket) int {
-		if a.Category.Provider < b.Category.Provider {
-			return -1
-		} else if a.Category.Provider > b.Category.Provider {
-			return 1
-		} else if a.Category.Name < b.Category.Name {
-			return -1
-		} else if a.Category.Name > b.Category.Name {
-			return 1
-		} else {
-			return 0
-		}
-	})
-
-	for _, b := range buckets {
-		b.Mu.Lock()
+	if !firstCapture.IsZero() {
+		accountingPhaseDuration.WithLabelValues("sample", "capture_spread").Observe(lastCapture.Sub(firstCapture).Seconds())
 	}
+	for i, capture := range captures {
+		captures[i].bucket = nil
+		usageSampleBucket(capture.timestamp, capture.bucket)
+	}
+}
 
-	snapshotsById := map[AccWalletId]internalSnapshotComparison{}
-	for _, b := range buckets {
-		for _, w := range b.WalletsById {
-			wallet := lSnapshotWallet(now, b, w)
-			snapshotsById[w.Id] = wallet
-
-			if !accGlobals.TestingEnabled {
-				jsonSnapshot, _ := json.Marshal(wallet.Current)
-
-				db.BatchExec(
-					batch,
-					`
-						insert into accounting.wallet_snapshots(id, snapshot)
-						select
-							cast(:id as int8),
-							cast(:snapshot as jsonb)
-						where
-							exists (
-								select 1
-								from
-									accounting.wallets_v2
-								where
-									id = cast(:id as int8)
-							)
-						on conflict (id) do update set
-							snapshot = excluded.snapshot,
-							created_at = now()
-				    `,
-					db.Params{
-						"id":       int64(wallet.Current.Id),
-						"snapshot": string(jsonSnapshot),
-					},
-				)
+func usageCaptureBucket(b *internalBucket) (*internalBucket, time.Time) {
+	started := time.Now()
+	b.Mu.RLock()
+	acquired := time.Now()
+	captured := &internalBucket{
+		Category:        b.Category,
+		WalletsById:     make(map[AccWalletId]*internalWallet, len(b.WalletsById)),
+		AllocationsById: make(map[accAllocId]*internalAllocation, len(b.AllocationsById)),
+	}
+	for id, allocation := range b.AllocationsById {
+		cloned := *allocation
+		captured.AllocationsById[id] = &cloned
+	}
+	for id, wallet := range b.WalletsById {
+		cloned := *wallet
+		cloned.ScopedUsage = nil
+		cloned.ChildrenUsage = nil
+		if len(wallet.ChildrenUsage) > 0 {
+			cloned.ChildrenUsage = maps.Clone(wallet.ChildrenUsage)
+		}
+		cloned.AllocationsByParent = nil
+		if len(wallet.AllocationsByParent) > 0 {
+			cloned.AllocationsByParent = make(map[AccWalletId]*internalGroup, len(wallet.AllocationsByParent))
+			for parent, group := range wallet.AllocationsByParent {
+				clonedGroup := *group
+				clonedGroup.Allocations = maps.Clone(group.Allocations)
+				cloned.AllocationsByParent[parent] = &clonedGroup
 			}
 		}
+		captured.WalletsById[id] = &cloned
+	}
+	b.Mu.RUnlock()
+	accountingPhaseDuration.WithLabelValues("sample", "bucket_lock_wait").Observe(acquired.Sub(started).Seconds())
+	accountingPhaseDuration.WithLabelValues("sample", "bucket_lock_hold").Observe(time.Since(acquired).Seconds())
+	return captured, acquired
+}
+
+func usageSampleBucket(now time.Time, b *internalBucket) {
+	started := time.Now()
+	walletIds := make([]AccWalletId, 0, len(b.WalletsById))
+	for id := range b.WalletsById {
+		walletIds = append(walletIds, id)
+	}
+	if len(walletIds) == 0 {
+		return
+	}
+	slices.Sort(walletIds)
+
+	snapshots := make([]internalSnapshotComparison, len(walletIds))
+	reports := make(map[AccWalletId]*internalUsageReport, len(walletIds))
+	g := &reportGlobals
+	g.Mu.RLock()
+	for i, id := range walletIds {
+		snapshots[i].Previous = g.Snapshots[id]
+		if report := g.Reports[id]; report != nil {
+			reports[id] = report
+		}
+	}
+	g.Mu.RUnlock()
+
+	for id, report := range reports {
+		clone := accountingCloneUsageReport(report)
+		clone.Dirty = false
+		reports[id] = &clone
+	}
+	if !accGlobals.TestingEnabled {
+		usageRestoreSampleReports(now, walletIds, snapshots, reports)
 	}
 
-	for _, report := range reportGlobals.Reports {
-		report.Dirty = false
+	var retired []*internalUsageReport
+	for i, id := range walletIds {
+		cmp := lSnapshotWallet(now, b, b.WalletsById[id], snapshots[i].Previous)
+		snapshots[i] = cmp
+		lUsageSampleEnsureReport(now, cmp, reports, &retired)
+	}
+	for _, cmp := range snapshots {
+		lUsageSampleWallet(now, cmp, reports)
 	}
 
-	for _, b := range buckets {
-		var walletIds []int
-		for _, w := range b.WalletsById {
-			walletIds = append(walletIds, int(w.Id))
-		}
-		sort.Ints(walletIds)
-
-		for _, wId := range walletIds {
-			lUsageSampleEnsureReport(now, snapshotsById[AccWalletId(wId)], batch)
-		}
-
-		for _, wId := range walletIds {
-			lUsageSampleWallet(now, snapshotsById[AccWalletId(wId)], batch)
-		}
-	}
-
-	for _, report := range reportGlobals.Reports {
+	dirty := slices.Clone(retired)
+	for _, id := range walletIds {
+		report := reports[id]
 		if report.Dirty {
-			lUsagePersistReport(report, batch)
+			dirty = append(dirty, report)
 		}
 	}
-
-	for _, b := range buckets {
-		b.Mu.Unlock()
-	}
-
-	accGlobals.Mu.Unlock()
-
-	reportGlobals.Mu.Unlock()
+	accountingPhaseDuration.WithLabelValues("sample", "compute").Observe(time.Since(started).Seconds())
 
 	if !accGlobals.TestingEnabled {
-		db.NewTx0(func(tx *db.Transaction) {
-			db.BatchSendDeferred(tx, batch)
+		usagePersistSample(snapshots, dirty)
+	}
+
+	g.Mu.Lock()
+	for i, id := range walletIds {
+		g.Snapshots[id] = snapshots[i].Current
+		g.Reports[id] = reports[id]
+	}
+	for _, report := range retired {
+		delete(g.HistoricCheckedDays[report.Wallet], report.ValidFrom)
+		if _, cached := g.HistoricCacheIndex[report.ValidFrom][report.Wallet]; cached || accGlobals.TestingEnabled {
+			lUsageCacheReport(report)
+		}
+	}
+	g.Mu.Unlock()
+}
+
+func usageRestoreSampleReports(
+	now time.Time,
+	walletIds []AccWalletId,
+	snapshots []internalSnapshotComparison,
+	reports map[AccWalletId]*internalUsageReport,
+) {
+	day := util.StartOfDayUTC(now)
+	var missing []int64
+	for i, id := range walletIds {
+		if reports[id] == nil && util.StartOfDayUTC(snapshots[i].Previous.Timestamp).Equal(day) {
+			missing = append(missing, int64(id))
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	started := time.Now()
+	recovered := db.NewTx(func(tx *db.Transaction) []struct {
+		ReportFormat int
+		ReportData   string
+	} {
+		return db.Select[struct {
+			ReportFormat int
+			ReportData   string
+		}](
+			tx,
+			`
+				select report_format, report_data
+				from accounting.usage_report
+				where valid_from = :day and wallet_id = any(cast(:wallets as int8[]))
+			`,
+			db.Params{
+				"day":     day,
+				"wallets": missing,
+			},
+		)
+	})
+	for _, row := range recovered {
+		if report, valid := usageDecodeReport(row.ReportData, row.ReportFormat); valid {
+			report.Dirty = false
+			reports[report.Wallet] = &report
+		}
+	}
+	accountingPhaseDuration.WithLabelValues("sample", "restore").Observe(time.Since(started).Seconds())
+}
+
+func usagePersistSample(snapshots []internalSnapshotComparison, reports []*internalUsageReport) {
+	const maxBatchRows = 1024
+	started := time.Now()
+	type reportRow struct {
+		ValidFrom time.Time            `json:"valid_from"`
+		Format    int                  `json:"report_format"`
+		Report    *internalUsageReport `json:"report_data"`
+	}
+	reportsByWallet := make(map[AccWalletId][]reportRow, len(reports))
+	for _, report := range reports {
+		reportsByWallet[report.Wallet] = append(reportsByWallet[report.Wallet], reportRow{
+			ValidFrom: report.ValidFrom,
+			Format:    report.Format,
+			Report:    report,
 		})
 	}
+	batch := db.BatchNewDeferred()
+	for chunk := range slices.Chunk(snapshots, maxBatchRows) {
+		ids := make([]int64, 0, len(chunk))
+		snapshotData := make([]string, 0, len(chunk))
+		reportData := make([]string, 0, len(chunk))
+		for _, cmp := range chunk {
+			encoded, err := json.Marshal(cmp.Current)
+			if err != nil {
+				log.Fatal("Unable to encode accounting snapshot for wallet %d: %v", cmp.Current.Id, err)
+			}
+			ids = append(ids, int64(cmp.Current.Id))
+			snapshotData = append(snapshotData, string(encoded))
+
+			payload := "[]"
+			if rows := reportsByWallet[cmp.Current.Id]; len(rows) > 0 {
+				encoded, err := json.Marshal(rows)
+				if err != nil {
+					log.Fatal("Unable to encode accounting reports for wallet %d: %v", cmp.Current.Id, err)
+				}
+				payload = string(encoded)
+			}
+			reportData = append(reportData, payload)
+		}
+		db.BatchExec(
+			batch,
+			`
+				with eligible as (
+					select sample.id, sample.snapshot, sample.reports
+					from
+						unnest(
+							cast(:ids as int8[]),
+							cast(:snapshots as text[]),
+							cast(:reports as text[])
+						) as sample(id, snapshot, reports)
+						join accounting.wallets_v2 wallet on wallet.id = sample.id
+					for key share of wallet
+				),
+				written_snapshots as (
+					insert into accounting.wallet_snapshots(id, snapshot)
+					select id, cast(snapshot as jsonb)
+					from eligible
+					on conflict (id) do update set
+						snapshot = excluded.snapshot,
+						created_at = now()
+					returning id
+				)
+				insert into accounting.usage_report(wallet_id, valid_from, report_format, report_data)
+				select cast(sample.id as int4), report.valid_from, report.report_format, report.report_data
+				from
+					eligible sample
+					join written_snapshots snapshot on snapshot.id = sample.id
+					cross join lateral jsonb_to_recordset(cast(sample.reports as jsonb))
+						as report(valid_from timestamptz, report_format int4, report_data jsonb)
+				on conflict (wallet_id, valid_from) do update set
+					report_format = excluded.report_format,
+					report_data = excluded.report_data
+			`,
+			db.Params{
+				"ids":       ids,
+				"snapshots": snapshotData,
+				"reports":   reportData,
+			},
+		)
+	}
+	accountingPhaseDuration.WithLabelValues("sample", "encode").Observe(time.Since(started).Seconds())
+
+	started = time.Now()
+	db.NewTx0(func(tx *db.Transaction) {
+		db.BatchSendDeferred(tx, batch)
+	})
+	accountingPhaseDuration.WithLabelValues("sample", "database").Observe(time.Since(started).Seconds())
 }
 
 func lUsageAllocGrantedQuota(b *internalBucket, alloc *internalAllocation) int64 {
@@ -781,9 +908,8 @@ func lUsageWalletActiveAllocated(b *internalBucket, w *internalWallet) int64 {
 	return sum
 }
 
-func lSnapshotWallet(now time.Time, b *internalBucket, w *internalWallet) internalSnapshotComparison {
-	prev, ok := reportGlobals.Snapshots[w.Id]
-	if !ok {
+func lSnapshotWallet(now time.Time, b *internalBucket, w *internalWallet, prev internalWalletSnapshot) internalSnapshotComparison {
+	if prev.Timestamp.IsZero() {
 		prev = internalWalletSnapshot{
 			Id:                        w.Id,
 			Timestamp:                 now.AddDate(0, 0, -1),
@@ -872,24 +998,22 @@ func lSnapshotWallet(now time.Time, b *internalBucket, w *internalWallet) intern
 
 	current.NextMeaningfulExpiration = earliestExpiration
 
-	reportGlobals.Snapshots[w.Id] = current
-
 	return internalSnapshotComparison{
 		Previous: prev,
 		Current:  current,
 	}
 }
 
-func lUsageSampleEnsureReport(now time.Time, cmp internalSnapshotComparison, b *db.Batch) *internalUsageReport {
+func lUsageSampleEnsureReport(now time.Time, cmp internalSnapshotComparison, reports map[AccWalletId]*internalUsageReport, retired *[]*internalUsageReport) {
 	startOfDay := util.StartOfDayUTC(now)
 
 	prevWallet := cmp.Previous
 	currWallet := cmp.Current
 
-	report, ok := reportGlobals.Reports[currWallet.Id]
+	report, ok := reports[currWallet.Id]
 	if !ok || report.ValidFrom.Before(startOfDay) {
 		if ok && report.ValidFrom.Before(startOfDay) {
-			lUsageRetireReport(report, b)
+			*retired = append(*retired, report)
 		}
 
 		report = &internalUsageReport{
@@ -915,7 +1039,7 @@ func lUsageSampleEnsureReport(now time.Time, cmp internalSnapshotComparison, b *
 			},
 		}
 
-		reportGlobals.Reports[currWallet.Id] = report
+		reports[currWallet.Id] = report
 	}
 
 	if report.Format < usageReportFormatV2 {
@@ -925,7 +1049,6 @@ func lUsageSampleEnsureReport(now time.Time, cmp internalSnapshotComparison, b *
 		report.UsageOverTime.ChildDayEnd = map[AccWalletId]internalUsageChildDaySnapshot{}
 	}
 
-	return report
 }
 
 func lUsageAppendOrReplaceWalletSeries(
@@ -1050,11 +1173,11 @@ func lUsageSplitChildEdgeDelta(
 	return result
 }
 
-func lUsageSampleWallet(now time.Time, cmp internalSnapshotComparison, b *db.Batch) {
+func lUsageSampleWallet(now time.Time, cmp internalSnapshotComparison, reports map[AccWalletId]*internalUsageReport) {
 	prevWallet := cmp.Previous
 	currWallet := cmp.Current
 
-	report := lUsageSampleEnsureReport(now, cmp, b)
+	report := reports[currWallet.Id]
 
 	kpis := &report.Kpis
 	kpis.QuotaAtEnd = currWallet.Quota
@@ -1129,7 +1252,7 @@ func lUsageSampleWallet(now time.Time, cmp internalSnapshotComparison, b *db.Bat
 		usageChange := split[0]
 		flowShift := split[1]
 
-		parentReport := reportGlobals.Reports[parent]
+		parentReport := reports[parent]
 		if parentReport == nil {
 			continue
 		}

@@ -67,11 +67,11 @@ export const ButtonClass = injectStyle("button", k => `
     ${k}[data-color="ghost"] svg {
         margin-right: 0;
     }
-    
+
     ${k}:disabled, ${k}[aria-disabled="true"] {
         opacity: 0.25;
     }
-    
+
     ${k}:disabled:hover, ${k}[aria-disabled="true"]:hover {
         background: var(--bgColor, var(--primaryMain));
         cursor: default;
@@ -80,33 +80,33 @@ export const ButtonClass = injectStyle("button", k => `
     ${k}:focus {
         outline: none;
     }
-   
+
     ${k}[data-square=true] {
         border-radius: 0;
     }
-    
+
     ${k}[data-fullwidth=true] {
         width: 100%;
     }
-    
+
     ${k}[data-size=large] {
         height: 55px;
         border-radius: 15px;
         font-size: 16px;
     }
-    
+
     ${k}, ${k}[data-size=standard] {
         height: 35px;
         border-radius: 8px;
         font-size: 14px;
     }
-    
+
     ${k}[data-size=small] {
         height: 35px;
         border-radius: 8px;
         font-size: 14px;
     }
-    
+
     ${k}[data-size=extra-small] {
         height: 25px;
         border-radius: 6px;
@@ -126,7 +126,7 @@ export const ButtonClass = injectStyle("button", k => `
     ${k} svg {
         margin-right: 5px;
     }
-    
+
     ${k} svg:last-child {
         margin-right: 0;
     }

@@ -626,6 +626,10 @@ type SBatchResult struct {
 }
 
 func CreateSBatchFile(job *orc.Job, jobFolder string, accountName string) SBatchResult {
+	if err := orc.JobValidateScalarParameters(job.Specification.Parameters); err != nil {
+		return SBatchResult{Error: err.AsError()}
+	}
+
 	application := &job.Status.ResolvedApplication.Value.Invocation
 	tool := &job.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Value
 	jinjaTemplateFile := ""
