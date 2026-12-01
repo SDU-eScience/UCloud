@@ -18,6 +18,23 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/shared"
 )
 
+func JobAppCommandGroup() *CommandNode {
+	return commandGroup(map[string]*CommandNode{
+		"search": commandLeaf(func() Command {
+			return &AppSearchCommand{}
+		}),
+		"get": commandLeaf(func() Command {
+			return &AppJobGetCommand{}
+		}),
+		"categories": commandLeaf(func() Command {
+			return &AppCategoriesCommand{}
+		}),
+		"list": commandLeaf(func() Command {
+			return &AppJobListCommand{}
+		}),
+	})
+}
+
 type JobGetCommand struct {
 	JobID  string `positional:"job-id" usage:"Job ID" required:"true"`
 	Output string `flag:"output" usage:"Output format: table or json"`
@@ -107,24 +124,45 @@ type JobDetachCommand struct {
 	PublicIp string `flag:"public-ip" usage:"Public IP"`
 }
 
-var JobCommands = map[string]CommandFunc{
-	"rename":    func() Command { return &JobRenameCommand{} },
-	"search":    func() Command { return &JobSearchCommand{} },
-	"extend":    func() Command { return &JobExtendCommand{} },
-	"list":      func() Command { return &JobListCommand{} },
-	"get":       func() Command { return &JobGetCommand{} },
-	"create":    func() Command { return &JobCreateCommand{} },
-	"terminate": func() Command { return &JobTerminateCommand{} },
-	"resume":    func() Command { return &JobResumeCommand{} },
-	// Attach and detach
-	"attach": func() Command { return &JobAttachCommand{} },
-	"detach": func() Command { return &JobDetachCommand{} },
-	// Interactive commands
-	"open":         func() Command { return &JobOpenCommand{} },
-	"shell":        func() Command { return &JobShellCommand{} },
-	"logs":         func() Command { return &JobLogsCommand{} },
-	"machine-type": func() Command { return &JobMachineTypeCommand{} },
+func jobCommandTree() *CommandNode {
+	return commandGroup(map[string]*CommandNode{
+		"rename":       commandLeaf(func() Command { return &JobRenameCommand{} }),
+		"search":       commandLeaf(func() Command { return &JobSearchCommand{} }),
+		"extend":       commandLeaf(func() Command { return &JobExtendCommand{} }),
+		"list":         commandLeaf(func() Command { return &JobListCommand{} }),
+		"get":          commandLeaf(func() Command { return &JobGetCommand{} }),
+		"create":       commandLeaf(func() Command { return &JobCreateCommand{} }),
+		"terminate":    commandLeaf(func() Command { return &JobTerminateCommand{} }),
+		"resume":       commandLeaf(func() Command { return &JobResumeCommand{} }),
+		"attach":       commandLeaf(func() Command { return &JobAttachCommand{} }),
+		"detach":       commandLeaf(func() Command { return &JobDetachCommand{} }),
+		"open":         commandLeaf(func() Command { return &JobOpenCommand{} }),
+		"shell":        commandLeaf(func() Command { return &JobShellCommand{} }),
+		"logs":         commandLeaf(func() Command { return &JobLogsCommand{} }),
+		"machine-type": commandLeaf(func() Command { return &JobMachineTypeCommand{} }),
+		"app":          JobAppCommandGroup(),
+	})
 }
+
+//var JobCommands = map[string]CommandFunc{
+//	"rename":    func() Command { return &JobRenameCommand{} },
+//	"search":    func() Command { return &JobSearchCommand{} },
+//	"extend":    func() Command { return &JobExtendCommand{} },
+//	"list":      func() Command { return &JobListCommand{} },
+//	"get":       func() Command { return &JobGetCommand{} },
+//	"create":    func() Command { return &JobCreateCommand{} },
+//	"terminate": func() Command { return &JobTerminateCommand{} },
+//	"resume":    func() Command { return &JobResumeCommand{} },
+//	// Attach and detach
+//	"attach": func() Command { return &JobAttachCommand{} },
+//	"detach": func() Command { return &JobDetachCommand{} },
+//	// Interactive commands
+//	"open":         func() Command { return &JobOpenCommand{} },
+//	"shell":        func() Command { return &JobShellCommand{} },
+//	"logs":         func() Command { return &JobLogsCommand{} },
+//	"machine-type": func() Command { return &JobMachineTypeCommand{} },
+//	"app":          JobAppCommandGroup(),
+//}
 
 func (c *JobCreateCommand) HelpNotes() []string {
 	return []string{

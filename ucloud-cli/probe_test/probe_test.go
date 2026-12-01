@@ -360,8 +360,34 @@ func TestVMMachineType(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestAppListProbe(t *testing.T) {
-	input := []string{"app", "get", "ansys"}
+func TestAppJobListProbe(t *testing.T) {
+	input := []string{"job", "app", "list"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppVMListProbe(t *testing.T) {
+	input := []string{"vm", "app", "list"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+func TestAppJobGetProbe(t *testing.T) {
+	input := []string{"job", "app", "get", "star"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppVMGetProbe(t *testing.T) {
+	input := []string{"vm", "app", "get", "vm-ubuntu"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
