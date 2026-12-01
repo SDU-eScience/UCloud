@@ -157,8 +157,6 @@ export function View(props: {id?: string; embedded?: boolean;}): React.ReactNode
 function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     const id = props.id;
 
-    // Note: This might not match the real app name
-    const location = useLocation();
     const [jobFetcher, fetchJob] = useCloudAPI<Job | undefined>({noop: true}, undefined);
     const job = jobFetcher.data;
     const [interfaceTargets, setInterfaceTargets] = useState<InterfaceTarget[]>([]);
@@ -245,6 +243,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     }, [job]);
 
     useEffect(() => {
+        // This seems like irrelevant code?
         // Used to fetch creditsCharged when job finishes.
         if (isJobStateTerminal(status?.state ?? "RUNNING") && job?.status.state !== status?.state) {
             fetchJob(JobsApi.retrieve({
@@ -877,9 +876,61 @@ const RunningContent: React.FunctionComponent<{
                 </div>
             </TabbedCardTab>
         </TabbedCard>
-        <Access
-            sshAccess={sshAccess}
-        ></Access>
+            <Access sshAccess={sshAccess}>
+            {!supportsPeers || peers.length === 0 ? null :
+                <TabbedCardTab icon={"heroServerStack"} name={`Connected jobs (${peers.length})`}>
+                    <Table>
+                        <TableHeader>
+                            <TableRow>
+                                <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
+                                <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
+                            </TableRow>
+                        </TableHeader>
+                        <tbody>
+                            {peers.map(it =>
+                                <TableRow key={it.jobId}>
+                                    <TableCell textAlign="left" width={"120px"}>
+                                        <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
+                                            {it.jobId}
+                                            {" "}
+                                            <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
+                                        </Link>
+                                    </TableCell>
+
+                                    <TableCell textAlign="left">
+                                        <code><Truncate width={1}>{it.hostname}</Truncate></code>
+                                    </TableCell>
+                                </TableRow>
+                            )}
+                        </tbody>
+                    </Table>
+                </TabbedCardTab>
+            }
+
+            {ingresses.length === 0 ? null :
+                <TabbedCardTab icon={"heroGlobeEuropeAfrica"} name={`Links (${ingresses.length})`}>
+                    This job is publicly available through:
+                    <ul style={{paddingLeft: "2em"}}>
+                        {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
+                    </ul>
+                </TabbedCardTab>
+            }
+
+            {/* !sshAccess ? null :
+                <TabbedCardTab icon={"heroKey"} name={"SSH"}>
+                    {sshAccess.success ? null : <Warning>
+                        SSH was not configured successfully!
+                    </Warning>}
+                    {!sshAccess.message ? null : <>{sshAccess.message}</>}
+                    {!sshAccess.command ? null : <>
+                        {sshUrl != null ?
+                            <a href={sshUrl}><CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet></a> :
+                            <CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet>
+                        }
+                    </>}
+                </TabbedCardTab>
+            */}
+        </Access>
 
         <JobFolders
             jobId={job.id}
@@ -896,60 +947,6 @@ const RunningContent: React.FunctionComponent<{
                     windows={[JobViz.WidgetWindow.WidgetWindowMain, JobViz.WidgetWindow.WidgetWindowAux1, JobViz.WidgetWindow.WidgetWindowAux2]}
                     tabsOnly={true}
                 />
-
-                {!sshAccess ? null :
-                    <TabbedCardTab icon={"heroKey"} name={"SSH"}>
-                        {sshAccess.success ? null : <Warning>
-                            SSH was not configured successfully!
-                        </Warning>}
-                        {!sshAccess.message ? null : <>{sshAccess.message}</>}
-                        {!sshAccess.command ? null : <>
-                            {sshUrl != null ?
-                                <a href={sshUrl}><CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet></a> :
-                                <CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet>
-                            }
-                        </>}
-                    </TabbedCardTab>
-                }
-
-                {!supportsPeers || peers.length === 0 ? null :
-                    <TabbedCardTab icon={"heroServerStack"} name={`Connected jobs (${peers.length})`}>
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
-                                    <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
-                                </TableRow>
-                            </TableHeader>
-                            <tbody>
-                                {peers.map(it =>
-                                    <TableRow key={it.jobId}>
-                                        <TableCell textAlign="left" width={"120px"}>
-                                            <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
-                                                {it.jobId}
-                                                {" "}
-                                                <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
-                                            </Link>
-                                        </TableCell>
-
-                                        <TableCell textAlign="left">
-                                            <code><Truncate width={1}>{it.hostname}</Truncate></code>
-                                        </TableCell>
-                                    </TableRow>
-                                )}
-                            </tbody>
-                        </Table>
-                    </TabbedCardTab>
-                }
-
-                {ingresses.length === 0 ? null :
-                    <TabbedCardTab icon={"heroGlobeEuropeAfrica"} name={`Links (${ingresses.length})`}>
-                        This job is publicly available through:
-                        <ul style={{paddingLeft: "2em"}}>
-                            {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
-                        </ul>
-                    </TabbedCardTab>
-                }
             </StandardPanelBody>
         </TabbedCard>
 
