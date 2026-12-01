@@ -911,7 +911,7 @@ func accountingUpgradeFlow(tx *db.Transaction, bundle *accountingUpgradeBundle) 
 			}
 			accountingUpgradeCheck(tx, bundle)
 			lInternalTransitionAllocations(bucket, bundle.CapturedAt, false)
-			lInternalRerouteCapacityUsage(bucket, bundle.CapturedAt)
+			lInternalRerouteCapacityUsage(bucket, bundle.CapturedAt, ids)
 		} else {
 			for _, wallet := range bucket.WalletsById {
 				before := wallet.LocalUsage
