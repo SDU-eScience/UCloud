@@ -2,15 +2,16 @@ package command
 
 func CommandTree() map[string]*CommandNode {
 	k8s := k8sCommandTree()
+	jobs := jobCommandTree()
+	vms := vmCommandTree()
 	return map[string]*CommandNode{
-		"app":             commandRoute("app", AppCommands),
 		"workspace":       commandRoute("workspace", WorkspaceCommands),
 		"environment":     commandRoute("environment", EnvironmentCommands),
 		"ssh-key":         commandRoute("ssh-key", SSHKeyCommands),
-		"job":             commandRoute("job", JobCommands),
+		"job":             jobs,
 		"k8s":             k8s,
 		"k8s-clusters":    k8s,
-		"vm":              commandRoute("vm", VMCommands),
+		"vm":              vms,
 		"connect":         commandRoute("connect", ConnectCommands),
 		"shell":           commandRoute("shell", ShellCommands),
 		"public-ip":       commandRoute("public-ip", PublicIPCommands),

@@ -60,15 +60,29 @@ type VMMachineTypeCommand struct {
 	Workspace string `flag:"workspace" usage:"Workspace"`
 }
 
-var VMCommands = map[string]CommandFunc{
-	"list":         func() Command { return &VMListCommand{} },
-	"get":          func() Command { return &VMGetCommand{} },
-	"delete":       func() Command { return &VMDeleteCommand{} },
-	"shell":        func() Command { return &VMShellCommand{} },
-	"create":       func() Command { return &VMCreateCommand{} },
-	"stop":         func() Command { return &VMStopCommand{} },
-	"start":        func() Command { return &VMStartCommand{} },
-	"machine-type": func() Command { return &VMMachineTypeCommand{} },
+func vmCommandTree() *CommandNode {
+	return commandGroup(map[string]*CommandNode{
+		"list":         commandLeaf(func() Command { return &VMListCommand{} }),
+		"get":          commandLeaf(func() Command { return &VMGetCommand{} }),
+		"delete":       commandLeaf(func() Command { return &VMDeleteCommand{} }),
+		"shell":        commandLeaf(func() Command { return &VMShellCommand{} }),
+		"create":       commandLeaf(func() Command { return &VMCreateCommand{} }),
+		"stop":         commandLeaf(func() Command { return &VMStopCommand{} }),
+		"start":        commandLeaf(func() Command { return &VMStartCommand{} }),
+		"machine-type": commandLeaf(func() Command { return &VMMachineTypeCommand{} }),
+		"app":          vMAppCommandGroup(),
+	})
+}
+
+func vMAppCommandGroup() *CommandNode {
+	return commandGroup(map[string]*CommandNode{
+		"get": commandLeaf(func() Command {
+			return &AppVMGetCommand{}
+		}),
+		"list": commandLeaf(func() Command {
+			return &AppVMListCommand{}
+		}),
+	})
 }
 
 func (c *VMListCommand) Execute() error {

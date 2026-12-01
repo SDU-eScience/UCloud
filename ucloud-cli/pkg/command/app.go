@@ -9,28 +9,34 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/shared"
 )
 
-type AppListCommand struct {
+type AppJobListCommand struct {
 	Category string `flag:"category" usage:"Application category"`
 }
+type AppVMListCommand struct {
+	Category string `flag:"category" usage:"Application category"`
+}
+type CategoryTypeSupport string
+
+const (
+	CategoryTypeJob CategoryTypeSupport = "JOB"
+	CategoryTypeVM  CategoryTypeSupport = "VM"
+)
 
 type AppCategoriesCommand struct{}
 type AppSearchCommand struct {
 	Query string `positional:"query" usage:"Search query"`
 }
 
-type AppGetCommand struct {
-	Application string `positional:"application" usage:"Application name" required:"true"`
+type AppJobGetCommand struct {
+	Application string `positional:"application" usage:"Application flavor name" required:"true"`
+	Verbose     bool   `flag:"verbose" usage:"Show verbose output"`
+}
+type AppVMGetCommand struct {
+	Application string `positional:"application" usage:"Application flavor name" required:"true"`
 	Verbose     bool   `flag:"verbose" usage:"Show verbose output"`
 }
 
-var AppCommands = map[string]CommandFunc{
-	"categories": func() Command { return &AppCategoriesCommand{} },
-	"list":       func() Command { return &AppListCommand{} },
-	"search":     func() Command { return &AppSearchCommand{} },
-	"get":        func() Command { return &AppGetCommand{} },
-}
-
-func retrieveAppCategories() (map[string]orcapi.ApplicationCategory, error) {
+func retrieveAppCategories(categorySupport CategoryTypeSupport) (map[string]orcapi.ApplicationCategory, error) {
 	categories := make(map[string]orcapi.ApplicationCategory)
 
 	result, httpErr := orcapi.AppsBrowseStudioCategories.Invoke(orcapi.AppCatalogBrowseStudioCategoriesRequest{})
@@ -39,14 +45,18 @@ func retrieveAppCategories() (map[string]orcapi.ApplicationCategory, error) {
 	}
 	for _, category := range result.Items {
 		repoName := shared.RepositoryProjectName(category.Specification.Title)
-		categories[repoName] = category
+		if categorySupport == CategoryTypeVM && repoName == "virtual-machines" {
+			categories[repoName] = category
+		} else if categorySupport == CategoryTypeJob && repoName != "virtual-machines" {
+			categories[repoName] = category
+		}
 	}
 	return categories, nil
 }
 
 func (c AppCategoriesCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	categories, err := retrieveAppCategories()
+	categories, err := retrieveAppCategories(CategoryTypeJob)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve app categories: %s", err)
 	}
@@ -60,8 +70,8 @@ func (c AppCategoriesCommand) Execute() error {
 	t.Print()
 	return nil
 }
-func retrieveApps(category string, appName string) (map[string]orcapi.ApplicationCategory, *orcapi.Application, error) {
-	categories, err := retrieveAppCategories()
+func retrieveApps(category string, appName string, categorySupport CategoryTypeSupport) (map[string]orcapi.ApplicationCategory, *orcapi.Application, error) {
+	categories, err := retrieveAppCategories(categorySupport)
 	if err != nil {
 		return map[string]orcapi.ApplicationCategory{}, nil, fmt.Errorf("failed to retrieve app categories: %s", err)
 	}
@@ -144,29 +154,46 @@ func findAppInGroup(v orcapi.ApplicationCategory, nameVersion []string) *orcapi.
 	}
 	return nil
 }
-
-func (c AppListCommand) Execute() error {
+func (c AppVMListCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	categories, _, err := retrieveApps(c.Category, "")
+	categories, _, err := retrieveApps(c.Category, "", CategoryTypeVM)
 	if err != nil {
 		return err
 	}
 	if c.Category != "" {
 		fmt.Printf("Applications in category %s\n", c.Category)
 	}
+	printCategories(categories)
+	return nil
+}
+func (c AppJobListCommand) Execute() error {
+	shared.InitializeUCloudClient()
+	categories, _, err := retrieveApps(c.Category, "", CategoryTypeJob)
+	if err != nil {
+		return err
+	}
+	if c.Category != "" {
+		fmt.Printf("Applications in category %s\n", c.Category)
+	}
+	printCategories(categories)
+	return nil
+}
+
+func printCategories(categories map[string]orcapi.ApplicationCategory) {
 	t := termio.Table{}
 	t.AppendHeader("Flavor")
+	t.AppendHeader("Category")
 	t.AppendHeader("Title")
 	t.AppendHeader("Description")
-	for _, v := range categories {
+	for cat, v := range categories {
 		for _, group := range v.Status.Groups {
 			t.Cell("%v", group.Specification.DefaultFlavor)
+			t.Cell("%v", cat)
 			t.Cell("%v", group.Specification.Title)
 			t.Cell("%v", group.Specification.Description)
 		}
 	}
 	t.Print()
-	return nil
 }
 
 func searchForApp(query string) ([]orcapi.Application, error) {
@@ -186,52 +213,69 @@ func (c AppSearchCommand) Execute() error {
 		return err
 	}
 	t := termio.Table{}
+	t.AppendHeader("Flavor")
 	t.AppendHeader("Title")
 	t.AppendHeader("Description")
-	t.AppendHeader("Flavor")
 	t.AppendHeader("Version")
 	for _, app := range apps {
+		t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(""))
 		t.Cell("%v", app.Metadata.Title)
 		t.Cell("%v", app.Metadata.Description)
-		t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(""))
 		t.Cell("%v", app.Metadata.Version)
 	}
 	t.Print()
 	return nil
 }
 
-func (c AppGetCommand) Execute() error {
+func getAppByCategorySupport(categorySupport CategoryTypeSupport, category string, appFlavorName string, verbose bool) error {
 	shared.InitializeUCloudClient()
-	_, found, err := retrieveApps("", c.Application)
+	_, found, err := retrieveApps("", appFlavorName, categorySupport)
 	if err != nil {
 		return err
 	}
 	if found == nil {
-		return fmt.Errorf("application %s not found", c.Application)
+		return fmt.Errorf("application flavor %s not found", appFlavorName)
 	}
-	nameVersion := strings.Split(c.Application, ":")
+	nameVersion := strings.Split(appFlavorName, ":")
 	hasVersion := len(nameVersion) > 1
 	versionHeader := "Version"
 	if !hasVersion {
 		versionHeader = "Latests version"
 	}
+	err2, done := printApp(appFlavorName, versionHeader, found, hasVersion, nameVersion, verbose)
+	if done {
+		return err2
+	}
+
+	return nil
+}
+
+func (c AppVMGetCommand) Execute() error {
+	return getAppByCategorySupport(CategoryTypeVM, "", c.Application, c.Verbose)
+}
+
+func (c AppJobGetCommand) Execute() error {
+	return getAppByCategorySupport(CategoryTypeJob, "", c.Application, c.Verbose)
+}
+
+func printApp(flavor string, versionHeader string, found *orcapi.Application, hasVersion bool, nameVersion []string, verbose bool) (error, bool) {
 	t := termio.Table{}
+	t.AppendHeader("Flavor")
 	t.AppendHeader("Title")
 	t.AppendHeader("Description")
-	t.AppendHeader("Flavor")
 	t.AppendHeader(versionHeader)
-	if c.Verbose {
+	if verbose {
 		t.AppendHeader("Versions")
 	}
+	t.Cell("%v", found.Metadata.FlavorName.GetOrDefault(flavor))
 	t.Cell("%v", found.Metadata.Title)
 	t.Cell("%v", found.Metadata.Description)
-	t.Cell("%v", found.Metadata.FlavorName.GetOrDefault(""))
 	if hasVersion {
 		t.Cell("%v", nameVersion[1])
 	} else {
 		t.Cell("%v", found.Metadata.Version)
 	}
-	if c.Verbose {
+	if verbose {
 		versionsSupported := strings.Join(found.Versions, "\n")
 		t.Cell("%v", versionsSupported)
 	}
@@ -239,7 +283,7 @@ func (c AppGetCommand) Execute() error {
 
 	if len(found.Invocation.Parameters) == 0 {
 		fmt.Println("\nParameters: none")
-		return nil
+		return nil, true
 	}
 
 	fmt.Println("\nParameters:")
@@ -267,7 +311,5 @@ func (c AppGetCommand) Execute() error {
 		pt.Cell("%v", param.Description)
 	}
 	pt.Print()
-
-	return nil
-
+	return nil, false
 }
