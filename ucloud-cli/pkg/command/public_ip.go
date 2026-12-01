@@ -56,6 +56,7 @@ type PortRange struct {
 
 var PublicIPCommands = map[string]CommandFunc{
 	"list":     func() Command { return &PublicIPListCommand{} },
+	"ls":       func() Command { return &PublicIPListCommand{} },
 	"get":      func() Command { return &PublicIPGetCommand{} },
 	"delete":   func() Command { return &PublicIPDeleteCommand{} },
 	"create":   func() Command { return &PublicIPCreateCommand{} },
@@ -177,7 +178,8 @@ func findPublicIpByIpRange(ips []string, publicIps []orcapi.PublicIp) ([]orcapi.
 	return nil, fmt.Errorf("no public ip found")
 }
 
-func findPublicIpByIds(ids []string, publicIps []orcapi.PublicIp) ([]orcapi.PublicIp, error) {	foundPublicIps := make([]orcapi.PublicIp, 0)
+func findPublicIpByIds(ids []string, publicIps []orcapi.PublicIp) ([]orcapi.PublicIp, error) {
+	foundPublicIps := make([]orcapi.PublicIp, 0)
 	notFound := make([]string, 0)
 	for _, id := range ids {
 		found := false

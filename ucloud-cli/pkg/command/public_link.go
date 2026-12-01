@@ -40,6 +40,7 @@ type PublicLinkDeleteCommand struct {
 
 var PublicLinkCommands = map[string]CommandFunc{
 	"list": func() Command { return &PublicLinkListCommand{} },
+	"ls":   func() Command { return &PublicLinkListCommand{} },
 	"get":  func() Command { return &PublicLinkGetCommand{} },
 	"create": func() Command {
 		return &PublicLinkCreateCommand{}

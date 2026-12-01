@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestComputeProductCommand(t *testing.T) {
-	input := []string{"compute", "products", "--provider", "ucloud"}
+	input := []string{"job", "machine-type", "--provider", "ucloud"}
 
 	cmd, err := Parse(input)
 
@@ -248,7 +248,7 @@ func TestEnvironmentList(t *testing.T) {
 }
 
 func TestJobCreateParams(t *testing.T) {
-	input := []string{"job", "create", "--app", "terminal-ubuntu", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
+	input := []string{"job", "create", "terminal-ubuntu", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -280,7 +280,7 @@ func TestJobListAllFlags(t *testing.T) {
 func TestJobCreateWithVersion(t *testing.T) {
 	input := []string{
 		"job", "create",
-		"--app", "terminal-almalinux:Jan2026",
+		"terminal-almalinux:Jan2026",
 		"--workspace", "test-workspace",
 		"--name", "test-job",
 	}
@@ -299,8 +299,8 @@ func TestJobCreateWithProviderProduct(t *testing.T) {
 	productStr := fmt.Sprintf("k8s/%s", computeProduct.Name)
 	input := []string{
 		"job", "create",
-		"--app", "terminal-almalinux",
-		"--product", productStr,
+		"terminal-almalinux",
+		"--machine", productStr,
 		"--folder", "/5/",
 		"--workspace", "test-workspace",
 		"--name", "test-job",
@@ -332,8 +332,8 @@ func TestJobCreateWithPublicLink(t *testing.T) {
 	fullLink := fmt.Sprintf("k8s-%s.%s", link, "localhost.direct")
 	input = []string{
 		"job", "create",
-		"--app", "terminal-almalinux",
-		"--product", productStr,
+		"terminal-almalinux",
+		"--machine", productStr,
 		"--workspace", "test-workspace",
 		"--public-link", fullLink,
 		"--name", "test-job",
@@ -352,8 +352,8 @@ func TestJobCreateWithInvalidPublicLink(t *testing.T) {
 	productStr := fmt.Sprintf("k8s/%s", computeProduct.Name)
 	input := []string{
 		"job", "create",
-		"--app", "terminal-almalinux",
-		"--product", productStr,
+		"terminal-almalinux",
+		"--machine", productStr,
 		"--workspace", "test-workspace",
 		"--public-link", "no-such-link-exists",
 		"--name", "test-invalid-public-link-job",
@@ -376,7 +376,7 @@ func createTestJobWithFolder(t *testing.T, name string, folder string) string {
 	}
 	input := []string{
 		"job", "create",
-		"--app", "terminal-ubuntu",
+		"terminal-ubuntu",
 		"--workspace", "test-workspace",
 		"--name", name,
 		"--duration", "1h30m",
@@ -581,7 +581,7 @@ func TestCompletion(t *testing.T) {
 }
 
 func TestAppList(t *testing.T) {
-	input := []string{"app", "list", "--category", "slurm-hpc"}
+	input := []string{"job", "app", "ls", "--category", "slurm-hpc"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -590,7 +590,7 @@ func TestAppList(t *testing.T) {
 }
 
 func TestAppCategories(t *testing.T) {
-	input := []string{"app", "categories"}
+	input := []string{"job", "app", "categories"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -599,7 +599,7 @@ func TestAppCategories(t *testing.T) {
 }
 
 func TestAppSearch(t *testing.T) {
-	input := []string{"app", "search"}
+	input := []string{"job", "app", "search"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -608,7 +608,7 @@ func TestAppSearch(t *testing.T) {
 }
 
 func TestAppGet(t *testing.T) {
-	input := []string{"app", "get", "coder"}
+	input := []string{"job", "app", "get", "coder"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -617,7 +617,7 @@ func TestAppGet(t *testing.T) {
 }
 
 func TestComputeProducts(t *testing.T) {
-	input := []string{"compute", "products", "--provider", "k8s", "--verbose"}
+	input := []string{"job", "machine-type", "--provider", "k8s"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)

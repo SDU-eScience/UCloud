@@ -29,9 +29,8 @@ func JobAppCommandGroup() *CommandNode {
 		"categories": commandLeaf(func() Command {
 			return &AppCategoriesCommand{}
 		}),
-		"list": commandLeaf(func() Command {
-			return &AppJobListCommand{}
-		}),
+		"list": commandLeaf(func() Command { return &AppJobListCommand{} }),
+		"ls":   commandLeaf(func() Command { return &AppJobListCommand{} }),
 	})
 }
 
@@ -47,7 +46,7 @@ type JobListCommand struct {
 	Provider  string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
-	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)" required:"true"`
+	App        string            `positional:"app" usage:"Application name (use name:version to pin a version)" required:"true"`
 	Machine    string            `flag:"machine" usage:"Product name"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
@@ -130,6 +129,7 @@ func jobCommandTree() *CommandNode {
 		"search":       commandLeaf(func() Command { return &JobSearchCommand{} }),
 		"extend":       commandLeaf(func() Command { return &JobExtendCommand{} }),
 		"list":         commandLeaf(func() Command { return &JobListCommand{} }),
+		"ls":           commandLeaf(func() Command { return &JobListCommand{} }), // alias for "list"
 		"get":          commandLeaf(func() Command { return &JobGetCommand{} }),
 		"create":       commandLeaf(func() Command { return &JobCreateCommand{} }),
 		"terminate":    commandLeaf(func() Command { return &JobTerminateCommand{} }),
@@ -143,26 +143,6 @@ func jobCommandTree() *CommandNode {
 		"app":          JobAppCommandGroup(),
 	})
 }
-
-//var JobCommands = map[string]CommandFunc{
-//	"rename":    func() Command { return &JobRenameCommand{} },
-//	"search":    func() Command { return &JobSearchCommand{} },
-//	"extend":    func() Command { return &JobExtendCommand{} },
-//	"list":      func() Command { return &JobListCommand{} },
-//	"get":       func() Command { return &JobGetCommand{} },
-//	"create":    func() Command { return &JobCreateCommand{} },
-//	"terminate": func() Command { return &JobTerminateCommand{} },
-//	"resume":    func() Command { return &JobResumeCommand{} },
-//	// Attach and detach
-//	"attach": func() Command { return &JobAttachCommand{} },
-//	"detach": func() Command { return &JobDetachCommand{} },
-//	// Interactive commands
-//	"open":         func() Command { return &JobOpenCommand{} },
-//	"shell":        func() Command { return &JobShellCommand{} },
-//	"logs":         func() Command { return &JobLogsCommand{} },
-//	"machine-type": func() Command { return &JobMachineTypeCommand{} },
-//	"app":          JobAppCommandGroup(),
-//}
 
 func (c *JobCreateCommand) HelpNotes() []string {
 	return []string{
