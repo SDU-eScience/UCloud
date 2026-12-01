@@ -222,7 +222,12 @@ func PrintEnvironments(cfg *Config) {
 	for name, env := range cfg.Environments {
 		t.Cell("%v", name)
 		t.Cell("%v", env.URL)
-		t.Cell("%v", env.TokenRef != "")
+		if env.TokenRef == "" {
+			t.Cell("No")
+		} else {
+			t.Cell("Yes")
+
+		}
 	}
 	t.Print()
 }

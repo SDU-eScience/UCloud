@@ -28,6 +28,7 @@ type WorkspaceCreateCommand struct {
 
 var WorkspaceCommands = map[string]CommandFunc{
 	"list":   func() Command { return &WorkspaceListCommand{} },
+	"ls":     func() Command { return &WorkspaceListCommand{} },
 	"use":    func() Command { return &WorkspaceUseCommand{} },
 	"get":    func() Command { return &WorkspaceGetCommand{} },
 	"rename": func() Command { return &WorkspaceRenameCommand{} },

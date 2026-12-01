@@ -41,6 +41,7 @@ type PrivateNetworkMembersCommand struct {
 
 var PrivateNetworkCommands = map[string]CommandFunc{
 	"list":    func() Command { return &PrivateNetworkListCommand{} },
+	"ls":      func() Command { return &PrivateNetworkListCommand{} },
 	"create":  func() Command { return &PrivateNetworkCreateCommand{} },
 	"get":     func() Command { return &PrivateNetworkGetCommand{} },
 	"delete":  func() Command { return &PrivateNetworkDeleteCommand{} },

@@ -82,6 +82,9 @@ func vMAppCommandGroup() *CommandNode {
 		"list": commandLeaf(func() Command {
 			return &AppVMListCommand{}
 		}),
+		"ls": commandLeaf(func() Command {
+			return &AppVMListCommand{}
+		}),
 	})
 }
 

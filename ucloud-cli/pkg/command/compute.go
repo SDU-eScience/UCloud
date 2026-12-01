@@ -20,10 +20,6 @@ const (
 	MachineTypeSupportVM  MachineTypeSupport = "VM"
 )
 
-var ComputeCommands = map[string]CommandFunc{
-	"products": func() Command { return &ComputeProductsCommand{} },
-}
-
 func printMachineTypeDetails(t *termio.Table, p orcapi.ResolvedSupport[orcapi.JobSupport]) {
 
 	queueStatus := p.Support.QueueStatus.GetOrDefault("Unknown")
