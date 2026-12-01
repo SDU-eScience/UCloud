@@ -14,21 +14,21 @@ import {usePrettyFilePath} from "@/Files/FilePath";
 import {VirtualMachineRestartReminder} from "./VirtualMachineRestartReminder";
 import {IconButton} from "@/ui-components/IconButton";
 
-type VmFolder = compute.AppParameterValueNS.File;
+type Folder = compute.AppParameterValueNS.File;
 
 export const JobFolders: React.FunctionComponent<{
     jobId: string;
     providerId: string;
     parameters?: Record<string, compute.AppParameterValue>;
     resources?: compute.AppParameterValue[];
-    onFolderAdded?: (newFolders: VmFolder[], addedFolder: VmFolder) => Promise<void> | void;
-    onFolderRemoved?: (newFolders: VmFolder[], removedFolder: VmFolder) => Promise<void> | void;
+    onFolderAdded?: (newFolders: Folder[], addedFolder: Folder) => Promise<void> | void;
+    onFolderRemoved?: (newFolders: Folder[], removedFolder: Folder) => Promise<void> | void;
     showRestartIndicator?: boolean;
     onRestartRequested?: () => void;
     readonly?: boolean;
 }> = ({jobId, providerId, parameters, resources, onFolderAdded, onFolderRemoved, showRestartIndicator, onRestartRequested, readonly}) => {
     const initialFolders = useMemo(() => extractFolders(parameters, resources), [parameters, resources]);
-    const [folders, setFolders] = useState<VmFolder[]>(initialFolders);
+    const [folders, setFolders] = useState<Folder[]>(initialFolders);
 
     useEffect(() => {
         setFolders(initialFolders);
@@ -91,7 +91,7 @@ export const JobFolders: React.FunctionComponent<{
         };
 
         const onSelectFolder = (file: UFile) => {
-            const addedFolder: VmFolder = {
+            const addedFolder: Folder = {
                 type: "file",
                 path: normalize(file.id),
                 readOnly: false,
@@ -184,8 +184,8 @@ const FolderRow: React.FunctionComponent<{
     </div>;
 }
 
-function extractFolders(parameters?: Record<string, compute.AppParameterValue>, resources?: compute.AppParameterValue[]): VmFolder[] {
-    return Object.values(parameters ?? {}).concat(resources ?? []).filter((value): value is VmFolder => value?.type === "file");
+function extractFolders(parameters?: Record<string, compute.AppParameterValue>, resources?: compute.AppParameterValue[]): Folder[] {
+    return Object.values(parameters ?? {}).concat(resources ?? []).filter((value): value is Folder => value?.type === "file");
 }
 
 const VmFoldersBody = injectStyle("vm-folders-body", k => `

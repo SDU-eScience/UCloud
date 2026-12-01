@@ -39,7 +39,7 @@ import {getProviderTitle} from "@/Providers/ProviderTitle";
 import {classConcat, injectStyle, makeKeyframe, unbox} from "@/Unstyled";
 import {ButtonClass} from "@/ui-components/Button";
 import FileBrowse from "@/Files/FileBrowse";
-import {LogOutput} from "@/UtilityComponents";
+import {addStandardDialog, LogOutput} from "@/UtilityComponents";
 import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import {useScrollToBottom} from "@/ui-components/ScrollToBottom";
@@ -370,23 +370,9 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
             <div className={VmContentGrid}>
                 {!job || !status ? null : (<>
                     <SystemInformation job={job} streamProperties={{}} />
-                    {(status.state === "IN_QUEUE" || status.state === "SUSPENDED") ? (
-                        <TabbedCard>
-                            <TabbedCardTab icon={"id"} name={""}>
-                                <Flex flexDirection={"row"} flexWrap={"wrap"} className={"header"}>
-                                    <div className={"fake-logo"} />
-                                    <div className={"header-text"}>
-                                        <InQueueText job={job} state={status.state ?? "IN_QUEUE"} />
-                                    </div>
-                                </Flex>
-
-                                <div className={Content}>
-                                    <TitledCard>
-                                        <ProviderUpdates key={job.id} job={job} state={jobUpdateState} addOverflow={true} />
-                                    </TitledCard>
-                                </div>
-                            </TabbedCardTab>
-                        </TabbedCard>) : null}
+                    {status.state === "IN_QUEUE" ? (
+                        <QueueContent job={job} jobUpdateState={jobUpdateState} />
+                    ): null}
 
                     {status.state === "RUNNING" ?
                         <RunningContent
@@ -405,6 +391,14 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
 
     if (props.embedded) return main;
     return <MainContainer main={main} />;
+}
+
+function QueueContent({ job }: { job: Job;  jobUpdateState}) {
+    return <TabbedCard>
+        <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
+            <ProviderUpdates key={job.id} job={job} state={jobUpdateState} addOverflow={true} />
+        </TabbedCardTab>
+    </TabbedCard>
 }
 
 const CompletedContent: React.FunctionComponent<{
@@ -829,8 +823,6 @@ const RunningContent: React.FunctionComponent<{
             return null;
         }
     }, [job.id, job.updates.length]);
-
-    console.log(sshAccess)
 
     const ingresses = job.specification.resources?.filter(it => it.type === "ingress") ?? [];
     const peers = job.specification.resources?.filter(it => it.type === "peer") ?? [];
@@ -1399,18 +1391,44 @@ const CancelButton: React.FunctionComponent<{
     state: JobState,
 }> = ({job, state}) => {
     const [loading, invokeCommand] = useCloudCommand();
-    const onCancel = useCallback(async () => {
+    const onTerminate = useCallback(async () => {
         if (!loading) {
             await invokeCommand(JobsApi.terminate(bulkRequestOf({id: job.id})));
         }
     }, [loading, job.id]);
 
+    const confirmTermination = useCallback(() => {
+        if (state !== "IN_QUEUE") {
+            // Stop
+            addStandardDialog({
+                title: "Cancel reservation?",
+                message: "This will remove the job reservation from the queue.",
+                confirmText: "Cancel",
+                cancelText: "Dismiss",
+                confirmButtonColor: "errorMain",
+                cancelButtonColor: "secondaryMain",
+                onConfirm: onTerminate,
+            });
+        } else {
+            // Cancel
+            addStandardDialog({
+                title: "Stop application?",
+                message: "The current job will be terminated and cannot be resumed.",
+                confirmText: "Stop",
+                cancelText: "Dismiss",
+                confirmButtonColor: "errorMain",
+                cancelButtonColor: "secondaryMain",
+                onConfirm: onTerminate,
+            });
+        }
+    }, []);
+
     if (isJobStateTerminal(state)) return null;
 
-    return <ConfirmationButton
-        color={"errorMain"} icon={"trash"} align="left" width={"120px"} onAction={onCancel} fullWidth={false}
-        actionText={state !== "IN_QUEUE" ? "Stop application" : "Cancel reservation"}
-    />;
+    return <Button color={"errorMain"} onClick={confirmTermination}>
+        <Icon name={"heroTrash"} mr="8px" />
+        {state !== "IN_QUEUE" ? "Stop application" : "Cancel reservation"}
+    </Button>;
 };
 
 const ProviderUpdates: React.FunctionComponent<{
