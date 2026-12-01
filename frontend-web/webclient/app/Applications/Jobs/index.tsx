@@ -1,7 +1,5 @@
 import * as UCloud from "@/UCloud";
-import {PropType, shortUUID} from "@/UtilityFunctions";
-import {compute} from "@/UCloud";
-import Job = compute.Job;
+import {PropType} from "@/UtilityFunctions";
 
 export type JobState = NonNullable<PropType<UCloud.compute.JobUpdate, "state">>;
 export type JobSortBy = NonNullable<PropType<UCloud.compute.JobsBrowseRequest, "sortBy">>;
@@ -30,15 +28,3 @@ export const stateToTitle = (state: JobState): string => {
             return "Unknown";
     }
 };
-
-export function jobTitle(job: Job): string {
-    return job.specification.name ?? shortUUID(job.id)
-}
-
-export function jobAppTitle(job: Job): string {
-    return job.specification.resolvedApplication?.metadata?.title ?? job.specification.application.name;
-}
-
-export function jobAppVersion(job: Job): string {
-    return job.specification.application.version;
-}
