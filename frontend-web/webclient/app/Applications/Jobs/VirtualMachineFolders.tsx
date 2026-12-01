@@ -16,7 +16,7 @@ import {IconButton} from "@/ui-components/IconButton";
 
 type VmFolder = compute.AppParameterValueNS.File;
 
-export const VirtualMachineFolders: React.FunctionComponent<{
+export const JobFolders: React.FunctionComponent<{
     jobId: string;
     providerId: string;
     parameters?: Record<string, compute.AppParameterValue>;
@@ -25,7 +25,8 @@ export const VirtualMachineFolders: React.FunctionComponent<{
     onFolderRemoved?: (newFolders: VmFolder[], removedFolder: VmFolder) => Promise<void> | void;
     showRestartIndicator?: boolean;
     onRestartRequested?: () => void;
-}> = ({jobId, providerId, parameters, resources, onFolderAdded, onFolderRemoved, showRestartIndicator, onRestartRequested}) => {
+    readonly?: boolean;
+}> = ({jobId, providerId, parameters, resources, onFolderAdded, onFolderRemoved, showRestartIndicator, onRestartRequested, readonly}) => {
     const initialFolders = useMemo(() => extractFolders(parameters, resources), [parameters, resources]);
     const [folders, setFolders] = useState<VmFolder[]>(initialFolders);
 
@@ -146,7 +147,7 @@ export const VirtualMachineFolders: React.FunctionComponent<{
                     />
                 )}
 
-                <IconButton tooltip={"Attach folder"} onClick={openFolderSelector} icon={"heroPlus"} />
+                {readonly ? null : <IconButton tooltip={"Attach folder"} onClick={openFolderSelector} icon={"heroPlus"} />}
             </div>
         }
     >
@@ -160,6 +161,7 @@ export const VirtualMachineFolders: React.FunctionComponent<{
                             key={`${folder.path}-${idx}`}
                             folder={folder}
                             onRemoveFolder={() => onRemoveFolder(idx)}
+                            readonly
                         />)}
                     </div>
                 )}
@@ -170,14 +172,15 @@ export const VirtualMachineFolders: React.FunctionComponent<{
 
 const FolderRow: React.FunctionComponent<{
     folder: compute.AppParameterValueNS.File;
-    onRemoveFolder: () => void;
-}> = ({folder, onRemoveFolder}) => {
+    onRemoveFolder?: () => void;
+    readonly?: boolean;
+}> = ({folder, onRemoveFolder, readonly}) => {
     const path = usePrettyFilePath(folder.path);
 
     return <div className={VmFolderRow} >
         <Icon name={"ftFolder"} size={"24px"} color={"FtFolderColor"} color2={"FtFolderColor2"} />
         <div className={VmFolderPath} title={path}>{path}</div>
-        <IconButton tooltip={"Remove folder"} onClick={onRemoveFolder} icon={"heroMinus"} />
+        {readonly ? null : <IconButton tooltip={"Remove folder"} onClick={onRemoveFolder} icon={"heroMinus"} />}
     </div>;
 }
 

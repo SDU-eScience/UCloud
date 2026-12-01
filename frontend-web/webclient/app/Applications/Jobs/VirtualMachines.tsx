@@ -22,7 +22,7 @@ import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import {addStandardDialog} from "@/UtilityComponents";
 import {SafeLogo} from "@/Applications/AppToolLogo";
 import {RichSelect} from "@/ui-components/RichSelect";
-import {VirtualMachineFolders} from "./VirtualMachineFolders";
+import {JobFolders} from "./VirtualMachineFolders";
 import {BulkResponse, compute} from "@/UCloud";
 import {format} from "date-fns";
 import * as JobViz from "@/Applications/Jobs/JobViz";
@@ -767,56 +767,29 @@ export const VirtualMachineStatus: React.FunctionComponent<{
 
         <div className={VmContentGrid}>
             {!showRuntimePanels ? null : (<>
-                <Access rightControls={!hasPendingAccessRestart ? undefined : (
-                    <VirtualMachineRestartReminder
-                        tooltip="Restart the machine for changes to take effect"
-                        ariaLabel="Restart required for changes"
-                        onClick={confirmRestart}
-                    />
-                )}>
-                    <dt>SSH access</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <code
-                            style={{cursor: "pointer"}}
-                            onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
-                            title={sshCommand ?? undefined}
-                        >
-                            {sshCommand ?? "Not announced by provider yet"}
-                        </code>
-                        <IconButton
-                            tooltip={"Copy to clipboard"}
-                            onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
-                            icon={"heroDocumentDuplicate"}
+                <Access
+                    sshAccess={{
+                        message: sshCommand ? "" : "Not announced by provider yet",
+                        command: sshCommand,
+                        success: !!sshCommand
+                    }}
+                    rightControls={!hasPendingAccessRestart ? undefined : (
+                        <VirtualMachineRestartReminder
+                            tooltip="Restart the machine for changes to take effect"
+                            ariaLabel="Restart required for changes"
+                            onClick={confirmRestart}
                         />
-                    </dd>
-
-                    <dt>Public links</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{accessIngresses.length > 0 ? accessIngresses.length : "None"}</span>
-                        <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("ingress");
-                        }} icon={"heroWrenchScrewdriver"} />
-                    </dd>
-
-                    <dt>Public IPs</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{accessPublicIps.length > 0 ? accessPublicIps.length : "None"}</span>
-                        <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("network");
-                        }} icon={"heroWrenchScrewdriver"} />
-                    </dd>
-
-                    <dt>Connected networks</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{accessPrivateNetworks.length > 0 ? accessPrivateNetworks.length : "None"}</span>
-                        <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("networks");
-                        }} icon={"heroWrenchScrewdriver"} />
-                    </dd>
-                </Access>
+                    )}
+                    resources={{
+                        ingresses: accessIngresses,
+                        publicIps: accessPublicIps,
+                        privateNetworks: accessPrivateNetworks,
+                        setAccessDialog,
+                    }}
+                />
 
                 <SystemInformation job={job} streamProperties={streamProperties} />
-                <VirtualMachineFolders
+                <JobFolders
                     jobId={job.id}
                     providerId={job.specification.product.provider}
                     parameters={job.specification.parameters}
@@ -1476,17 +1449,83 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
     </div>
 }
 
-function Access({children, rightControls}: React.PropsWithChildren<{rightControls: React.ReactNode}>): React.ReactNode {
+export function Access({
+    rightControls,
+    sshAccess,
+    resources
+}: {
+    sshAccess: ParsedSshAccess | null; rightControls: React.ReactNode; resources: {
+        ingresses: compute.AppParameterValueNS.Ingress[];
+        publicIps: compute.AppParameterValueNS.Network[];
+        privateNetworks: VmNetworkValue[];
+        setAccessDialog?: (arg: "ingress" | "network" | "networks") => void;
+    }
+}): React.ReactNode {
+    const {ingresses, setAccessDialog, publicIps, privateNetworks} = resources;
+
     return <TabbedCard
         style={{minHeight: "240px"}}
         rightControls={rightControls}
     >
         <TabbedCardTab icon="heroSignal" name="Access">
             <div className={VmTabBody}>
+                {sshAccess == null || sshAccess.success ? null : <Warning>
+                    SSH was not configured successfully!
+                </Warning>}
                 <div className={VmDetails}>
-                    {children}
+                    {sshAccess ? <>
+                        <dt>SSH access</dt>
+                        <dd className={VmDetailRowWithAction}>
+                            <code
+                                style={{cursor: "pointer"}}
+                                onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
+                                title={sshAccess.command ?? undefined}
+                            >
+                                {sshAccess.command}
+                            </code>
+                            <IconButton
+                                tooltip={"Copy to clipboard"}
+                                onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
+                                icon={"heroDocumentDuplicate"}
+                            />
+                        </dd>
+                        {sshAccess.message ? <>
+                            <dt></dt>
+                            <dd>{sshAccess.message}</dd>
+                        </> : null}
+                    </> : null}
+
+                    <dt>Public links</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
+                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("ingress");
+                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
+                    </dd>
+
+                    <dt>Public IPs</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
+                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("network");
+                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
+                    </dd>
+
+                    <dt>Connected networks</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
+                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("networks");
+                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
+                    </dd>
                 </div>
             </div>
         </TabbedCardTab>
     </TabbedCard>
+}
+
+export interface ParsedSshAccess {
+    success: boolean;
+    command: string | null;
+    message: string | null;
 }

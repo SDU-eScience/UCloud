@@ -7,15 +7,12 @@ import {isJobStateTerminal, JobState, stateToTitle} from "./index";
 import * as Heading from "@/ui-components/Heading";
 import {usePage} from "@/Navigation/Redux";
 import {displayErrorMessageOrDefault, shortUUID, timestampUnixMs, useEffectSkipMount} from "@/UtilityFunctions";
-import {SafeLogo} from "@/Applications/AppToolLogo";
 import {Box, Button, Card, ExternalLink, Flex, Icon, Link, Truncate} from "@/ui-components";
 import TitledCard from "@/ui-components/HighlightedCard";
-import {buildQueryString, getQueryParamOrElse} from "@/Utilities/URIUtilities";
-import {device, deviceBreakpoint} from "@/ui-components/Hide";
+import {buildQueryString} from "@/Utilities/URIUtilities";
+import {deviceBreakpoint} from "@/ui-components/Hide";
 import {Client, WSFactory} from "@/Authentication/HttpClientInstance";
 import {dateToString, dateToTimeOfDayString} from "@/Utilities/DateUtilities";
-import {MarginProps} from "styled-system";
-import {useProject} from "@/Project/cache";
 import {ConfirmationButton} from "@/ui-components/ConfirmationAction";
 import {pageV2Of} from "@/UtilityFunctions";
 import {bulkRequestOf} from "@/UtilityFunctions";
@@ -34,12 +31,11 @@ import {
 } from "@/UCloud/JobsApi";
 import {BulkResponse, PageV2, compute} from "@/UCloud";
 import {ResolvedSupport} from "@/UCloud/ResourceApi";
-import AppParameterValueNS = compute.AppParameterValueNS;
 import PublicLinkApi, {PublicLink} from "@/UCloud/PublicLinkApi";
 import {SillyParser} from "@/Utilities/SillyParser";
 import Warning from "@/ui-components/Warning";
 import Table, {TableCell, TableHeader, TableHeaderCell, TableRow} from "@/ui-components/Table";
-import {getProviderTitle, ProviderTitle} from "@/Providers/ProviderTitle";
+import {getProviderTitle} from "@/Providers/ProviderTitle";
 import {classConcat, injectStyle, makeKeyframe, unbox} from "@/Unstyled";
 import {ButtonClass} from "@/ui-components/Button";
 import FileBrowse from "@/Files/FileBrowse";
@@ -54,9 +50,10 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {JobHeader, SystemInformation, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
+import {Access, JobHeader, ParsedSshAccess, SystemInformation, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
+import { JobFolders } from "./VirtualMachineFolders";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -601,28 +598,6 @@ const InterfaceSelectorTrigger = injectStyle("interface-selector-trigger", k => 
     }
 `);
 
-const RunningInfoWrapper = injectStyle("running-info-wrapper", k => `
-    ${k} {
-        margin-top: 32px;
-        margin-bottom: 16px;
-        display: flex;
-        gap: 16px;
-        flex-wrap: wrap;
-    }
-
-    ${k} > * {
-        flex-basis: 300px;
-        flex-grow: 1;
-    }
-`);
-
-interface ParsedSshAccess {
-    success: boolean;
-    command: string | null;
-    message: string | null;
-    aauLegacy: boolean;
-}
-
 function parseUpdatesForAccess(updates: JobUpdate[]): ParsedSshAccess | null {
     for (let i = updates.length - 1; i >= 0; i--) {
         const status = updates[i].status;
@@ -631,16 +606,7 @@ function parseUpdatesForAccess(updates: JobUpdate[]): ParsedSshAccess | null {
         // NOTE(Dan): we need to split on the lines to deal with AAU OpenStack provider.
         const messages = status.split("\n");
         for (const message of messages) {
-            const aauPrefix = "SSH Access: ";
-            if (message.startsWith(aauPrefix)) {
-                // Legacy SSH access message from AAU OpenStack provider
-                return {
-                    success: true,
-                    command: message.substring(aauPrefix.length),
-                    message: null,
-                    aauLegacy: true,
-                };
-            } else if (message.startsWith("SSH:")) {
+            if (message.startsWith("SSH:")) {
                 // Standardized SSH access update
                 const parser = new SillyParser(message);
                 parser.consumeToken("SSH:");
@@ -669,7 +635,7 @@ function parseUpdatesForAccess(updates: JobUpdate[]): ParsedSshAccess | null {
                     }
                 }
 
-                return {success, command, message: sshMessage, aauLegacy: false};
+                return {success, command, message: sshMessage};
             }
         }
     }
@@ -847,7 +813,6 @@ const RunningContent: React.FunctionComponent<{
         (job.status.resolvedSupport! as ResolvedSupport<never, ComputeSupport>).support : undefined;
     const supportsExtension = isSupported(backendType, support, "timeExtension");
     const supportsLogs = isSupported(backendType, support, "logs");
-    const supportsSuspend = isSupported(backendType, support, "suspension");
     const supportsPeers = isSupported(backendType, support, "peers");
 
     const sshAccess: ParsedSshAccess | null = useMemo(() => {
@@ -864,6 +829,8 @@ const RunningContent: React.FunctionComponent<{
             return null;
         }
     }, [job.id, job.updates.length]);
+
+    console.log(sshAccess)
 
     const ingresses = job.specification.resources?.filter(it => it.type === "ingress") ?? [];
     const peers = job.specification.resources?.filter(it => it.type === "peer") ?? [];
@@ -904,6 +871,7 @@ const RunningContent: React.FunctionComponent<{
                         }
 
                         {(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
+                            {/* TODO(Jonas): Add to right controls instead */}
                             <dt style={{ paddingTop: "6px" }}>Extend allocation (hours)</dt>
                             <dd>
                                 <Flex gap="8px">
@@ -917,77 +885,94 @@ const RunningContent: React.FunctionComponent<{
                 </div>
             </TabbedCardTab>
         </TabbedCard>
-            <TabbedCard style={{flexBasis: "600px"}}>
-                <StandardPanelBody>
-                    <JobViz.Renderer
-                        processor={stream}
-                        windows={[JobViz.WidgetWindow.WidgetWindowMain, JobViz.WidgetWindow.WidgetWindowAux1, JobViz.WidgetWindow.WidgetWindowAux2]}
-                        tabsOnly={true}
-                    />
+        <Access
+            sshAccess={sshAccess} rightControls={undefined} resources={{
+                ingresses: [],
+                publicIps: [],
+                privateNetworks: [],
+                setAccessDialog: undefined
+            }}
+        />
 
-                    {!sshAccess ? null :
-                        <TabbedCardTab icon={"heroKey"} name={"SSH"}>
-                            {sshAccess.success ? null : <Warning>
-                                SSH was not configured successfully!
-                            </Warning>}
-                            {!sshAccess.message ? null : <>{sshAccess.message}</>}
-                            {!sshAccess.command ? null : <>
-                                {sshUrl != null ?
-                                    <a href={sshUrl}><CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet></a> :
-                                    <CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet>
-                                }
-                            </>}
-                        </TabbedCardTab>
-                    }
+        <JobFolders
+            jobId={job.id}
+            providerId={job.specification.product.provider}
+            parameters={job.specification.parameters}
+            resources={job.specification.resources ?? []}
+            readonly
+        />
 
-                    {!supportsPeers || peers.length === 0 ? null :
-                        <TabbedCardTab icon={"heroServerStack"} name={`Connected jobs (${peers.length})`}>
-                            <Table>
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
-                                        <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
-                                    </TableRow>
-                                </TableHeader>
-                                <tbody>
-                                    {peers.map(it =>
-                                        <TableRow key={it.jobId}>
-                                            <TableCell textAlign="left" width={"120px"}>
-                                                <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
-                                                    {it.jobId}
-                                                    {" "}
-                                                    <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
-                                                </Link>
-                                            </TableCell>
+        <TabbedCard style={{flexBasis: "600px"}}>
+            <StandardPanelBody>
+                <JobViz.Renderer
+                    processor={stream}
+                    windows={[JobViz.WidgetWindow.WidgetWindowMain, JobViz.WidgetWindow.WidgetWindowAux1, JobViz.WidgetWindow.WidgetWindowAux2]}
+                    tabsOnly={true}
+                />
 
-                                            <TableCell textAlign="left">
-                                                <code><Truncate width={1}>{it.hostname}</Truncate></code>
-                                            </TableCell>
-                                        </TableRow>
-                                    )}
-                                </tbody>
-                            </Table>
-                        </TabbedCardTab>
-                    }
-
-                    {ingresses.length === 0 ? null :
-                        <TabbedCardTab icon={"heroGlobeEuropeAfrica"} name={`Links (${ingresses.length})`}>
-                            This job is publicly available through:
-                            <ul style={{paddingLeft: "2em"}}>
-                                {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
-                            </ul>
-                        </TabbedCardTab>
-                    }
-                </StandardPanelBody>
-            </TabbedCard>
-
-            <TabbedCard style={{flexBasis: "600px"}}>
-                <StandardPanelBody divRef={messagesRef}>
-                    <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
-                        <ProviderUpdates key={job.id} job={job} state={state} addOverflow={false} />
+                {!sshAccess ? null :
+                    <TabbedCardTab icon={"heroKey"} name={"SSH"}>
+                        {sshAccess.success ? null : <Warning>
+                            SSH was not configured successfully!
+                        </Warning>}
+                        {!sshAccess.message ? null : <>{sshAccess.message}</>}
+                        {!sshAccess.command ? null : <>
+                            {sshUrl != null ?
+                                <a href={sshUrl}><CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet></a> :
+                                <CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet>
+                            }
+                        </>}
                     </TabbedCardTab>
-                </StandardPanelBody>
-            </TabbedCard>
+                }
+
+                {!supportsPeers || peers.length === 0 ? null :
+                    <TabbedCardTab icon={"heroServerStack"} name={`Connected jobs (${peers.length})`}>
+                        <Table>
+                            <TableHeader>
+                                <TableRow>
+                                    <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
+                                    <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
+                                </TableRow>
+                            </TableHeader>
+                            <tbody>
+                                {peers.map(it =>
+                                    <TableRow key={it.jobId}>
+                                        <TableCell textAlign="left" width={"120px"}>
+                                            <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
+                                                {it.jobId}
+                                                {" "}
+                                                <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
+                                            </Link>
+                                        </TableCell>
+
+                                        <TableCell textAlign="left">
+                                            <code><Truncate width={1}>{it.hostname}</Truncate></code>
+                                        </TableCell>
+                                    </TableRow>
+                                )}
+                            </tbody>
+                        </Table>
+                    </TabbedCardTab>
+                }
+
+                {ingresses.length === 0 ? null :
+                    <TabbedCardTab icon={"heroGlobeEuropeAfrica"} name={`Links (${ingresses.length})`}>
+                        This job is publicly available through:
+                        <ul style={{paddingLeft: "2em"}}>
+                            {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
+                        </ul>
+                    </TabbedCardTab>
+                }
+            </StandardPanelBody>
+        </TabbedCard>
+
+        <TabbedCard style={{flexBasis: "600px"}}>
+            <StandardPanelBody divRef={messagesRef}>
+                <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
+                    <ProviderUpdates key={job.id} job={job} state={state} addOverflow={false} />
+                </TabbedCardTab>
+            </StandardPanelBody>
+        </TabbedCard>
 
         {!supportsLogs ? null :
             <TabbedCard>
@@ -1423,7 +1408,7 @@ const CancelButton: React.FunctionComponent<{
     if (isJobStateTerminal(state)) return null;
 
     return <ConfirmationButton
-        color={"errorMain"} icon={"trash"} align="left" width={"125px"} onAction={onCancel} fullWidth={false}
+        color={"errorMain"} icon={"trash"} align="left" width={"120px"} onAction={onCancel} fullWidth={false}
         actionText={state !== "IN_QUEUE" ? "Stop application" : "Cancel reservation"}
     />;
 };
