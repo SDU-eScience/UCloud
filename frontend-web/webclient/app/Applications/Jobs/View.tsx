@@ -878,13 +878,8 @@ const RunningContent: React.FunctionComponent<{
             </TabbedCardTab>
         </TabbedCard>
         <Access
-            sshAccess={sshAccess} rightControls={undefined} resources={{
-                ingresses: [],
-                publicIps: [],
-                privateNetworks: [],
-                setAccessDialog: undefined
-            }}
-        />
+            sshAccess={sshAccess}
+        ></Access>
 
         <JobFolders
             jobId={job.id}

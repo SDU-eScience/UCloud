@@ -780,13 +780,31 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                             onClick={confirmRestart}
                         />
                     )}
-                    resources={{
-                        ingresses: accessIngresses,
-                        publicIps: accessPublicIps,
-                        privateNetworks: accessPrivateNetworks,
-                        setAccessDialog,
-                    }}
-                />
+                >
+                    <dt>Public links</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
+                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("ingress");
+                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
+                    </dd>
+
+                    <dt>Public IPs</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
+                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("network");
+                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
+                    </dd>
+
+                    <dt>Connected networks</dt>
+                    <dd className={VmDetailRowWithAction}>
+                        <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
+                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
+                            setAccessDialog("networks");
+                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
+                    </dd>
+                </Access>
 
                 <SystemInformation job={job} streamProperties={streamProperties} />
                 <JobFolders
@@ -1458,17 +1476,11 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
 export function Access({
     rightControls,
     sshAccess,
-    resources
-}: {
-    sshAccess: ParsedSshAccess | null; rightControls: React.ReactNode; resources: {
-        ingresses: compute.AppParameterValueNS.Ingress[];
-        publicIps: compute.AppParameterValueNS.Network[];
-        privateNetworks: VmNetworkValue[];
-        setAccessDialog?: (arg: "ingress" | "network" | "networks") => void;
-    }
-}): React.ReactNode {
-    const {ingresses, setAccessDialog, publicIps, privateNetworks} = resources;
-
+    children
+}: React.PropsWithChildren<{
+    sshAccess: ParsedSshAccess | null; rightControls?: React.ReactNode;
+}>): React.ReactNode {
+    if (sshAccess == null && children == null) return null;
     return <TabbedCard
         style={{minHeight: "240px"}}
         rightControls={rightControls}
@@ -1501,29 +1513,7 @@ export function Access({
                         </> : null}
                     </> : null}
 
-                    <dt>Public links</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
-                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("ingress");
-                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
-                    </dd>
-
-                    <dt>Public IPs</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
-                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("network");
-                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
-                    </dd>
-
-                    <dt>Connected networks</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
-                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("networks");
-                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
-                    </dd>
+                    {children}
                 </div>
             </div>
         </TabbedCardTab>
