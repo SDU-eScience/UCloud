@@ -763,6 +763,397 @@ func initTerminalSessions() {
 		return terminalSessionBuildDetail(updatedRow, job), nil
 	})
 
+	orcapi.JobsTerminalSessionMovePane.Handler(func(info rpc.RequestInfo, request orcapi.TerminalSessionMovePaneRequest) (orcapi.TerminalSessionDetail, *util.HttpError) {
+		featureErr := coreutil.FeatureIsEnabled(info.Actor, fndapi.FeatureTerminalV2)
+		if featureErr != nil {
+			return orcapi.TerminalSessionDetail{}, featureErr
+		}
+
+		if request.TargetTabId.Present == request.NewTabIndex.Present {
+			return orcapi.TerminalSessionDetail{}, util.HttpErr(http.StatusBadRequest, "exactly one of targetTabId or newTabIndex must be specified")
+		}
+
+		sessionRow, job, err := terminalSessionLoadOwned(info.Actor, request.SessionId)
+		if err != nil {
+			return orcapi.TerminalSessionDetail{}, err
+		}
+
+		var updatedRow terminalSessionRow
+		var moveErr *util.HttpError
+
+		db.NewTx0(func(tx *db.Transaction) {
+			pane, foundPane := db.Get[terminalPaneRow](
+				tx,
+				`
+					select
+						id,
+						session_id,
+						tab_id,
+						rank,
+						title,
+						title_pinned,
+						backend_handle,
+						created_at
+					from terminal.panes
+					where
+						id = :id
+						and session_id = :session_id
+				`,
+				db.Params{
+					"id":         request.PaneId,
+					"session_id": sessionRow.Id,
+				},
+			)
+			if !foundPane {
+				moveErr = util.HttpErr(http.StatusNotFound, "pane not found")
+				return
+			}
+
+			tabs := db.Select[terminalTabRow](
+				tx,
+				`
+					select
+						id,
+						session_id,
+						title,
+						title_pinned,
+						position,
+						active_pane_id,
+						layout
+					from terminal.tabs
+					where session_id = :session_id
+					order by position asc, id asc
+				`,
+				db.Params{
+					"session_id": sessionRow.Id,
+				},
+			)
+
+			sourceTabIdx := -1
+			for i, tab := range tabs {
+				if tab.Id == pane.TabId {
+					sourceTabIdx = i
+					break
+				}
+			}
+			if sourceTabIdx < 0 {
+				moveErr = util.HttpErr(http.StatusNotFound, "source tab not found")
+				return
+			}
+			sourceTab := tabs[sourceTabIdx]
+
+			sourcePanes := db.Select[terminalPaneRow](
+				tx,
+				`
+					select
+						id,
+						session_id,
+						tab_id,
+						rank,
+						title,
+						title_pinned,
+						backend_handle,
+						created_at
+					from terminal.panes
+					where
+						tab_id = :tab_id
+						and session_id = :session_id
+					order by created_at asc, id asc
+				`,
+				db.Params{
+					"tab_id":     sourceTab.Id,
+					"session_id": sessionRow.Id,
+				},
+			)
+
+			remainingSourcePanes := make([]terminalPaneRow, 0, len(sourcePanes))
+			for _, candidate := range sourcePanes {
+				if candidate.Id != pane.Id {
+					remainingSourcePanes = append(remainingSourcePanes, candidate)
+				}
+			}
+
+			updateSourceTabAfterRemoval := func() {
+				layout := orcapi.TerminalSessionLayoutNode{}
+				_ = json.Unmarshal(sourceTab.Layout, &layout)
+				nextLayout, exists := terminalSessionLayoutRemove(layout, pane.Id)
+				if !exists {
+					nextLayout = orcapi.TerminalSessionLayoutNode{
+						Kind:   "pane",
+						PaneId: remainingSourcePanes[0].Id,
+					}
+				}
+				nextActivePane := sourceTab.ActivePaneId.String
+				if nextActivePane == pane.Id || nextActivePane == "" {
+					nextActivePane = remainingSourcePanes[0].Id
+				}
+				layoutBytes, _ := json.Marshal(nextLayout)
+				db.Exec(
+					tx,
+					`
+						update terminal.tabs
+						set
+							active_pane_id = :active_pane_id,
+							layout = :layout
+						where
+							id = :id
+							and session_id = :session_id
+					`,
+					db.Params{
+						"id":             sourceTab.Id,
+						"session_id":     sessionRow.Id,
+						"active_pane_id": nextActivePane,
+						"layout":         layoutBytes,
+					},
+				)
+			}
+
+			renumberTabs := func(orderedIds []string) {
+				for pos, id := range orderedIds {
+					db.Exec(
+						tx,
+						`
+							update terminal.tabs
+							set position = :position
+							where
+								id = :id
+								and session_id = :session_id
+						`,
+						db.Params{
+							"id":         id,
+							"session_id": sessionRow.Id,
+							"position":   pos,
+						},
+					)
+				}
+			}
+
+			nextActiveTabId := sourceTab.Id
+
+			if request.TargetTabId.Present {
+				targetTabId := strings.TrimSpace(request.TargetTabId.Value)
+				if targetTabId == "" || targetTabId == sourceTab.Id {
+					moveErr = util.HttpErr(http.StatusBadRequest, "invalid target tab")
+					return
+				}
+
+				targetTabIdx := -1
+				for i, tab := range tabs {
+					if tab.Id == targetTabId {
+						targetTabIdx = i
+						break
+					}
+				}
+				if targetTabIdx < 0 {
+					moveErr = util.HttpErr(http.StatusNotFound, "target tab not found")
+					return
+				}
+				targetTab := tabs[targetTabIdx]
+
+				db.Exec(
+					tx,
+					`
+						update terminal.panes
+						set tab_id = :tab_id
+						where
+							id = :id
+							and session_id = :session_id
+					`,
+					db.Params{
+						"id":         pane.Id,
+						"session_id": sessionRow.Id,
+						"tab_id":     targetTab.Id,
+					},
+				)
+
+				targetLayout := orcapi.TerminalSessionLayoutNode{}
+				unmarshalErr := json.Unmarshal(targetTab.Layout, &targetLayout)
+				var nextTargetLayout orcapi.TerminalSessionLayoutNode
+				if unmarshalErr != nil || targetLayout.Kind == "" {
+					nextTargetLayout = orcapi.TerminalSessionLayoutNode{
+						Kind:   "pane",
+						PaneId: pane.Id,
+					}
+				} else {
+					existingRoot := targetLayout
+					nextTargetLayout = orcapi.TerminalSessionLayoutNode{
+						Kind:      "split",
+						Direction: orcapi.TerminalSessionSplitHorizontal,
+						Ratio:     0.5,
+						First:     &existingRoot,
+						Second: &orcapi.TerminalSessionLayoutNode{
+							Kind:   "pane",
+							PaneId: pane.Id,
+						},
+					}
+				}
+				targetLayoutBytes, _ := json.Marshal(nextTargetLayout)
+				db.Exec(
+					tx,
+					`
+						update terminal.tabs
+						set
+							active_pane_id = :active_pane_id,
+							layout = :layout
+						where
+							id = :id
+							and session_id = :session_id
+					`,
+					db.Params{
+						"id":             targetTab.Id,
+						"session_id":     sessionRow.Id,
+						"active_pane_id": pane.Id,
+						"layout":         targetLayoutBytes,
+					},
+				)
+
+				if len(remainingSourcePanes) == 0 {
+					db.Exec(
+						tx,
+						`
+							delete from terminal.tabs
+							where
+								id = :id
+								and session_id = :session_id
+						`,
+						db.Params{
+							"id":         sourceTab.Id,
+							"session_id": sessionRow.Id,
+						},
+					)
+					orderedIds := make([]string, 0, len(tabs)-1)
+					for _, tab := range tabs {
+						if tab.Id != sourceTab.Id {
+							orderedIds = append(orderedIds, tab.Id)
+						}
+					}
+					renumberTabs(orderedIds)
+				} else {
+					updateSourceTabAfterRemoval()
+				}
+
+				nextActiveTabId = targetTab.Id
+			} else {
+				insertIdx := request.NewTabIndex.Value
+				if len(remainingSourcePanes) == 0 {
+					others := make([]string, 0, len(tabs)-1)
+					for _, tab := range tabs {
+						if tab.Id != sourceTab.Id {
+							others = append(others, tab.Id)
+						}
+					}
+					adjusted := insertIdx
+					if insertIdx > sourceTabIdx {
+						adjusted--
+					}
+					if adjusted < 0 {
+						adjusted = 0
+					}
+					if adjusted > len(others) {
+						adjusted = len(others)
+					}
+					orderedIds := make([]string, 0, len(tabs))
+					orderedIds = append(orderedIds, others[:adjusted]...)
+					orderedIds = append(orderedIds, sourceTab.Id)
+					orderedIds = append(orderedIds, others[adjusted:]...)
+					renumberTabs(orderedIds)
+					nextActiveTabId = sourceTab.Id
+				} else {
+					newTabId := terminalSessionNewId("tab")
+					tabTitle := fmt.Sprintf("Tab %d", len(tabs)+1)
+					newLayoutBytes, _ := json.Marshal(orcapi.TerminalSessionLayoutNode{
+						Kind:   "pane",
+						PaneId: pane.Id,
+					})
+					if insertIdx < 0 {
+						insertIdx = 0
+					}
+					if insertIdx > len(tabs) {
+						insertIdx = len(tabs)
+					}
+					db.Exec(
+						tx,
+						`
+							insert into terminal.tabs(id, session_id, title, title_pinned, position, active_pane_id, layout)
+							values (:id, :session_id, :title, false, :position, :active_pane_id, :layout)
+						`,
+						db.Params{
+							"id":             newTabId,
+							"session_id":     sessionRow.Id,
+							"title":          tabTitle,
+							"position":       insertIdx,
+							"active_pane_id": pane.Id,
+							"layout":         newLayoutBytes,
+						},
+					)
+					db.Exec(
+						tx,
+						`
+							update terminal.panes
+							set tab_id = :tab_id
+							where
+								id = :id
+								and session_id = :session_id
+						`,
+						db.Params{
+							"id":         pane.Id,
+							"session_id": sessionRow.Id,
+							"tab_id":     newTabId,
+						},
+					)
+					updateSourceTabAfterRemoval()
+
+					orderedIds := make([]string, 0, len(tabs)+1)
+					for i, tab := range tabs {
+						if i == insertIdx {
+							orderedIds = append(orderedIds, newTabId)
+						}
+						orderedIds = append(orderedIds, tab.Id)
+					}
+					if insertIdx >= len(tabs) {
+						orderedIds = append(orderedIds, newTabId)
+					}
+					renumberTabs(orderedIds)
+					nextActiveTabId = newTabId
+				}
+			}
+
+			updatedRow, _ = db.Get[terminalSessionRow](
+				tx,
+				`
+					update terminal.sessions
+					set
+						active_tab_id = :active_tab_id,
+						revision = revision + 1,
+						updated_at = now(),
+						last_accessed_at = now()
+					where id = :id
+					returning
+						id,
+						job_id,
+						provider_id,
+						created_by,
+						title,
+						active_tab_id,
+						revision,
+						created_at,
+						updated_at,
+						last_accessed_at
+				`,
+				db.Params{
+					"id":            sessionRow.Id,
+					"active_tab_id": nextActiveTabId,
+				},
+			)
+		})
+
+		if moveErr != nil {
+			return orcapi.TerminalSessionDetail{}, moveErr
+		}
+
+		return terminalSessionBuildDetail(updatedRow, job), nil
+	})
+
 	orcapi.JobsTerminalSessionClosePane.Handler(func(info rpc.RequestInfo, request orcapi.TerminalSessionClosePaneRequest) (orcapi.TerminalSessionCloseResponse, *util.HttpError) {
 		featureErr := coreutil.FeatureIsEnabled(info.Actor, fndapi.FeatureTerminalV2)
 		if featureErr != nil {

@@ -140,6 +140,13 @@ type TerminalSessionSplitPaneRequest struct {
 	Rank         util.Option[int]              `json:"rank"`
 }
 
+type TerminalSessionMovePaneRequest struct {
+	SessionId   string              `json:"sessionId"`
+	PaneId      string              `json:"paneId"`
+	TargetTabId util.Option[string] `json:"targetTabId"`
+	NewTabIndex util.Option[int]    `json:"newTabIndex"`
+}
+
 type TerminalSessionClosePaneRequest struct {
 	SessionId string `json:"sessionId"`
 	PaneId    string `json:"paneId"`
@@ -235,6 +242,13 @@ var JobsTerminalSessionSplitPane = rpc.Call[TerminalSessionSplitPaneRequest, Ter
 	Convention:  rpc.ConventionUpdate,
 	Roles:       rpc.RolesEndUser,
 	Operation:   "splitPane",
+}
+
+var JobsTerminalSessionMovePane = rpc.Call[TerminalSessionMovePaneRequest, TerminalSessionDetail]{
+	BaseContext: terminalSessionsNamespace,
+	Convention:  rpc.ConventionUpdate,
+	Roles:       rpc.RolesEndUser,
+	Operation:   "movePane",
 }
 
 var JobsTerminalSessionClosePane = rpc.Call[TerminalSessionClosePaneRequest, TerminalSessionCloseResponse]{

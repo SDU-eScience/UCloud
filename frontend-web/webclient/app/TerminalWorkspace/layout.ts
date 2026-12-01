@@ -389,3 +389,135 @@ export function findNeighborPaneId(
 
     return wrapBestId;
 }
+
+export type PaneSplitPlacement = "left" | "right" | "top" | "bottom";
+export type PaneDropPlacement = PaneSplitPlacement | "swap";
+
+export function removePaneFromLayout(
+    node: TerminalSessionLayoutNode | undefined,
+    targetPaneId: string,
+): TerminalSessionLayoutNode | null {
+    if (!node) return null;
+    if (node.kind === "pane") {
+        return node.paneId === targetPaneId ? null : node;
+    }
+
+    const firstNext = removePaneFromLayout(node.first, targetPaneId);
+    const secondNext = removePaneFromLayout(node.second, targetPaneId);
+    if (!firstNext && !secondNext) return null;
+    if (!firstNext) return secondNext;
+    if (!secondNext) return firstNext;
+
+    if (firstNext === node.first && secondNext === node.second) {
+        return node;
+    }
+    return {
+        ...node,
+        first: firstNext,
+        second: secondNext,
+    };
+}
+
+export function insertPaneRelativeToTarget(
+    node: TerminalSessionLayoutNode | undefined,
+    targetPaneId: string,
+    movedPaneId: string,
+    placement: PaneSplitPlacement,
+): TerminalSessionLayoutNode | null {
+    if (!node) return null;
+    if (node.kind === "pane") {
+        if (node.paneId !== targetPaneId) return node;
+        const direction: TerminalSessionSplitDirection =
+            placement === "left" || placement === "right" ? "horizontal" : "vertical";
+        const placeFirst = placement === "left" || placement === "top";
+        const movedLeaf: TerminalSessionLayoutNode = {kind: "pane", paneId: movedPaneId};
+        const targetLeaf: TerminalSessionLayoutNode = {kind: "pane", paneId: targetPaneId};
+        return {
+            kind: "split",
+            direction,
+            ratio: 0.5,
+            first: placeFirst ? movedLeaf : targetLeaf,
+            second: placeFirst ? targetLeaf : movedLeaf,
+        };
+    }
+
+    const firstNext = insertPaneRelativeToTarget(node.first, targetPaneId, movedPaneId, placement);
+    if (firstNext && firstNext !== node.first) {
+        return {
+            ...node,
+            first: firstNext,
+        };
+    }
+    const secondNext = insertPaneRelativeToTarget(node.second, targetPaneId, movedPaneId, placement);
+    if (secondNext && secondNext !== node.second) {
+        return {
+            ...node,
+            second: secondNext,
+        };
+    }
+    return node;
+}
+
+export function movePaneWithinLayout(
+    root: TerminalSessionLayoutNode,
+    sourcePaneId: string,
+    targetPaneId: string,
+    placement: PaneSplitPlacement,
+): TerminalSessionLayoutNode | null {
+    if (sourcePaneId === targetPaneId) return null;
+    const withoutSource = removePaneFromLayout(root, sourcePaneId);
+    if (!withoutSource) return null;
+    const inserted = insertPaneRelativeToTarget(withoutSource, targetPaneId, sourcePaneId, placement);
+    if (!inserted || inserted === withoutSource) return null;
+    return inserted;
+}
+
+export function swapPanesInLayout(
+    root: TerminalSessionLayoutNode,
+    paneIdA: string,
+    paneIdB: string,
+): TerminalSessionLayoutNode | null {
+    if (paneIdA === paneIdB) return null;
+    let foundA = false;
+    let foundB = false;
+
+    const visit = (node: TerminalSessionLayoutNode | undefined): TerminalSessionLayoutNode | undefined => {
+        if (!node) return undefined;
+        if (node.kind === "pane") {
+            if (node.paneId === paneIdA) {
+                foundA = true;
+                return {...node, paneId: paneIdB};
+            }
+            if (node.paneId === paneIdB) {
+                foundB = true;
+                return {...node, paneId: paneIdA};
+            }
+            return node;
+        }
+        const firstNext = visit(node.first);
+        const secondNext = visit(node.second);
+        if (firstNext === node.first && secondNext === node.second) return node;
+        return {
+            ...node,
+            first: firstNext,
+            second: secondNext,
+        };
+    };
+
+    const next = visit(root);
+    if (!next || !foundA || !foundB) return null;
+    return next;
+}
+
+export function appendPaneToRightOfLayout(
+    root: TerminalSessionLayoutNode,
+    paneId: string,
+): TerminalSessionLayoutNode {
+    return {
+        kind: "split",
+        direction: "horizontal",
+        ratio: 0.5,
+        first: root,
+        second: {kind: "pane", paneId},
+    };
+}

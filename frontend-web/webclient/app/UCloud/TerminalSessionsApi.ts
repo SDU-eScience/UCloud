@@ -143,6 +143,15 @@ export const terminalSessionsApi = {
         return apiUpdate(request, baseContext, "splitPane");
     },
 
+    movePane(request: {
+        sessionId: string;
+        paneId: string;
+        targetTabId?: string;
+        newTabIndex?: number;
+    }): APICallParameters<unknown, TerminalSessionDetail> {
+        return apiUpdate(request, baseContext, "movePane");
+    },
+
     closePane(sessionId: string, paneId: string): APICallParameters<unknown, TerminalSessionCloseResponse> {
         return apiUpdate({sessionId, paneId}, baseContext, "closePane");
     },

@@ -7,7 +7,7 @@ import {Client} from "@/Authentication/HttpClientInstance";
 import {b64EncodeUnicode} from "@/Utilities/XHRUtils";
 import {usePage} from "@/Navigation/Redux";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
-import {TabStrip} from "@/ui-components/TabStrip";
+import {TabStrip, TabStripDropTarget} from "@/ui-components/TabStrip";
 import {Operation, Operations} from "@/ui-components/Operation";
 import Icon from "@/ui-components/Icon";
 import {IconButton} from "@/ui-components/IconButton";
@@ -31,20 +31,26 @@ import {
     TerminalWsClient,
 } from "@/TerminalWorkspace/protocol";
 import {
+    appendPaneToRightOfLayout,
     axisExprToCss,
     axisExprToPx,
     clampSplitRatio,
     computeLayoutGeometry,
     findNeighborPaneId,
     LayoutBoxExpr,
+    LayoutGeometry,
+    movePaneWithinLayout,
+    PaneDropPlacement,
     PaneMoveDirection,
+    removePaneFromLayout,
     resizePaneByDirection,
+    swapPanesInLayout,
     updateLayoutSplitRatio,
 } from "@/TerminalWorkspace/layout";
 import {TerminalEngineHandle, TERMINAL_DEFAULT_FONT_SIZE} from "@/TerminalEngine/engine";
 import {TerminalSessionSwitcher} from "@/TerminalWorkspace/SessionSwitcher";
 import {PaneRuntimeInfo, TerminalPaneView} from "@/TerminalWorkspace/PaneView";
-import {TabProcessIconCluster} from "@/TerminalWorkspace/processIcons";
+import {ProcessIcon, TabProcessIconCluster} from "@/TerminalWorkspace/processIcons";
 import {formatTerminalShortcut, TerminalShortcutsModal} from "@/TerminalWorkspace/ShortcutsModal";
 import {isLikelyMac} from "@/UtilityFunctions";
 
@@ -57,6 +63,33 @@ interface PaneProcMeta {
 interface PaneDisplayTitle {
     title: string;
     path?: string;
+}
+
+const PANE_DRAG_THRESHOLD_PX = 5;
+
+type PaneDropTarget =
+    | {
+        kind: "pane";
+        paneId: string;
+        placement: PaneDropPlacement;
+        rect: {left: number; top: number; width: number; height: number};
+    }
+    | {kind: "tab"; tabId: string}
+    | {kind: "new-tab"; insertIndex: number};
+
+interface ActivePaneDrag {
+    paneId: string;
+    sourceTabId: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    started: boolean;
+    title: string;
+    command?: string;
+    hasWarning: boolean;
+    target: PaneDropTarget | null;
 }
 
 function resolvePaneDisplayTitle(
@@ -126,10 +159,20 @@ export const TerminalWorkspace: React.FunctionComponent<{
     const [activityTabIds, setActivityTabIds] = useState<Set<string>>(() => new Set());
     const [newTabRankMenuOpen, setNewTabRankMenuOpen] = useState(false);
     const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
+    const [paneDrag, setPaneDrag] = useState<ActivePaneDrag | null>(null);
 
     const rootRef = useRef<HTMLDivElement | null>(null);
+    const tabsRegionRef = useRef<HTMLDivElement | null>(null);
+    const tabStripRef = useRef<HTMLDivElement | null>(null);
+    const canvasRef = useRef<HTMLDivElement | null>(null);
+    const dragPillRef = useRef<HTMLDivElement | null>(null);
     const newTabMenuRef = useRef<HTMLDivElement | null>(null);
     const sessionRef = useRef<TerminalSessionDetail | null>(null);
+    const paneDragRef = useRef<ActivePaneDrag | null>(null);
+    const maximizedPaneIdRef = useRef<string | null>(null);
+    const procMetaByPaneRef = useRef<Record<string, PaneProcMeta>>({});
+    const oscTitleByPaneRef = useRef<Record<string, string>>({});
+    const runtimeByPaneRef = useRef<Record<string, PaneRuntimeInfo>>({});
     const wsClientRef = useRef<TerminalWsClient | null>(null);
     const paneHandlesRef = useRef<Map<string, TerminalEngineHandle>>(new Map());
     const paneToChannelRef = useRef<Map<string, number>>(new Map());
@@ -153,6 +196,10 @@ export const TerminalWorkspace: React.FunctionComponent<{
 
     sessionRef.current = session;
     shortcutsOpenRef.current = shortcutsOpen;
+    maximizedPaneIdRef.current = maximizedPaneId;
+    procMetaByPaneRef.current = procMetaByPane;
+    oscTitleByPaneRef.current = oscTitleByPane;
+    runtimeByPaneRef.current = runtimeByPane;
 
     usePage(
         session ? `${session.title} — Terminals` : "Terminals",
@@ -817,15 +864,18 @@ export const TerminalWorkspace: React.FunctionComponent<{
         if (!current) return;
         const tab = current.tabs.find(t => t.id === tabId);
         if (!tab) return;
-        const nextTitle = window.prompt("Rename tab", tab.title);
-        if (!nextTitle || !nextTitle.trim()) return;
+        const nextTitle = window.prompt("Rename tab (leave empty to reset)", tab.titlePinned ? tab.title : "");
+        if (nextTitle === null) return;
         const trimmed = nextTitle.trim();
+        const pinned = trimmed.length > 0;
         setSession({
             ...current,
-            tabs: current.tabs.map(t => t.id === tabId ? {...t, title: trimmed, titlePinned: true} : t),
+            tabs: current.tabs.map(t => t.id === tabId
+                ? {...t, title: pinned ? trimmed : t.title, titlePinned: pinned}
+                : t),
         });
         scheduleSync({
-            tabs: [{id: tabId, title: trimmed, titlePinned: true}],
+            tabs: [pinned ? {id: tabId, title: trimmed, titlePinned: true} : {id: tabId, titlePinned: false}],
         });
     }, [scheduleSync]);
 
@@ -896,6 +946,497 @@ export const TerminalWorkspace: React.FunctionComponent<{
         const updated = updateLayoutSplitRatio(tab.layout, splitPath, ratio);
         handleUpdateLayout(tabId, updated);
     }, [handleUpdateLayout]);
+
+    const flushPendingSyncBeforeMutation = useCallback(async () => {
+        if (syncTimerRef.current !== null) {
+            window.clearTimeout(syncTimerRef.current);
+            syncTimerRef.current = null;
+        }
+        if (pendingSyncRef.current) {
+            await flushSync();
+        }
+    }, [flushSync]);
+
+    const refocusPaneAfterFrame = useCallback((paneId: string) => {
+        window.requestAnimationFrame(() => {
+            const handle = paneHandlesRef.current.get(paneId);
+            handle?.fit();
+            handle?.focus();
+        });
+    }, []);
+
+    const handleMovePaneToTab = useCallback(async (paneId: string, targetTabId: string) => {
+        const current = sessionRef.current;
+        if (!current) return;
+        const sourceTab = current.tabs.find(t => t.panes.some(p => p.id === paneId));
+        const targetTab = current.tabs.find(t => t.id === targetTabId);
+        if (!sourceTab || !targetTab || sourceTab.id === targetTab.id) return;
+        const pane = sourceTab.panes.find(p => p.id === paneId);
+        if (!pane) return;
+
+        const remainingSourcePanes = sourceTab.panes.filter(p => p.id !== paneId);
+        const movedPane: TerminalSessionPane = {...pane, tabId: targetTab.id};
+        const nextTabs: TerminalSessionTab[] = [];
+        for (const tab of current.tabs) {
+            if (tab.id === sourceTab.id) {
+                if (remainingSourcePanes.length === 0) continue;
+                const nextSourceLayout = removePaneFromLayout(tab.layout, paneId) ?? {
+                    kind: "pane",
+                    paneId: remainingSourcePanes[0].id,
+                };
+                const nextSourceActive = tab.activePaneId === paneId || !tab.activePaneId
+                    ? remainingSourcePanes[0].id
+                    : tab.activePaneId;
+                nextTabs.push({
+                    ...tab,
+                    panes: remainingSourcePanes,
+                    layout: nextSourceLayout,
+                    activePaneId: nextSourceActive,
+                });
+            } else if (tab.id === targetTab.id) {
+                nextTabs.push({
+                    ...tab,
+                    panes: [...tab.panes, movedPane],
+                    layout: appendPaneToRightOfLayout(tab.layout, paneId),
+                    activePaneId: paneId,
+                });
+            } else {
+                nextTabs.push(tab);
+            }
+        }
+        const renumbered = nextTabs.map((t, position) => ({...t, position}));
+
+        setMaximizedPaneId(null);
+        setSearchPaneId(null);
+        setActivityTabIds(prev => {
+            if (!prev.has(targetTab.id)) return prev;
+            const next = new Set(prev);
+            next.delete(targetTab.id);
+            return next;
+        });
+        setSession({
+            ...current,
+            activeTabId: targetTab.id,
+            tabs: renumbered,
+        });
+        refocusPaneAfterFrame(paneId);
+
+        try {
+            await flushPendingSyncBeforeMutation();
+            const updated = await callAPI(terminalSessionsApi.movePane({
+                sessionId: current.id,
+                paneId,
+                targetTabId,
+            }));
+            setSession(updated);
+            void refreshSessionsList();
+        } catch {
+            sendFailureNotification("Could not move pane to tab");
+            void loadSessionById(current.id);
+        }
+    }, [flushPendingSyncBeforeMutation, loadSessionById, refocusPaneAfterFrame, refreshSessionsList]);
+
+    const handleMovePaneToNewTab = useCallback(async (paneId: string, insertIndex: number) => {
+        const current = sessionRef.current;
+        if (!current) return;
+        const sourceTabIdx = current.tabs.findIndex(t => t.panes.some(p => p.id === paneId));
+        if (sourceTabIdx < 0) return;
+        const sourceTab = current.tabs[sourceTabIdx];
+        const pane = sourceTab.panes.find(p => p.id === paneId);
+        if (!pane) return;
+
+        if (sourceTab.panes.length <= 1) {
+            const others = current.tabs.map(t => t.id).filter(id => id !== sourceTab.id);
+            const adjusted = insertIndex > sourceTabIdx ? insertIndex - 1 : insertIndex;
+            const clamped = Math.max(0, Math.min(others.length, adjusted));
+            others.splice(clamped, 0, sourceTab.id);
+            handleReorderTabs(others);
+            setMaximizedPaneId(null);
+            refocusPaneAfterFrame(paneId);
+            return;
+        }
+
+        const remainingSourcePanes = sourceTab.panes.filter(p => p.id !== paneId);
+        const tempTabId = `tab_pending_${Date.now()}`;
+        const clampedInsert = Math.max(0, Math.min(current.tabs.length, insertIndex));
+        const newTab: TerminalSessionTab = {
+            id: tempTabId,
+            title: `Tab ${current.tabs.length + 1}`,
+            titlePinned: false,
+            position: clampedInsert,
+            activePaneId: paneId,
+            layout: {kind: "pane", paneId},
+            panes: [{...pane, tabId: tempTabId}],
+        };
+
+        const updatedExisting = current.tabs.map(tab => {
+            if (tab.id !== sourceTab.id) return tab;
+            const nextSourceLayout = removePaneFromLayout(tab.layout, paneId) ?? {
+                kind: "pane",
+                paneId: remainingSourcePanes[0].id,
+            };
+            const nextSourceActive = tab.activePaneId === paneId || !tab.activePaneId
+                ? remainingSourcePanes[0].id
+                : tab.activePaneId;
+            return {
+                ...tab,
+                panes: remainingSourcePanes,
+                layout: nextSourceLayout,
+                activePaneId: nextSourceActive,
+            };
+        });
+        updatedExisting.splice(clampedInsert, 0, newTab);
+        const renumbered = updatedExisting.map((t, position) => ({...t, position}));
+
+        setMaximizedPaneId(null);
+        setSearchPaneId(null);
+        setSession({
+            ...current,
+            activeTabId: tempTabId,
+            tabs: renumbered,
+        });
+        refocusPaneAfterFrame(paneId);
+
+        try {
+            await flushPendingSyncBeforeMutation();
+            const updated = await callAPI(terminalSessionsApi.movePane({
+                sessionId: current.id,
+                paneId,
+                newTabIndex: clampedInsert,
+            }));
+            setSession(updated);
+            void refreshSessionsList();
+        } catch {
+            sendFailureNotification("Could not move pane to new tab");
+            void loadSessionById(current.id);
+        }
+    }, [flushPendingSyncBeforeMutation, handleReorderTabs, loadSessionById, refocusPaneAfterFrame, refreshSessionsList]);
+
+    const resolvePaneDropTarget = useCallback((clientX: number, clientY: number, drag: ActivePaneDrag): PaneDropTarget | null => {
+        const current = sessionRef.current;
+        if (!current) return null;
+
+        const strip = tabStripRef.current;
+        const region = tabsRegionRef.current;
+        if (strip) {
+            const stripRect = strip.getBoundingClientRect();
+            const regionRect = region?.getBoundingClientRect() ?? stripRect;
+            const newTabWrapRect = newTabMenuRef.current?.getBoundingClientRect();
+            const maxTabDropX = newTabWrapRect ? newTabWrapRect.right : stripRect.right;
+
+            if (
+                clientY >= regionRect.top - 10 &&
+                clientY <= regionRect.bottom + 10 &&
+                clientX >= stripRect.left - 8 &&
+                clientX <= maxTabDropX
+            ) {
+                if (strip.scrollWidth > strip.clientWidth) {
+                    const edgeSize = 36;
+                    if (clientX < stripRect.left + edgeSize) {
+                        strip.scrollLeft -= Math.max(1, Math.ceil((stripRect.left + edgeSize - clientX) / 4));
+                    } else if (clientX > stripRect.right - edgeSize) {
+                        strip.scrollLeft += Math.max(1, Math.ceil((clientX - stripRect.right + edgeSize) / 4));
+                    }
+                }
+
+                const sourceTabIdx = current.tabs.findIndex(t => t.id === drag.sourceTabId);
+                const sourceTab = sourceTabIdx >= 0 ? current.tabs[sourceTabIdx] : null;
+                const sourceIsSinglePane = (sourceTab?.panes.length ?? 0) <= 1;
+                const isNoopNewTab = (insertIndex: number) =>
+                    sourceIsSinglePane &&
+                    sourceTabIdx >= 0 &&
+                    (insertIndex === sourceTabIdx || insertIndex === sourceTabIdx + 1);
+
+                const skeletonEl = strip.querySelector<HTMLElement>(".tab-strip-skeleton");
+                if (skeletonEl && drag.target?.kind === "new-tab") {
+                    const skelRect = skeletonEl.getBoundingClientRect();
+                    if (clientX >= skelRect.left - 8 && clientX <= skelRect.right + 8) {
+                        return drag.target;
+                    }
+                }
+
+                const tabElements = Array.from(strip.querySelectorAll<HTMLElement>("[data-tab-id]"));
+                const tabRects = tabElements
+                    .map(el => {
+                        const id = el.dataset.tabId ?? "";
+                        const index = current.tabs.findIndex(t => t.id === id);
+                        return {id, index, rect: el.getBoundingClientRect()};
+                    })
+                    .filter(entry => entry.index >= 0)
+                    .sort((a, b) => a.index - b.index);
+
+                for (const entry of tabRects) {
+                    if (clientX >= entry.rect.left && clientX <= entry.rect.right) {
+                        const rx = (clientX - entry.rect.left) / Math.max(1, entry.rect.width);
+                        if (rx < 0.1) {
+                            const insertIndex = entry.index;
+                            return isNoopNewTab(insertIndex) ? null : {kind: "new-tab", insertIndex};
+                        }
+                        if (rx > 0.9) {
+                            const insertIndex = entry.index + 1;
+                            return isNoopNewTab(insertIndex) ? null : {kind: "new-tab", insertIndex};
+                        }
+                        if (entry.id !== drag.sourceTabId) {
+                            return {kind: "tab", tabId: entry.id};
+                        }
+                        return null;
+                    }
+                }
+
+                if (tabRects.length > 0) {
+                    if (clientX < tabRects[0].rect.left) {
+                        return isNoopNewTab(0) ? null : {kind: "new-tab", insertIndex: 0};
+                    }
+                    for (let i = 0; i < tabRects.length - 1; i++) {
+                        if (clientX > tabRects[i].rect.right && clientX < tabRects[i + 1].rect.left) {
+                            const insertIndex = tabRects[i].index + 1;
+                            return isNoopNewTab(insertIndex) ? null : {kind: "new-tab", insertIndex};
+                        }
+                    }
+                    if (clientX > tabRects[tabRects.length - 1].rect.right) {
+                        const insertIndex = current.tabs.length;
+                        return isNoopNewTab(insertIndex) ? null : {kind: "new-tab", insertIndex};
+                    }
+                }
+
+                return null;
+            }
+        }
+
+        if (maximizedPaneIdRef.current !== null) return null;
+
+        const canvas = canvasRef.current;
+        if (!canvas) return null;
+        const canvasRect = canvas.getBoundingClientRect();
+        if (
+            clientX < canvasRect.left ||
+            clientX > canvasRect.right ||
+            clientY < canvasRect.top ||
+            clientY > canvasRect.bottom
+        ) {
+            return null;
+        }
+
+        const paneSlots = canvas.querySelectorAll<HTMLElement>("[data-pane-id][data-active-tab-pane='true']");
+        for (const slot of Array.from(paneSlots)) {
+            const targetPaneId = slot.dataset.paneId;
+            if (!targetPaneId || targetPaneId === drag.paneId) continue;
+            const rect = slot.getBoundingClientRect();
+            if (
+                clientX < rect.left ||
+                clientX > rect.right ||
+                clientY < rect.top ||
+                clientY > rect.bottom
+            ) {
+                continue;
+            }
+
+            const rx = (clientX - rect.left) / Math.max(1, rect.width);
+            const ry = (clientY - rect.top) / Math.max(1, rect.height);
+            const isLeft = rx < 0.25;
+            const isRight = rx > 0.75;
+            const isTop = ry < 0.25;
+            const isBottom = ry > 0.75;
+            const hx = isLeft ? rx : isRight ? 1 - rx : Infinity;
+            const vy = isTop ? ry : isBottom ? 1 - ry : Infinity;
+
+            let placement: PaneDropPlacement;
+            if (hx === Infinity && vy === Infinity) {
+                placement = "swap";
+            } else if (hx <= vy) {
+                placement = isLeft ? "left" : "right";
+            } else {
+                placement = isTop ? "top" : "bottom";
+            }
+
+            const baseLeft = rect.left - canvasRect.left;
+            const baseTop = rect.top - canvasRect.top;
+            const w = rect.width;
+            const h = rect.height;
+            const halfGap = 4;
+            let previewRect = {left: baseLeft, top: baseTop, width: w, height: h};
+            if (placement === "left") {
+                previewRect = {left: baseLeft, top: baseTop, width: Math.max(24, w / 2 - halfGap), height: h};
+            } else if (placement === "right") {
+                const width = Math.max(24, w / 2 - halfGap);
+                previewRect = {left: baseLeft + w - width, top: baseTop, width, height: h};
+            } else if (placement === "top") {
+                previewRect = {left: baseLeft, top: baseTop, width: w, height: Math.max(24, h / 2 - halfGap)};
+            } else if (placement === "bottom") {
+                const height = Math.max(24, h / 2 - halfGap);
+                previewRect = {left: baseLeft, top: baseTop + h - height, width: w, height};
+            }
+
+            return {
+                kind: "pane",
+                paneId: targetPaneId,
+                placement,
+                rect: previewRect,
+            };
+        }
+
+        return null;
+    }, []);
+
+    const commitPaneDrop = useCallback((drag: ActivePaneDrag) => {
+        const target = drag.target;
+        const current = sessionRef.current;
+        if (!target || !current) return;
+
+        if (target.kind === "pane") {
+            const tab = current.tabs.find(t => t.id === drag.sourceTabId);
+            if (!tab) return;
+            const nextLayout = target.placement === "swap"
+                ? swapPanesInLayout(tab.layout, drag.paneId, target.paneId)
+                : movePaneWithinLayout(tab.layout, drag.paneId, target.paneId, target.placement);
+            if (!nextLayout) return;
+            setSession({
+                ...current,
+                tabs: current.tabs.map(t => t.id === tab.id ? {...t, layout: nextLayout, activePaneId: drag.paneId} : t),
+            });
+            scheduleSync({
+                tabs: [{id: tab.id, layout: nextLayout, activePaneId: drag.paneId}],
+            });
+            refocusPaneAfterFrame(drag.paneId);
+            return;
+        }
+
+        if (target.kind === "tab") {
+            void handleMovePaneToTab(drag.paneId, target.tabId);
+            return;
+        }
+
+        if (target.kind === "new-tab") {
+            void handleMovePaneToNewTab(drag.paneId, target.insertIndex);
+        }
+    }, [handleMovePaneToNewTab, handleMovePaneToTab, refocusPaneAfterFrame, scheduleSync]);
+
+    const clearPaneDrag = useCallback(() => {
+        paneDragRef.current = null;
+        setPaneDrag(null);
+    }, []);
+
+    const handleStartPaneDrag = useCallback((paneId: string, event: React.PointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0 || paneDragRef.current) return;
+        const current = sessionRef.current;
+        if (!current) return;
+        const sourceTab = current.tabs.find(t => t.panes.some(p => p.id === paneId));
+        const pane = sourceTab?.panes.find(p => p.id === paneId);
+        if (!sourceTab || !pane) return;
+
+        const procMeta = procMetaByPaneRef.current[paneId];
+        const oscTitle = oscTitleByPaneRef.current[paneId];
+        const runtimeInfo = runtimeByPaneRef.current[paneId];
+        const resolved = resolvePaneDisplayTitle(pane, procMeta, oscTitle);
+        const pillTitle = resolved.title || pane.title;
+
+        paneDragRef.current = {
+            paneId,
+            sourceTabId: sourceTab.id,
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            clientX: event.clientX,
+            clientY: event.clientY,
+            started: false,
+            title: pillTitle,
+            command: procMeta?.command,
+            hasWarning: Boolean(runtimeInfo?.fallbackShell && runtimeInfo?.warning),
+            target: null,
+        };
+    }, []);
+
+    useEffect(() => {
+        const positionPill = (clientX: number, clientY: number) => {
+            const pill = dragPillRef.current;
+            if (!pill) return;
+            const x = Math.min(clientX + 12, Math.max(8, window.innerWidth - 230));
+            const y = Math.min(clientY + 10, Math.max(8, window.innerHeight - 36));
+            pill.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        };
+
+        const onPointerMove = (e: PointerEvent) => {
+            const drag = paneDragRef.current;
+            if (!drag || e.pointerId !== drag.pointerId) return;
+
+            if (!drag.started) {
+                const dx = e.clientX - drag.startX;
+                const dy = e.clientY - drag.startY;
+                if (Math.hypot(dx, dy) < PANE_DRAG_THRESHOLD_PX) return;
+                e.preventDefault();
+                const target = resolvePaneDropTarget(e.clientX, e.clientY, drag);
+                const startedDrag: ActivePaneDrag = {
+                    ...drag,
+                    started: true,
+                    clientX: e.clientX,
+                    clientY: e.clientY,
+                    target,
+                };
+                paneDragRef.current = startedDrag;
+                setPaneDrag(startedDrag);
+                return;
+            }
+
+            e.preventDefault();
+            drag.clientX = e.clientX;
+            drag.clientY = e.clientY;
+            positionPill(e.clientX, e.clientY);
+
+            const nextTarget = resolvePaneDropTarget(e.clientX, e.clientY, drag);
+            if (!samePaneDropTarget(drag.target, nextTarget)) {
+                const updated: ActivePaneDrag = {
+                    ...drag,
+                    target: nextTarget,
+                };
+                paneDragRef.current = updated;
+                setPaneDrag(updated);
+            }
+        };
+
+        const onPointerUp = (e: PointerEvent) => {
+            const drag = paneDragRef.current;
+            if (!drag || e.pointerId !== drag.pointerId) return;
+            const wasStarted = drag.started;
+            const finalDrag = wasStarted
+                ? {...drag, target: resolvePaneDropTarget(e.clientX, e.clientY, drag)}
+                : drag;
+            clearPaneDrag();
+            if (wasStarted) {
+                commitPaneDrop(finalDrag);
+            }
+        };
+
+        const onPointerCancel = (e: PointerEvent) => {
+            if (paneDragRef.current?.pointerId === e.pointerId) {
+                clearPaneDrag();
+            }
+        };
+
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape" && paneDragRef.current?.started) {
+                e.preventDefault();
+                e.stopPropagation();
+                clearPaneDrag();
+            }
+        };
+
+        const onBlur = () => {
+            if (paneDragRef.current) clearPaneDrag();
+        };
+
+        window.addEventListener("pointermove", onPointerMove, true);
+        window.addEventListener("pointerup", onPointerUp, true);
+        window.addEventListener("pointercancel", onPointerCancel, true);
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("blur", onBlur);
+        return () => {
+            window.removeEventListener("pointermove", onPointerMove, true);
+            window.removeEventListener("pointerup", onPointerUp, true);
+            window.removeEventListener("pointercancel", onPointerCancel, true);
+            window.removeEventListener("keydown", onKeyDown, true);
+            window.removeEventListener("blur", onBlur);
+        };
+    }, [clearPaneDrag, commitPaneDrop, resolvePaneDropTarget]);
 
     const handleCloseTabCallback = useCallback((tabId: string) => {
         void handleCloseTab(tabId);
@@ -1204,27 +1745,54 @@ export const TerminalWorkspace: React.FunctionComponent<{
     const tabStripItems = useMemo(() => {
         if (!session) return [];
         return session.tabs.map(tab => {
-            const tabActivePaneId = tab.activePaneId && tab.panes.some(p => p.id === tab.activePaneId)
-                ? tab.activePaneId
-                : tab.panes[0]?.id ?? null;
+            const tabActivePane = (tab.activePaneId ? tab.panes.find(p => p.id === tab.activePaneId) : undefined)
+                ?? tab.panes[0]
+                ?? null;
+            const tabActivePaneId = tabActivePane?.id ?? null;
             const paneEntries = tab.panes.map(pane => ({
                 id: pane.id,
                 command: procMetaByPane[pane.id]?.command,
             }));
+
+            let titleNode: React.ReactNode;
+            let plainTitle: string;
+
+            if (tab.titlePinned && tab.title.trim()) {
+                plainTitle = tab.title.trim();
+                titleNode = plainTitle;
+            } else if (tabActivePane) {
+                const resolved = resolvePaneDisplayTitle(
+                    tabActivePane,
+                    procMetaByPane[tabActivePane.id],
+                    oscTitleByPane[tabActivePane.id],
+                );
+                plainTitle = [resolved.title, resolved.path].filter(Boolean).join(" ") || tab.title;
+                titleNode = (resolved.title || resolved.path) ? (
+                    <>
+                        {resolved.title ? <span>{resolved.title}</span> : null}
+                        {resolved.title && resolved.path ? " " : null}
+                        {resolved.path ? <span className="tab-title-path">{resolved.path}</span> : null}
+                    </>
+                ) : tab.title;
+            } else {
+                plainTitle = tab.title;
+                titleNode = tab.title;
+            }
+
             return {
                 id: tab.id,
-                title: tab.title,
-                tooltip: tab.title,
+                title: titleNode,
+                tooltip: plainTitle,
                 icon: <TabProcessIconCluster
                     panes={paneEntries}
                     activePaneId={tabActivePaneId}
                     hasActivity={activityTabIds.has(tab.id)}
                 />,
-                closeLabel: `Close ${tab.title}`,
+                closeLabel: `Close ${plainTitle}`,
                 closeTooltip: `Close tab (${formatTerminalShortcut(["mod", "alt", "shift"], "W")})`,
             };
         });
-    }, [session?.tabs, activityTabIds, procMetaByPane]);
+    }, [session?.tabs, activityTabIds, oscTitleByPane, procMetaByPane]);
 
     const handleSwitcherOpenChange = useCallback((nextOpen: boolean) => {
         setSwitcherOpen(nextOpen);
@@ -1246,7 +1814,86 @@ export const TerminalWorkspace: React.FunctionComponent<{
         });
     }, [activePaneId]);
 
-    return <div ref={rootRef} className={WorkspaceClass} data-terminal-workspace="">
+    const geometryByTabId = useMemo(() => {
+        const map = new Map<string, LayoutGeometry>();
+        for (const tab of session?.tabs ?? []) {
+            map.set(tab.id, computeLayoutGeometry(tab.layout, 8));
+        }
+        return map;
+    }, [session?.tabs]);
+
+    const stablePaneEntries = useMemo(() => {
+        if (!session) return [];
+        const entries: Array<{tab: TerminalSessionTab; pane: TerminalSessionPane}> = [];
+        for (const tab of session.tabs) {
+            for (const pane of tab.panes) {
+                entries.push({tab, pane});
+            }
+        }
+        entries.sort((a, b) => a.pane.createdAt - b.pane.createdAt || a.pane.id.localeCompare(b.pane.id));
+        return entries;
+    }, [session]);
+
+    const startGutterDrag = useCallback((
+        event: React.PointerEvent<HTMLDivElement>,
+        tabId: string,
+        path: Array<"first" | "second">,
+        direction: TerminalSessionSplitDirection,
+        parentBox: LayoutBoxExpr,
+    ) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const isHorizontal = direction !== "vertical";
+        const parentLeft = rect.left + axisExprToPx(parentBox.left, rect.width);
+        const parentTop = rect.top + axisExprToPx(parentBox.top, rect.height);
+        const parentWidth = Math.max(1, axisExprToPx(parentBox.width, rect.width));
+        const parentHeight = Math.max(1, axisExprToPx(parentBox.height, rect.height));
+
+        const onMove = (moveEvent: PointerEvent) => {
+            const raw = isHorizontal
+                ? (moveEvent.clientX - parentLeft) / parentWidth
+                : (moveEvent.clientY - parentTop) / parentHeight;
+            handleChangeRatio(tabId, path, clampSplitRatio(raw));
+        };
+        const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+    }, [handleChangeRatio]);
+
+    const isDraggingPane = Boolean(paneDrag?.started);
+    const tabStripDropTarget: TabStripDropTarget | null = isDraggingPane && paneDrag?.target
+        ? paneDrag.target.kind === "tab"
+            ? {kind: "tab", tabId: paneDrag.target.tabId}
+            : paneDrag.target.kind === "new-tab"
+                ? {kind: "new-tab", insertIndex: paneDrag.target.insertIndex}
+                : null
+        : null;
+    const paneDropOverlay = isDraggingPane && paneDrag?.target?.kind === "pane"
+        ? paneDrag.target
+        : null;
+
+    const activeTabGeometry = activeTab ? geometryByTabId.get(activeTab.id) : undefined;
+    const activeTabMaximizedPaneId = activeTab && maximizedPaneId !== null && activeTab.panes.some(p => p.id === maximizedPaneId)
+        ? maximizedPaneId
+        : null;
+
+    const dragPillInitialX = paneDrag ? Math.min(paneDrag.clientX + 12, Math.max(8, window.innerWidth - 230)) : 0;
+    const dragPillInitialY = paneDrag ? Math.min(paneDrag.clientY + 10, Math.max(8, window.innerHeight - 36)) : 0;
+
+    return <div
+        ref={rootRef}
+        className={WorkspaceClass}
+        data-terminal-workspace=""
+        data-pane-dragging={isDraggingPane ? "true" : undefined}
+    >
         <div className="top-bar">
             <TerminalSessionSwitcher
                 open={switcherOpen}
@@ -1260,12 +1907,14 @@ export const TerminalWorkspace: React.FunctionComponent<{
                 onRefreshSessions={handleRefreshSessionsCallback}
             />
 
-            <div className="tabs-region">
+            <div className="tabs-region" ref={tabsRegionRef}>
                 {session ? <TabStrip
                     items={tabStripItems}
                     activeId={activeTab?.id}
                     autoSize={false}
                     disableShortcuts
+                    dropTarget={tabStripDropTarget}
+                    stripRef={tabStripRef}
                     onActivate={handleSelectTab}
                     onClose={handleCloseTabCallback}
                     onContextMenu={openTabContextMenu}
@@ -1329,7 +1978,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
             </button>
         </div> : null}
 
-        <div className="canvas-area">
+        <div className="canvas-area" ref={canvasRef}>
             {loading ? (
                 <div className="empty-state">Loading terminal workspace...</div>
             ) : !session ? (
@@ -1343,48 +1992,135 @@ export const TerminalWorkspace: React.FunctionComponent<{
                     </button>
                 </div>
             ) : (
-                session.tabs.map(tab => {
-                    const isActiveTab = tab.id === activeTab?.id;
-                    const tabActivePaneId = tab.activePaneId && tab.panes.some(p => p.id === tab.activePaneId)
-                        ? tab.activePaneId
-                        : tab.panes[0]?.id ?? null;
-                    const tabMaximizedPaneId = isActiveTab && maximizedPaneId !== null && tab.panes.some(p => p.id === maximizedPaneId)
-                        ? maximizedPaneId
-                        : null;
+                <>
+                    {stablePaneEntries.map(({tab, pane}) => {
+                        const isActiveTab = tab.id === activeTab?.id;
+                        const geometry = geometryByTabId.get(tab.id);
+                        const tabActivePaneId = tab.activePaneId && tab.panes.some(p => p.id === tab.activePaneId)
+                            ? tab.activePaneId
+                            : tab.panes[0]?.id ?? null;
+                        const tabMaximizedPaneId = isActiveTab ? activeTabMaximizedPaneId : null;
+                        const isMaxTarget = tabMaximizedPaneId === pane.id;
+                        const hiddenByMaximize = tabMaximizedPaneId !== null && !isMaxTarget;
+                        const box = geometry?.paneBoxes.get(pane.id);
+                        if (!box && !isMaxTarget) return null;
 
-                    return <TabPaneCanvas
-                        key={tab.id}
-                        tab={tab}
-                        replicas={session.replicas}
-                        activePaneId={tabActivePaneId}
-                        maximizedPaneId={tabMaximizedPaneId}
-                        isActiveTab={isActiveTab}
-                        searchPaneId={isActiveTab ? searchPaneId : null}
-                        runtimeByPane={runtimeByPane}
-                        procMetaByPane={procMetaByPane}
-                        oscTitleByPane={oscTitleByPane}
-                        keyInterceptor={handleShortcutEvent}
-                        onFocusPane={handleFocusPane}
-                        onCloseSearch={handleCloseSearch}
-                        onRegisterHandle={handleRegisterHandle}
-                        onPaneMeasured={handlePaneMeasured}
-                        onData={handlePaneData}
-                        onResize={handlePaneResize}
-                        onOscTitle={handlePaneOscTitle}
-                        onBell={handlePaneBell}
-                        onRenamePane={handleRenamePane}
-                        onSplitPane={handleSplitPaneCallback}
-                        onToggleMaximize={handleToggleMaximize}
-                        onClosePane={handleClosePaneCallback}
-                        onChangeRatio={handleChangeRatio}
-                    />;
-                })
+                        const slotStyle: React.CSSProperties = !isActiveTab
+                            ? {...boxStyle(box!), visibility: "hidden", pointerEvents: "none", zIndex: 0}
+                            : isMaxTarget
+                                ? {left: 0, top: 0, width: "100%", height: "100%", zIndex: 5}
+                                : hiddenByMaximize
+                                    ? {...boxStyle(box!), visibility: "hidden", pointerEvents: "none", zIndex: 0}
+                                    : {...boxStyle(box!), zIndex: 1};
+
+                        const resolvedTitle = resolvePaneDisplayTitle(pane, procMetaByPane[pane.id], oscTitleByPane[pane.id]);
+
+                        return <div
+                            key={pane.id}
+                            className="pane-slot"
+                            data-pane-id={pane.id}
+                            data-active-tab-pane={isActiveTab && !hiddenByMaximize ? "true" : undefined}
+                            style={slotStyle}
+                        >
+                            <TerminalPaneView
+                                pane={pane}
+                                command={procMetaByPane[pane.id]?.command}
+                                displayTitle={resolvedTitle.title}
+                                displayPath={resolvedTitle.path}
+                                replicas={session.replicas}
+                                isFocused={isMaxTarget || pane.id === tabActivePaneId}
+                                isMaximized={isMaxTarget}
+                                isVisible={isActiveTab && !hiddenByMaximize}
+                                isDraggingSource={isDraggingPane && paneDrag?.paneId === pane.id}
+                                searchOpen={isActiveTab && searchPaneId === pane.id}
+                                runtimeInfo={runtimeByPane[pane.id]}
+                                keyInterceptor={handleShortcutEvent}
+                                onFocus={handleFocusPane}
+                                onStartDrag={handleStartPaneDrag}
+                                onCloseSearch={handleCloseSearch}
+                                onRegisterHandle={handleRegisterHandle}
+                                onMeasured={handlePaneMeasured}
+                                onData={handlePaneData}
+                                onResize={handlePaneResize}
+                                onOscTitle={handlePaneOscTitle}
+                                onBell={handlePaneBell}
+                                onRenamePane={handleRenamePane}
+                                onSplitPane={handleSplitPaneCallback}
+                                onToggleMaximize={handleToggleMaximize}
+                                onClosePane={handleClosePaneCallback}
+                            />
+                        </div>;
+                    })}
+
+                    {activeTab && activeTabMaximizedPaneId === null && activeTabGeometry ? activeTabGeometry.gutters.map(gutter => <div
+                        key={`${activeTab.id}:${gutter.key}`}
+                        className="split-gutter-overlay"
+                        style={boxStyle(gutter.gutterBox)}
+                    >
+                        <div
+                            className="split-gutter"
+                            data-direction={gutter.direction}
+                            onPointerDown={e => startGutterDrag(e, activeTab.id, gutter.path, gutter.direction, gutter.parentBox)}
+                            onDoubleClick={() => handleChangeRatio(activeTab.id, gutter.path, 0.5)}
+                        />
+                    </div>) : null}
+
+                    {paneDropOverlay ? <div
+                        className="pane-drop-overlay"
+                        data-placement={paneDropOverlay.placement}
+                        style={{
+                            left: `${paneDropOverlay.rect.left}px`,
+                            top: `${paneDropOverlay.rect.top}px`,
+                            width: `${paneDropOverlay.rect.width}px`,
+                            height: `${paneDropOverlay.rect.height}px`,
+                        }}
+                    /> : null}
+                </>
             )}
         </div>
+
+        {isDraggingPane && paneDrag ? <div
+            ref={dragPillRef}
+            className="pane-drag-pill"
+            style={{
+                transform: `translate3d(${dragPillInitialX}px, ${dragPillInitialY}px, 0)`,
+            }}
+        >
+            <span className={`pane-drag-pill-icon ${paneDrag.hasWarning ? "warning" : ""}`}>
+                {paneDrag.hasWarning ? (
+                    <Icon name="heroExclamationTriangle" size={14} />
+                ) : (
+                    <ProcessIcon command={paneDrag.command} size={14} />
+                )}
+            </span>
+            <span className="pane-drag-pill-title">{paneDrag.title}</span>
+        </div> : null}
 
         <TerminalShortcutsModal open={shortcutsOpen} onClose={handleCloseShortcuts} />
     </div>;
 };
+
+function samePaneDropTarget(a: PaneDropTarget | null, b: PaneDropTarget | null): boolean {
+    if (a === b) return true;
+    if (!a || !b || a.kind !== b.kind) return false;
+    if (a.kind === "tab" && b.kind === "tab") {
+        return a.tabId === b.tabId;
+    }
+    if (a.kind === "new-tab" && b.kind === "new-tab") {
+        return a.insertIndex === b.insertIndex;
+    }
+    if (a.kind === "pane" && b.kind === "pane") {
+        return (
+            a.paneId === b.paneId &&
+            a.placement === b.placement &&
+            Math.abs(a.rect.left - b.rect.left) < 0.5 &&
+            Math.abs(a.rect.top - b.rect.top) < 0.5 &&
+            Math.abs(a.rect.width - b.rect.width) < 0.5 &&
+            Math.abs(a.rect.height - b.rect.height) < 0.5
+        );
+    }
+    return false;
+}
 
 function boxStyle(box: LayoutBoxExpr): React.CSSProperties {
     return {
@@ -1394,158 +2130,6 @@ function boxStyle(box: LayoutBoxExpr): React.CSSProperties {
         height: axisExprToCss(box.height),
     };
 }
-
-const TabPaneCanvas = React.memo(function TabPaneCanvas({
-    tab,
-    replicas,
-    activePaneId,
-    maximizedPaneId,
-    isActiveTab,
-    searchPaneId,
-    runtimeByPane,
-    procMetaByPane,
-    oscTitleByPane,
-    keyInterceptor,
-    onFocusPane,
-    onCloseSearch,
-    onRegisterHandle,
-    onPaneMeasured,
-    onData,
-    onResize,
-    onOscTitle,
-    onBell,
-    onRenamePane,
-    onSplitPane,
-    onToggleMaximize,
-    onClosePane,
-    onChangeRatio,
-}: {
-    tab: TerminalSessionTab;
-    replicas: number;
-    activePaneId: string | null;
-    maximizedPaneId: string | null;
-    isActiveTab: boolean;
-    searchPaneId: string | null;
-    runtimeByPane: Record<string, PaneRuntimeInfo>;
-    procMetaByPane: Record<string, PaneProcMeta>;
-    oscTitleByPane: Record<string, string>;
-    keyInterceptor: (event: KeyboardEvent) => boolean;
-    onFocusPane: (paneId: string) => void;
-    onCloseSearch: () => void;
-    onRegisterHandle: (paneId: string, handle: TerminalEngineHandle | null) => void;
-    onPaneMeasured: (paneId: string) => void;
-    onData: (paneId: string, data: string) => void;
-    onResize: (paneId: string, cols: number, rows: number) => void;
-    onOscTitle: (paneId: string, title: string) => void;
-    onBell: (paneId: string) => void;
-    onRenamePane: (paneId: string, title: string) => void;
-    onSplitPane: (paneId: string, direction: TerminalSessionSplitDirection, rank?: number) => void;
-    onToggleMaximize: (paneId: string) => void;
-    onClosePane: (paneId: string) => void;
-    onChangeRatio: (tabId: string, path: Array<"first" | "second">, ratio: number) => void;
-}): React.ReactNode {
-    const canvasRef = useRef<HTMLDivElement | null>(null);
-    const geometry = useMemo(() => computeLayoutGeometry(tab.layout, 8), [tab.layout]);
-
-    const startGutterDrag = (
-        event: React.PointerEvent<HTMLDivElement>,
-        path: Array<"first" | "second">,
-        direction: TerminalSessionSplitDirection,
-        parentBox: LayoutBoxExpr,
-    ) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const isHorizontal = direction !== "vertical";
-        const parentLeft = rect.left + axisExprToPx(parentBox.left, rect.width);
-        const parentTop = rect.top + axisExprToPx(parentBox.top, rect.height);
-        const parentWidth = Math.max(1, axisExprToPx(parentBox.width, rect.width));
-        const parentHeight = Math.max(1, axisExprToPx(parentBox.height, rect.height));
-
-        const onMove = (moveEvent: PointerEvent) => {
-            const raw = isHorizontal
-                ? (moveEvent.clientX - parentLeft) / parentWidth
-                : (moveEvent.clientY - parentTop) / parentHeight;
-            onChangeRatio(tab.id, path, clampSplitRatio(raw));
-        };
-        const onUp = () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            window.removeEventListener("pointercancel", onUp);
-        };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
-    };
-
-    return <div
-        ref={canvasRef}
-        className="tab-canvas"
-        data-active={isActiveTab}
-    >
-        {tab.panes.map(pane => {
-            const isMaxTarget = maximizedPaneId === pane.id;
-            const hiddenByMaximize = maximizedPaneId !== null && !isMaxTarget;
-            const box = geometry.paneBoxes.get(pane.id);
-            if (!box && !isMaxTarget) return null;
-
-            const slotStyle: React.CSSProperties = isMaxTarget
-                ? {left: 0, top: 0, width: "100%", height: "100%", zIndex: 5}
-                : hiddenByMaximize
-                    ? {...boxStyle(box!), visibility: "hidden", pointerEvents: "none", zIndex: 0}
-                    : boxStyle(box!);
-
-            const resolvedTitle = resolvePaneDisplayTitle(pane, procMetaByPane[pane.id], oscTitleByPane[pane.id]);
-
-            return <div
-                key={pane.id}
-                className="pane-slot"
-                style={slotStyle}
-            >
-                <TerminalPaneView
-                    pane={pane}
-                    command={procMetaByPane[pane.id]?.command}
-                    displayTitle={resolvedTitle.title}
-                    displayPath={resolvedTitle.path}
-                    replicas={replicas}
-                    isFocused={isMaxTarget || pane.id === activePaneId}
-                    isMaximized={isMaxTarget}
-                    isVisible={isActiveTab && !hiddenByMaximize}
-                    searchOpen={searchPaneId === pane.id}
-                    runtimeInfo={runtimeByPane[pane.id]}
-                    keyInterceptor={keyInterceptor}
-                    onFocus={onFocusPane}
-                    onCloseSearch={onCloseSearch}
-                    onRegisterHandle={onRegisterHandle}
-                    onMeasured={onPaneMeasured}
-                    onData={onData}
-                    onResize={onResize}
-                    onOscTitle={onOscTitle}
-                    onBell={onBell}
-                    onRenamePane={onRenamePane}
-                    onSplitPane={onSplitPane}
-                    onToggleMaximize={onToggleMaximize}
-                    onClosePane={onClosePane}
-                />
-            </div>;
-        })}
-
-        {maximizedPaneId === null ? geometry.gutters.map(gutter => <div
-            key={gutter.key}
-            className="split-gutter-overlay"
-            style={boxStyle(gutter.gutterBox)}
-        >
-            <div
-                className="split-gutter"
-                data-direction={gutter.direction}
-                onPointerDown={e => startGutterDrag(e, gutter.path, gutter.direction, gutter.parentBox)}
-                onDoubleClick={() => onChangeRatio(tab.id, gutter.path, 0.5)}
-            />
-        </div>) : null}
-    </div>;
-});
 
 const WorkspaceClass = injectStyle("terminal-workspace", k => `
     ${k} {
@@ -1564,6 +2148,17 @@ const WorkspaceClass = injectStyle("terminal-workspace", k => `
 
     html.dark ${k} {
         background: #000000;
+    }
+
+    ${k}[data-pane-dragging="true"],
+    ${k}[data-pane-dragging="true"] * {
+        cursor: grabbing !important;
+        user-select: none !important;
+        -webkit-user-select: none !important;
+    }
+
+    ${k}[data-pane-dragging="true"] .pane-slot {
+        pointer-events: none;
     }
 
     ${k} .top-bar {
@@ -1594,6 +2189,15 @@ const WorkspaceClass = injectStyle("terminal-workspace", k => `
         display: inline-flex;
         align-items: center;
         justify-content: center;
+    }
+
+    ${k} .tab-title-path {
+        color: var(--textSecondary);
+        font-weight: 400;
+    }
+
+    ${k} .tab-strip-item[data-active="false"]:not(:hover) .tab-title-path {
+        opacity: 0.72;
     }
 
     ${k} .tab-activity-dot {
@@ -1795,6 +2399,72 @@ const WorkspaceClass = injectStyle("terminal-workspace", k => `
 
     ${k} .split-gutter:hover::after {
         background: var(--primaryMain);
+    }
+
+    ${k} .pane-drop-overlay {
+        position: absolute;
+        z-index: 20;
+        pointer-events: none;
+        box-sizing: border-box;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--primaryLight) 20%, transparent);
+        border: 1.5px solid color-mix(in srgb, var(--primaryMain) 55%, transparent);
+        transition: left 90ms ease, top 90ms ease, width 90ms ease, height 90ms ease;
+    }
+
+    html.dark ${k} .pane-drop-overlay {
+        background: rgba(140, 175, 220, 0.16);
+        border-color: rgba(160, 195, 240, 0.48);
+    }
+
+    ${k} .pane-drag-pill {
+        position: fixed;
+        top: 0;
+        left: 0;
+        z-index: 10002;
+        pointer-events: none;
+        height: 28px;
+        max-width: 220px;
+        padding: 0 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        box-sizing: border-box;
+        border-radius: 7px;
+        border: 1px solid var(--borderColorHover);
+        background: var(--backgroundCard);
+        color: var(--textPrimary);
+        font-family: var(--sansSerif);
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+        will-change: transform;
+    }
+
+    html.dark ${k} .pane-drag-pill {
+        background: #161a20;
+        border-color: rgba(255, 255, 255, 0.16);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+
+    ${k} .pane-drag-pill-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 0;
+        flex: none;
+        color: inherit;
+    }
+
+    ${k} .pane-drag-pill-icon.warning {
+        color: #d29922;
+    }
+
+    ${k} .pane-drag-pill-title {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
     }
 
     ${k} .empty-state {

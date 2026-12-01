@@ -176,7 +176,6 @@ export const TabProcessIconCluster = React.memo(function TabProcessIconCluster({
 
     const maxSecondary = MAX_TAB_CLUSTER_ICONS - 1;
     const secondary = [...distinctOthers, ...duplicateOthers].slice(0, maxSecondary);
-    const overflowCount = Math.max(0, panes.length - (1 + secondary.length));
 
     const summaryNames = [activePane, ...others]
         .map(p => normalizeProcessName(p?.command))
@@ -196,9 +195,6 @@ export const TabProcessIconCluster = React.memo(function TabProcessIconCluster({
                 <ProcessIcon command={pane.command} size={11} />
             </span>
         ))}
-        {overflowCount > 0 ? (
-            <span className="cluster-overflow">+{overflowCount}</span>
-        ) : null}
         {hasActivity ? <span className="tab-activity-dot" /> : null}
     </span>;
 });
@@ -332,22 +328,5 @@ const TabIconClusterClass = injectStyle("tab-process-icon-cluster", k => `
 
     .tab-strip-item:hover ${k} .secondary-chip[data-depth="2"] {
         opacity: 0.78;
-    }
-
-    ${k} .cluster-overflow {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        height: 15px;
-        padding: 0 4px;
-        margin-left: 3px;
-        border-radius: 4px;
-        border: 1px solid var(--chip-secondary-border);
-        background: var(--chip-secondary-bg);
-        color: var(--textSecondary);
-        font-size: 9.5px;
-        font-weight: 600;
-        line-height: 1;
-        font-variant-numeric: tabular-nums;
     }
 `);

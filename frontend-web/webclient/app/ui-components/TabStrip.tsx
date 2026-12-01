@@ -39,6 +39,10 @@ export interface TabStripItem {
     showClose?: boolean;
 }
 
+export type TabStripDropTarget =
+    | {kind: "tab"; tabId: string}
+    | {kind: "new-tab"; insertIndex: number};
+
 export function TabStrip({
     items,
     activeId,
@@ -52,6 +56,8 @@ export function TabStrip({
     disableShortcuts = false,
     slim = false,
     autoSize = true,
+    dropTarget = null,
+    stripRef,
 }: {
     items: TabStripItem[];
     activeId?: string;
@@ -65,8 +71,16 @@ export function TabStrip({
     disableShortcuts?: boolean;
     slim?: boolean;
     autoSize?: boolean;
+    dropTarget?: TabStripDropTarget | null;
+    stripRef?: React.RefObject<HTMLDivElement | null>;
 }): React.ReactNode {
     const tabsRef = useRef<HTMLDivElement | null>(null);
+    const setTabsNode = useCallback((node: HTMLDivElement | null) => {
+        tabsRef.current = node;
+        if (stripRef) {
+            stripRef.current = node;
+        }
+    }, [stripRef]);
     const tabRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const dragRef = useRef<TabDragState | null>(null);
     const dropFrameRef = useRef<number | null>(null);
@@ -350,70 +364,86 @@ export function TabStrip({
     }, [items]);
 
     const destinationSlots = drag ? slotsForOrder(drag, drag.order) : null;
+    const skeletonIndex = dropTarget?.kind === "new-tab"
+        ? Math.max(0, Math.min(items.length, dropTarget.insertIndex))
+        : null;
 
-    return <div className={`${TabStripClass} ${className ?? ""}`} ref={tabsRef} role="tablist" data-reordering={drag !== null} data-slim={slim.toString()} data-auto-size={autoSize.toString()}>
-        {items.map(item => {
+    const skeletonTab = skeletonIndex !== null ? (
+        <div key="__tab-drop-skeleton" className="tab-strip-skeleton" aria-hidden="true">
+            <span className="tab-strip-skeleton-icon" />
+            <span className="tab-strip-skeleton-label" />
+        </div>
+    ) : null;
+
+    return <div className={`${TabStripClass} ${className ?? ""}`} ref={setTabsNode} role="tablist" data-reordering={drag !== null} data-slim={slim.toString()} data-auto-size={autoSize.toString()}>
+        {items.map((item, index) => {
             const isActive = item.id === activeId;
+            const isDropTarget = dropTarget?.kind === "tab" && dropTarget.tabId === item.id;
             const closeIcon = hoveredClose === item.id ? item.closeIconOnHover ?? item.closeIcon ?? "close" : item.closeIcon ?? "close";
             const baseSlot = drag?.slots[item.id];
             const destinationSlot = destinationSlots?.[item.id];
             const left = item.id === drag?.id ? drag.pointerLeft : destinationSlot?.left;
-            return <div
-                key={item.id}
-                ref={node => {
-                    tabRefs.current[item.id] = node;
-                }}
-                className="tab-strip-item"
-                role="tab"
-                tabIndex={0}
-                aria-selected={isActive}
-                data-active={isActive}
-                data-dragging={drag?.id === item.id}
-                data-dropping={drag?.dropping && drag.id === item.id}
-                style={baseSlot && left !== undefined ? {transform: `translateX(${left - baseSlot.left}px)`} : undefined}
-                onPointerDown={e => beginDrag(e, item.id)}
-                onMouseDown={e => {
-                    if (e.button === 1 && item.showClose !== false && !(e.target as HTMLElement).closest(".tab-strip-close")) {
-                        e.preventDefault();
-                        onClose(item.id);
-                    }
-                }}
-                onTransitionEnd={e => {
-                    if (e.target === e.currentTarget && e.propertyName === "transform" && drag?.dropping && drag.id === item.id) commitDrop();
-                }}
-                onClick={() => onActivate(item.id)}
-                onKeyDown={e => {
-                    if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onActivate(item.id);
-                    }
-                }}
-                onContextMenu={e => {
-                    if (!onContextMenu) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onContextMenu(item.id, {x: e.clientX, y: e.clientY});
-                }}
-            >
-                {item.icon ? <span className="tab-strip-icon">{item.icon}</span> : null}
-                <TabStripTitle title={item.title} tooltip={item.tooltip} />
-                {item.showClose === false ? null : <TooltipV2 tooltip={item.closeTooltip} side="top" contentWidth={150} triggerClassName={`${CloseTooltipTrigger} tab-strip-close-tooltip`}>
-                    <button
-                        type="button"
-                        className="tab-strip-close"
-                        aria-label={item.closeLabel}
-                        onMouseEnter={() => setHoveredClose(item.id)}
-                        onMouseLeave={() => setHoveredClose(null)}
-                        onClick={e => {
-                            e.stopPropagation();
+            return <React.Fragment key={item.id}>
+                {skeletonIndex === index ? skeletonTab : null}
+                <div
+                    ref={node => {
+                        tabRefs.current[item.id] = node;
+                    }}
+                    className="tab-strip-item"
+                    role="tab"
+                    tabIndex={0}
+                    aria-selected={isActive}
+                    data-tab-id={item.id}
+                    data-active={isActive}
+                    data-drop-target={isDropTarget ? "true" : undefined}
+                    data-dragging={drag?.id === item.id}
+                    data-dropping={drag?.dropping && drag.id === item.id}
+                    style={baseSlot && left !== undefined ? {transform: `translateX(${left - baseSlot.left}px)`} : undefined}
+                    onPointerDown={e => beginDrag(e, item.id)}
+                    onMouseDown={e => {
+                        if (e.button === 1 && item.showClose !== false && !(e.target as HTMLElement).closest(".tab-strip-close")) {
+                            e.preventDefault();
                             onClose(item.id);
-                        }}
-                    >
-                        <Icon name={closeIcon} size={10} />
-                    </button>
-                </TooltipV2>}
-            </div>;
+                        }
+                    }}
+                    onTransitionEnd={e => {
+                        if (e.target === e.currentTarget && e.propertyName === "transform" && drag?.dropping && drag.id === item.id) commitDrop();
+                    }}
+                    onClick={() => onActivate(item.id)}
+                    onKeyDown={e => {
+                        if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onActivate(item.id);
+                        }
+                    }}
+                    onContextMenu={e => {
+                        if (!onContextMenu) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onContextMenu(item.id, {x: e.clientX, y: e.clientY});
+                    }}
+                >
+                    {item.icon ? <span className="tab-strip-icon">{item.icon}</span> : null}
+                    <TabStripTitle title={item.title} tooltip={item.tooltip} />
+                    {item.showClose === false ? null : <TooltipV2 tooltip={item.closeTooltip} side="top" contentWidth={150} triggerClassName={`${CloseTooltipTrigger} tab-strip-close-tooltip`}>
+                        <button
+                            type="button"
+                            className="tab-strip-close"
+                            aria-label={item.closeLabel}
+                            onMouseEnter={() => setHoveredClose(item.id)}
+                            onMouseLeave={() => setHoveredClose(null)}
+                            onClick={e => {
+                                e.stopPropagation();
+                                onClose(item.id);
+                            }}
+                        >
+                            <Icon name={closeIcon} size={10} />
+                        </button>
+                    </TooltipV2>}
+                </div>
+            </React.Fragment>;
         })}
+        {skeletonIndex === items.length ? skeletonTab : null}
     </div>;
 }
 
@@ -569,6 +599,70 @@ const TabStripClass = injectStyle("tab-strip", k => `
     html.dark ${k} .tab-strip-item[data-active="true"] {
         background: #1a1e23;
         border-color: var(--borderColorHover);
+    }
+
+    ${k} .tab-strip-item[data-drop-target="true"] {
+        background: color-mix(in srgb, var(--primaryLight) 20%, transparent);
+        border-color: var(--primaryMain);
+        color: var(--textPrimary);
+    }
+
+    html.dark ${k} .tab-strip-item[data-drop-target="true"] {
+        background: rgba(140, 175, 220, 0.18);
+        border-color: rgba(160, 195, 240, 0.72);
+        color: var(--textPrimary);
+    }
+
+    ${k} .tab-strip-skeleton {
+        flex: 0 0 96px;
+        width: 96px;
+        height: 32px;
+        align-self: center;
+        padding: 0 10px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        box-sizing: border-box;
+        border: 1.5px dashed color-mix(in srgb, var(--primaryMain) 55%, transparent);
+        border-radius: 7px;
+        background: color-mix(in srgb, var(--primaryLight) 16%, transparent);
+        pointer-events: none;
+    }
+
+    ${k}[data-slim="true"] .tab-strip-skeleton {
+        flex-basis: 80px;
+        width: 80px;
+        height: 24px;
+        padding: 0 7px;
+        border-radius: 5px;
+    }
+
+    html.dark ${k} .tab-strip-skeleton {
+        border-color: rgba(160, 195, 240, 0.48);
+        background: rgba(140, 175, 220, 0.12);
+    }
+
+    ${k} .tab-strip-skeleton-icon {
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        flex: none;
+        background: color-mix(in srgb, var(--primaryMain) 26%, transparent);
+    }
+
+    ${k} .tab-strip-skeleton-label {
+        height: 7px;
+        flex: 1;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--primaryMain) 20%, transparent);
+    }
+
+    html.dark ${k} .tab-strip-skeleton-icon {
+        background: rgba(160, 195, 240, 0.28);
+    }
+
+    html.dark ${k} .tab-strip-skeleton-label {
+        background: rgba(160, 195, 240, 0.2);
     }
 
     ${k} .tab-strip-item:focus-visible,

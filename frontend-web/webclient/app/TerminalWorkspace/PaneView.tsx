@@ -49,10 +49,12 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     isFocused,
     isMaximized,
     isVisible,
+    isDraggingSource = false,
     searchOpen,
     runtimeInfo,
     keyInterceptor,
     onFocus,
+    onStartDrag,
     onCloseSearch,
     onRegisterHandle,
     onMeasured,
@@ -73,10 +75,12 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     isFocused: boolean;
     isMaximized: boolean;
     isVisible: boolean;
+    isDraggingSource?: boolean;
     searchOpen: boolean;
     runtimeInfo: PaneRuntimeInfo | undefined;
     keyInterceptor: (event: KeyboardEvent) => boolean;
     onFocus: (paneId: string) => void;
+    onStartDrag?: (paneId: string, event: React.PointerEvent<HTMLDivElement>) => void;
     onCloseSearch: () => void;
     onRegisterHandle: (paneId: string, handle: TerminalEngineHandle | null) => void;
     onMeasured?: (paneId: string) => void;
@@ -177,11 +181,21 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     return <div
         className={PaneCardClass}
         data-focused={isFocused}
+        data-dragging-source={isDraggingSource ? "true" : undefined}
         onMouseDown={() => {
             if (!isFocused) onFocus(pane.id);
         }}
     >
-        <div className="pane-header" style={headerStyle}>
+        <div
+            className="pane-header"
+            style={headerStyle}
+            onPointerDown={e => {
+                if (!onStartDrag || editingTitle || e.button !== 0) return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest(".pane-controls, button, input, form, .rank-popover")) return;
+                onStartDrag(pane.id, e);
+            }}
+        >
             <div className="pane-header-left">
                 <TooltipV2 tooltip={hasWarning ? runtimeInfo?.warning : (command || "Terminal pane")} triggerClassName="pane-icon-trigger">
                     <span className={`pane-icon ${hasWarning ? "warning" : ""}`}>
@@ -424,6 +438,10 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         opacity: 1;
     }
 
+    ${k}[data-dragging-source="true"] {
+        opacity: 0.38;
+    }
+
     ${k} .pane-header {
         height: 28px;
         flex: none;
@@ -434,9 +452,11 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         gap: 8px;
         background: ${terminalThemes.light.background};
         font-family: var(--sansSerif);
-        font-size: 12px;
+        font-size: 13px;
         color: var(--textPrimary);
         user-select: none;
+        touch-action: none;
+        cursor: move;
         transition: background-color 120ms ease, color 120ms ease;
     }
 
@@ -484,7 +504,6 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         overflow: hidden;
         text-overflow: ellipsis;
         font-weight: 500;
-        cursor: text;
     }
 
     ${k} .pane-title-path {
@@ -495,6 +514,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
     ${k} .title-edit-form {
         flex: 1;
         min-width: 0;
+        cursor: default;
     }
 
     ${k} .title-input {
@@ -506,6 +526,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         color: var(--textPrimary);
         font: inherit;
         outline: none;
+        cursor: text;
     }
 
     ${k} .node-badge {
@@ -523,6 +544,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         align-items: center;
         gap: 2px;
         flex: none;
+        cursor: default;
     }
 
     ${k} .pane-btn {
