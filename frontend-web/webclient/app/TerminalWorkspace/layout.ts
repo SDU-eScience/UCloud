@@ -521,3 +521,39 @@ export function appendPaneToRightOfLayout(
         second: {kind: "pane", paneId},
     };
 }
+
+export interface PaneProcMeta {
+    command: string;
+    cwd: string;
+    busy: boolean;
+}
+
+export interface PaneDisplayTitle {
+    title: string;
+    path?: string;
+}
+
+export function resolvePaneDisplayTitle(
+    pane: {title: string; titlePinned: boolean},
+    procMeta: PaneProcMeta | undefined,
+    oscTitle: string | undefined,
+): PaneDisplayTitle {
+    if (pane.titlePinned && pane.title.trim()) {
+        return {title: pane.title.trim()};
+    }
+    const command = procMeta?.command.trim() ?? "";
+    const cwd = procMeta?.cwd.trim() ?? "";
+    if (command && cwd) {
+        return {title: command, path: cwd};
+    }
+    if (command) {
+        return {title: command};
+    }
+    if (cwd) {
+        return {title: "", path: cwd};
+    }
+    if (oscTitle) {
+        return {title: oscTitle};
+    }
+    return {title: pane.title};
+}

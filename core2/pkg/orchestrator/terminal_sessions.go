@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ucloud.dk/core/pkg/coreutil"
@@ -53,6 +54,41 @@ type terminalPaneRow struct {
 	CreatedAt     time.Time
 }
 
+type terminalPaneMetaEntry struct {
+	Command string
+	Cwd     string
+}
+
+var terminalPaneMetaMu sync.RWMutex
+var terminalPaneMetaCache = map[string]terminalPaneMetaEntry{}
+
+func terminalPaneMetaSet(paneId string, command string, cwd string) {
+	terminalPaneMetaMu.Lock()
+	terminalPaneMetaCache[paneId] = terminalPaneMetaEntry{
+		Command: command,
+		Cwd:     cwd,
+	}
+	terminalPaneMetaMu.Unlock()
+}
+
+func terminalPaneMetaGet(paneId string) terminalPaneMetaEntry {
+	terminalPaneMetaMu.RLock()
+	entry := terminalPaneMetaCache[paneId]
+	terminalPaneMetaMu.RUnlock()
+	return entry
+}
+
+func terminalPaneMetaDelete(paneIds ...string) {
+	if len(paneIds) == 0 {
+		return
+	}
+	terminalPaneMetaMu.Lock()
+	for _, id := range paneIds {
+		delete(terminalPaneMetaCache, id)
+	}
+	terminalPaneMetaMu.Unlock()
+}
+
 func initTerminalSessions() {
 	orcapi.JobsTerminalSessionsBrowse.Handler(func(info rpc.RequestInfo, request orcapi.TerminalSessionsBrowseRequest) (orcapi.TerminalSessionsBrowseResponse, *util.HttpError) {
 		featureErr := coreutil.FeatureIsEnabled(info.Actor, fndapi.FeatureTerminalV2)
@@ -89,8 +125,29 @@ func initTerminalSessions() {
 			PaneCount        int
 		}
 
-		rows := db.NewTx(func(tx *db.Transaction) []browseRow {
-			return db.Select[browseRow](
+		type browseTabRow struct {
+			Id           string
+			SessionId    string
+			Title        string
+			TitlePinned  bool
+			Position     int
+			ActivePaneId sql.NullString
+			PaneCount    int
+		}
+
+		type browsePaneRow struct {
+			Id          string
+			TabId       string
+			Title       string
+			TitlePinned bool
+			Rank        int
+		}
+
+		var rows []browseRow
+		var tabRows []browseTabRow
+		var paneRows []browsePaneRow
+		db.NewTx0(func(tx *db.Transaction) {
+			rows = db.Select[browseRow](
 				tx,
 				`
 					select
@@ -129,7 +186,83 @@ func initTerminalSessions() {
 					"job_id":   filterJobId,
 				},
 			)
+			tabRows = db.Select[browseTabRow](
+				tx,
+				`
+					select
+						t.id,
+						t.session_id,
+						t.title,
+						t.title_pinned,
+						t.position,
+						t.active_pane_id,
+						(
+							select count(*)
+							from terminal.panes p
+							where p.tab_id = t.id
+						) as pane_count
+					from
+						terminal.tabs t
+						join terminal.sessions s on s.id = t.session_id
+					where
+						s.created_by = :username
+						and (cast(:job_id as bigint) is null or s.job_id = cast(:job_id as bigint))
+					order by t.position asc, t.id asc
+				`,
+				db.Params{
+					"username": info.Actor.Username,
+					"job_id":   filterJobId,
+				},
+			)
+			paneRows = db.Select[browsePaneRow](
+				tx,
+				`
+					select
+						p.id,
+						p.tab_id,
+						p.title,
+						p.title_pinned,
+						p.rank
+					from
+						terminal.panes p
+						join terminal.sessions s on s.id = p.session_id
+					where
+						s.created_by = :username
+						and (cast(:job_id as bigint) is null or s.job_id = cast(:job_id as bigint))
+					order by p.created_at asc, p.id asc
+				`,
+				db.Params{
+					"username": info.Actor.Username,
+					"job_id":   filterJobId,
+				},
+			)
 		})
+
+		panesByTab := make(map[string][]orcapi.TerminalSessionPaneSummary, len(tabRows))
+		for _, pr := range paneRows {
+			meta := terminalPaneMetaGet(pr.Id)
+			panesByTab[pr.TabId] = append(panesByTab[pr.TabId], orcapi.TerminalSessionPaneSummary{
+				Id:          pr.Id,
+				Title:       pr.Title,
+				TitlePinned: pr.TitlePinned,
+				Rank:        pr.Rank,
+				LastCommand: meta.Command,
+				LastCwd:     meta.Cwd,
+			})
+		}
+
+		tabsBySession := make(map[string][]orcapi.TerminalSessionTabSummary, len(rows))
+		for _, tr := range tabRows {
+			tabsBySession[tr.SessionId] = append(tabsBySession[tr.SessionId], orcapi.TerminalSessionTabSummary{
+				Id:           tr.Id,
+				Title:        tr.Title,
+				TitlePinned:  tr.TitlePinned,
+				Position:     tr.Position,
+				ActivePaneId: tr.ActivePaneId.String,
+				PaneCount:    tr.PaneCount,
+				Panes:        panesByTab[tr.Id],
+			})
+		}
 
 		staleSessionIds := make([]string, 0)
 		summaries := make([]orcapi.TerminalSessionSummary, 0, len(rows))
@@ -161,6 +294,7 @@ func initTerminalSessions() {
 				CreatedAt:        fndapi.Timestamp(row.CreatedAt),
 				UpdatedAt:        fndapi.Timestamp(row.UpdatedAt),
 				LastAccessedAt:   fndapi.Timestamp(row.LastAccessedAt),
+				Tabs:             tabsBySession[row.Id],
 			})
 		}
 
@@ -419,6 +553,19 @@ func initTerminalSessions() {
 				)
 				if !ok {
 					continue
+				}
+
+				if paneUpdate.LastCommand.Present || paneUpdate.LastCwd.Present {
+					prev := terminalPaneMetaGet(paneUpdate.Id)
+					nextCmd := prev.Command
+					if paneUpdate.LastCommand.Present {
+						nextCmd = strings.TrimSpace(paneUpdate.LastCommand.Value)
+					}
+					nextCwd := prev.Cwd
+					if paneUpdate.LastCwd.Present {
+						nextCwd = strings.TrimSpace(paneUpdate.LastCwd.Value)
+					}
+					terminalPaneMetaSet(paneUpdate.Id, nextCmd, nextCwd)
 				}
 
 				paneTitle := existingPane.Title
@@ -1409,6 +1556,7 @@ func initTerminalSessions() {
 		})
 
 		if hasHandle {
+			terminalPaneMetaDelete(request.PaneId)
 			terminalSessionKillHandlesBestEffort(info.Actor.Username, job, []orcapi.TerminalSessionProviderHandleTarget{targetHandle})
 		}
 

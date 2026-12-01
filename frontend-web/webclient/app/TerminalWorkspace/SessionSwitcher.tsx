@@ -1274,7 +1274,6 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                                                 {formatCompactTimeLeft(timeLeft)}
                                             </span>
                                         ) : null}
-                                        {isCurrentJob ? <span className="current-pill">Current</span> : null}
                                     </span>
                                 </button>;
                             })}
@@ -1363,19 +1362,48 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        border: 1px solid var(--borderColor);
+        border: 1px solid var(--ws-border, var(--borderColor));
         border-radius: 7px;
-        background: var(--backgroundCard);
-        color: var(--textPrimary);
+        background: var(--ws-surface, var(--backgroundCard));
+        color: var(--ws-fg, var(--textPrimary));
         cursor: pointer;
         text-align: left;
         transition: background-color 120ms ease, border-color 120ms ease;
     }
 
+    .vsidebar-switcher-wrap ${k} .switcher-trigger {
+        min-width: 0;
+        width: 100%;
+        max-width: none;
+        height: 36px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 7px 7px 0 0;
+        background: transparent;
+    }
+
+    html.dark .vsidebar-switcher-wrap ${k} .switcher-trigger {
+        background: transparent;
+    }
+
+    .vsidebar-switcher-wrap ${k} .switcher-trigger:hover,
+    .vsidebar-switcher-wrap ${k} .switcher-trigger[data-open="true"] {
+        background: var(--ws-hover, var(--menu-hover));
+    }
+
+    .vsidebar-switcher-wrap ${k} .switcher-trigger[data-expiring="true"] {
+        box-shadow: inset 0 -2px 0 var(--menu-warning-border);
+    }
+
+    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-menu {
+        left: auto;
+        right: 0;
+    }
+
     ${k} .switcher-trigger:hover,
     ${k} .switcher-trigger[data-open="true"] {
-        border-color: var(--borderColorHover);
-        background: var(--menu-hover);
+        border-color: var(--ws-border-hover, var(--borderColorHover));
+        background: var(--ws-hover, var(--menu-hover));
     }
 
     ${k} .switcher-trigger[data-expiring="true"] {
@@ -1383,12 +1411,12 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
     }
 
     html.dark ${k} .switcher-trigger {
-        background: #0a0a0a;
+        background: var(--ws-surface, #0a0a0a);
     }
 
     html.dark ${k} .switcher-trigger:hover,
     html.dark ${k} .switcher-trigger[data-open="true"] {
-        background: #15181c;
+        background: var(--ws-hover, #15181c);
     }
 
     ${k} .switcher-title {
@@ -1404,7 +1432,7 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
 
     ${k} .switcher-job-id {
         font-weight: 400;
-        color: var(--textSecondary);
+        color: var(--ws-fg-secondary, var(--textSecondary));
     }
 
     ${k} .trigger-time {
@@ -1414,7 +1442,7 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
         gap: 4px;
         font-size: 11.5px;
         font-variant-numeric: tabular-nums;
-        color: var(--textSecondary);
+        color: var(--ws-fg-secondary, var(--textSecondary));
         white-space: nowrap;
     }
 
@@ -1429,7 +1457,7 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
         align-items: center;
         justify-content: center;
         line-height: 0;
-        color: var(--textSecondary);
+        color: var(--ws-fg-secondary, var(--textSecondary));
     }
 
     ${k} .switcher-menu {
@@ -1445,6 +1473,16 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
         border-radius: 8px;
         box-shadow: var(--menu-shadow);
         user-select: none;
+    }
+
+    [data-tab-placement="bottom"] ${k} .switcher-menu {
+        top: auto;
+        bottom: calc(100% + 6px);
+    }
+
+    [data-tab-placement="right"] ${k} .switcher-menu {
+        left: auto;
+        right: 0;
     }
 
     ${k} .menu-filter {
@@ -1860,6 +1898,21 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
         width: 8px;
     }
 
+    [data-tab-placement="bottom"] ${k} .switcher-submenu {
+        top: auto !important;
+        bottom: 0;
+    }
+
+    [data-tab-placement="right"] ${k} .switcher-submenu {
+        left: auto;
+        right: calc(100% + 4px);
+    }
+
+    [data-tab-placement="right"] ${k} .switcher-submenu::before {
+        left: auto;
+        right: -8px;
+    }
+
     ${k} .new-session-submenu {
         width: 310px;
     }
@@ -1931,15 +1984,6 @@ const SwitcherClass = injectStyle("terminal-session-switcher", k => `
         display: inline-flex;
         align-items: center;
         gap: 6px;
-    }
-
-    ${k} .current-pill {
-        font-size: 10.5px;
-        font-weight: 600;
-        padding: 1px 6px;
-        border-radius: 4px;
-        background: var(--menu-accent-soft);
-        color: var(--menu-accent);
     }
 
     ${k} .empty-hint {

@@ -45,21 +45,41 @@ type TerminalSessionTab struct {
 	Panes        []TerminalSessionPane     `json:"panes"`
 }
 
+type TerminalSessionPaneSummary struct {
+	Id          string `json:"id"`
+	Title       string `json:"title"`
+	TitlePinned bool   `json:"titlePinned"`
+	Rank        int    `json:"rank"`
+	LastCommand string `json:"lastCommand,omitempty"`
+	LastCwd     string `json:"lastCwd,omitempty"`
+}
+
+type TerminalSessionTabSummary struct {
+	Id           string                       `json:"id"`
+	Title        string                       `json:"title"`
+	TitlePinned  bool                         `json:"titlePinned"`
+	Position     int                          `json:"position"`
+	ActivePaneId string                       `json:"activePaneId,omitempty"`
+	PaneCount    int                          `json:"paneCount"`
+	Panes        []TerminalSessionPaneSummary `json:"panes,omitempty"`
+}
+
 type TerminalSessionSummary struct {
-	Id               string        `json:"id"`
-	JobId            string        `json:"jobId"`
-	JobTitle         string        `json:"jobTitle"`
-	ApplicationName  string        `json:"applicationName"`
-	ApplicationTitle string        `json:"applicationTitle"`
-	ProviderId       string        `json:"providerId"`
-	Replicas         int           `json:"replicas"`
-	Title            string        `json:"title"`
-	TabCount         int           `json:"tabCount"`
-	PaneCount        int           `json:"paneCount"`
-	Revision         int64         `json:"revision"`
-	CreatedAt        fnd.Timestamp `json:"createdAt"`
-	UpdatedAt        fnd.Timestamp `json:"updatedAt"`
-	LastAccessedAt   fnd.Timestamp `json:"lastAccessedAt"`
+	Id               string                      `json:"id"`
+	JobId            string                      `json:"jobId"`
+	JobTitle         string                      `json:"jobTitle"`
+	ApplicationName  string                      `json:"applicationName"`
+	ApplicationTitle string                      `json:"applicationTitle"`
+	ProviderId       string                      `json:"providerId"`
+	Replicas         int                         `json:"replicas"`
+	Title            string                      `json:"title"`
+	TabCount         int                         `json:"tabCount"`
+	PaneCount        int                         `json:"paneCount"`
+	Revision         int64                       `json:"revision"`
+	CreatedAt        fnd.Timestamp               `json:"createdAt"`
+	UpdatedAt        fnd.Timestamp               `json:"updatedAt"`
+	LastAccessedAt   fnd.Timestamp               `json:"lastAccessedAt"`
+	Tabs             []TerminalSessionTabSummary `json:"tabs,omitempty"`
 }
 
 type TerminalSessionDetail struct {
@@ -115,6 +135,8 @@ type TerminalSessionPaneUpdate struct {
 	Id          string              `json:"id"`
 	Title       util.Option[string] `json:"title"`
 	TitlePinned util.Option[bool]   `json:"titlePinned"`
+	LastCommand util.Option[string] `json:"lastCommand"`
+	LastCwd     util.Option[string] `json:"lastCwd"`
 }
 
 type TerminalSessionUpdateRequest struct {

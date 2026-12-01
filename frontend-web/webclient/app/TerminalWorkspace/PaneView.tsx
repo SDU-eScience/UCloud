@@ -5,10 +5,12 @@ import Icon from "@/ui-components/Icon";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import {TerminalEngineHandle, TerminalFrameColors, useTerminalEngine} from "@/TerminalEngine/engine";
 import {TerminalSearchBar} from "@/TerminalEngine/SearchBar";
-import {terminalThemes} from "@/TerminalEngine/themes";
+import {getActiveTerminalTheme, subscribeTerminalThemeChange, TerminalPalette, terminalThemes} from "@/TerminalEngine/themes";
+import {formatKeyComboString, resolveTerminalShortcuts, useTerminalSettings} from "@/TerminalEngine/settings";
 import {ProcessIcon} from "@/TerminalWorkspace/processIcons";
-import {formatTerminalShortcut} from "@/TerminalWorkspace/ShortcutsModal";
 import {TerminalSessionPane, TerminalSessionSplitDirection} from "@/UCloud/TerminalSessionsApi";
+
+const PANE_BODY_TOP_PAD = 5;
 
 export interface PaneRuntimeInfo {
     warning: string;
@@ -16,28 +18,65 @@ export interface PaneRuntimeInfo {
     error: string;
 }
 
-function isColorLight(color: string): boolean | null {
-    const rgbMatch = color.match(/^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i);
-    let r = 0;
-    let g = 0;
-    let b = 0;
+function linearizeChannel(channel: number): number {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function parseRgbColor(color: string): [number, number, number] | null {
+    const rgbMatch = color.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
     if (rgbMatch) {
-        r = Number.parseInt(rgbMatch[1], 10);
-        g = Number.parseInt(rgbMatch[2], 10);
-        b = Number.parseInt(rgbMatch[3], 10);
-    } else if (/^#[0-9a-f]{6}$/i.test(color)) {
-        r = Number.parseInt(color.slice(1, 3), 16);
-        g = Number.parseInt(color.slice(3, 5), 16);
-        b = Number.parseInt(color.slice(5, 7), 16);
-    } else if (/^#[0-9a-f]{3}$/i.test(color)) {
-        r = Number.parseInt(color[1] + color[1], 16);
-        g = Number.parseInt(color[2] + color[2], 16);
-        b = Number.parseInt(color[3] + color[3], 16);
-    } else {
-        return null;
+        return [
+            Number.parseInt(rgbMatch[1], 10),
+            Number.parseInt(rgbMatch[2], 10),
+            Number.parseInt(rgbMatch[3], 10),
+        ];
     }
-    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return luminance > 0.58;
+    if (/^#[0-9a-f]{6}$/i.test(color)) {
+        return [
+            Number.parseInt(color.slice(1, 3), 16),
+            Number.parseInt(color.slice(3, 5), 16),
+            Number.parseInt(color.slice(5, 7), 16),
+        ];
+    }
+    if (/^#[0-9a-f]{3}$/i.test(color)) {
+        return [
+            Number.parseInt(color[1] + color[1], 16),
+            Number.parseInt(color[2] + color[2], 16),
+            Number.parseInt(color[3] + color[3], 16),
+        ];
+    }
+    return null;
+}
+
+function isColorLight(color: string): boolean | null {
+    const rgb = parseRgbColor(color);
+    if (!rgb) return null;
+    const [r, g, b] = rgb;
+    const luminance = 0.2126 * linearizeChannel(r) + 0.7152 * linearizeChannel(g) + 0.0722 * linearizeChannel(b);
+    return luminance > 0.19;
+}
+
+function pickMaximizeAccentColors(palette: TerminalPalette): {bg: string; fg: string} {
+    const brightRgb = parseRgbColor(palette.brightBlue);
+    const baseRgb = parseRgbColor(palette.blue);
+    const brightChroma = brightRgb ? Math.max(...brightRgb) - Math.min(...brightRgb) : 0;
+    const baseChroma = baseRgb ? Math.max(...baseRgb) - Math.min(...baseRgb) : 0;
+    const bg = brightRgb && (brightChroma >= 25 || brightChroma >= baseChroma)
+        ? palette.brightBlue
+        : palette.blue || palette.brightBlue;
+
+    const bgRgb = parseRgbColor(bg);
+    if (!bgRgb) return {bg, fg: "#ffffff"};
+    const perceivedLuma = (0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2]) / 255;
+    if (perceivedLuma > 0.56) {
+        const themeBgRgb = parseRgbColor(palette.background);
+        const themeBgLuma = themeBgRgb
+            ? (0.299 * themeBgRgb[0] + 0.587 * themeBgRgb[1] + 0.114 * themeBgRgb[2]) / 255
+            : 1;
+        return {bg, fg: themeBgLuma < 0.25 ? palette.background : "#111418"};
+    }
+    return {bg, fg: "#ffffff"};
 }
 
 export const TerminalPaneView = React.memo(function TerminalPaneView({
@@ -105,9 +144,19 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     const [titleDraft, setTitleDraft] = useState(pane.title);
     const [dismissedWarning, setDismissedWarning] = useState(false);
     const [frameColors, setFrameColors] = useState<TerminalFrameColors | null>(null);
+    const [activeTheme, setActiveTheme] = useState<TerminalPalette>(() => getActiveTerminalTheme());
     const [rankPickerDir, setRankPickerDir] = useState<TerminalSessionSplitDirection | null>(null);
     const controlsRef = useRef<HTMLDivElement | null>(null);
     const titleEditCancelledRef = useRef(false);
+    const terminalSettings = useTerminalSettings();
+    const resolvedShortcuts = resolveTerminalShortcuts(terminalSettings);
+
+    useEffect(() => {
+        setActiveTheme(getActiveTerminalTheme());
+        return subscribeTerminalThemeChange(() => {
+            setActiveTheme(getActiveTerminalTheme());
+        });
+    }, []);
 
     useEffect(() => {
         if (!rankPickerDir) return;
@@ -169,19 +218,44 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     const hasWarning = Boolean(runtimeInfo?.fallbackShell && runtimeInfo?.warning);
     const hasMultiNode = replicas > 1;
 
-    const headerBg = frameColors?.top ?? null;
+    const cardBg = activeTheme.background;
+    const headerBg = frameColors?.top ?? activeTheme.background;
     const headerLight = headerBg ? isColorLight(headerBg) : null;
-    const headerStyle: React.CSSProperties | undefined = headerBg
-        ? {
+    const maximizeAccent = pickMaximizeAccentColors(activeTheme);
+    const headerStyle = headerBg
+        ? ({
             backgroundColor: headerBg,
             color: headerLight === null ? undefined : headerLight ? "#1f2328" : "#e6edf3",
-        }
+            "--pane-header-fg-secondary": headerLight === null
+                ? undefined
+                : headerLight
+                    ? "rgba(31, 35, 40, 0.68)"
+                    : "rgba(230, 237, 243, 0.68)",
+            "--pane-header-hover": headerLight === null
+                ? undefined
+                : headerLight
+                    ? "rgba(31, 35, 40, 0.10)"
+                    : "rgba(230, 237, 243, 0.12)",
+            "--pane-header-border": headerLight === null
+                ? undefined
+                : headerLight
+                    ? "rgba(31, 35, 40, 0.26)"
+                    : "rgba(230, 237, 243, 0.26)",
+            "--pane-btn-active-bg": maximizeAccent.bg,
+            "--pane-btn-active-fg": maximizeAccent.fg,
+        } as React.CSSProperties)
         : undefined;
+
+    const splitRightHint = formatKeyComboString(resolvedShortcuts.splitRight[0] ?? resolvedShortcuts.splitRight[1]);
+    const splitDownHint = formatKeyComboString(resolvedShortcuts.splitDown[0] ?? resolvedShortcuts.splitDown[1]);
+    const maxHint = formatKeyComboString(resolvedShortcuts.toggleMaximize[0] ?? resolvedShortcuts.toggleMaximize[1]);
+    const closeHint = formatKeyComboString(resolvedShortcuts.closePane[0] ?? resolvedShortcuts.closePane[1]);
 
     return <div
         className={PaneCardClass}
         data-focused={isFocused}
         data-dragging-source={isDraggingSource ? "true" : undefined}
+        style={{backgroundColor: cardBg}}
         onMouseDown={() => {
             if (!isFocused) onFocus(pane.id);
         }}
@@ -277,7 +351,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
             </div>
 
             <div className="pane-controls" ref={controlsRef}>
-                <TooltipV2 tooltip={`Split right (${formatTerminalShortcut(["ctrl", "shift"], "→")})`} triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={splitRightHint ? `Split right (${splitRightHint})` : "Split right"} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn"
@@ -293,7 +367,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         <Icon name="heroViewColumns" size={13} />
                     </button>
                 </TooltipV2>
-                <TooltipV2 tooltip={`Split down (${formatTerminalShortcut(["ctrl", "shift"], "↓")})`} triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={splitDownHint ? `Split down (${splitDownHint})` : "Split down"} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn"
@@ -311,10 +385,11 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         </span>
                     </button>
                 </TooltipV2>
-                <TooltipV2 tooltip={isMaximized ? `Restore split view (${formatTerminalShortcut(["mod", "alt"], "Enter")})` : `Maximize pane (${formatTerminalShortcut(["mod", "alt"], "Enter")})`} triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={isMaximized ? (maxHint ? `Restore split view (${maxHint})` : "Restore split view") : (maxHint ? `Maximize pane (${maxHint})` : "Maximize pane")} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn"
+                        data-active={isMaximized ? "true" : undefined}
                         onClick={e => {
                             e.stopPropagation();
                             onToggleMaximize(pane.id);
@@ -323,7 +398,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                         <Icon name={isMaximized ? "heroArrowsPointingIn" : "heroArrowsPointingOut"} size={13} />
                     </button>
                 </TooltipV2>
-                <TooltipV2 tooltip={`Close pane (${formatTerminalShortcut(["mod", "alt"], "W")})`} triggerClassName="pane-icon-trigger">
+                <TooltipV2 tooltip={closeHint ? `Close pane (${closeHint})` : "Close pane"} triggerClassName="pane-icon-trigger">
                     <button
                         type="button"
                         className="pane-btn close"
@@ -372,15 +447,23 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
             {frameColors && frameColors.canvasHeight > 0 ? (
                 <>
                     <div
+                        className="pane-edge pane-edge-top"
+                        style={{
+                            height: `${PANE_BODY_TOP_PAD + 1}px`,
+                            background: frameColors.top,
+                        }}
+                    />
+                    <div
                         className="pane-edge pane-edge-bottom"
                         style={{
-                            top: `${Math.max(0, Math.floor(frameColors.canvasHeight) - 1)}px`,
+                            top: `${Math.max(0, PANE_BODY_TOP_PAD + Math.floor(frameColors.canvasHeight) - 1)}px`,
                             background: frameColors.bottom,
                         }}
                     />
                     <div
                         className="pane-edge pane-edge-left"
                         style={{
+                            top: `${PANE_BODY_TOP_PAD}px`,
                             width: `${8 + frameColors.canvasLeft + 2}px`,
                             height: `${Math.ceil(frameColors.canvasHeight)}px`,
                             background: frameColors.leftBackground,
@@ -389,6 +472,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
                     <div
                         className="pane-edge pane-edge-right"
                         style={{
+                            top: `${PANE_BODY_TOP_PAD}px`,
                             left: `${Math.max(0, 8 + frameColors.canvasLeft + frameColors.canvasWidth - 2)}px`,
                             height: `${Math.ceil(frameColors.canvasHeight)}px`,
                             background: frameColors.rightBackground,
@@ -414,7 +498,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         height: 100%;
         min-width: 0;
         min-height: 0;
-        border: 1px solid var(--borderColor);
+        border: 1px solid var(--ws-border, var(--borderColor));
         border-radius: 8px;
         background: ${terminalThemes.light.background};
         overflow: hidden;
@@ -507,7 +591,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
     }
 
     ${k} .pane-title-path {
-        color: var(--textSecondary);
+        color: var(--pane-header-fg-secondary, var(--ws-fg-secondary, var(--textSecondary)));
         font-weight: 400;
     }
 
@@ -521,8 +605,8 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         width: 100%;
         padding: 1px 5px;
         border-radius: 4px;
-        border: 1px solid var(--primaryMain);
-        background: var(--background);
+        border: 1px solid var(--linkColor);
+        background: var(--backgroundDefault);
         color: var(--textPrimary);
         font: inherit;
         outline: none;
@@ -533,9 +617,9 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         flex: none;
         padding: 1px 6px;
         border-radius: 999px;
-        border: 1px solid var(--borderColor);
+        border: 1px solid var(--pane-header-border, var(--ws-border, var(--borderColor)));
         font-size: 10.5px;
-        color: var(--textSecondary);
+        color: var(--pane-header-fg-secondary, var(--ws-fg-secondary, var(--textSecondary)));
     }
 
     ${k} .pane-controls {
@@ -563,13 +647,25 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
     }
 
     ${k} .pane-btn:hover {
-        background: var(--rowHover);
+        background: var(--pane-header-hover, var(--ws-hover, var(--rowHover)));
         opacity: 1;
+    }
+
+    ${k} .pane-btn[data-active="true"] {
+        background: var(--pane-btn-active-bg, var(--linkColor));
+        color: var(--pane-btn-active-fg, var(--fixedWhite));
+        opacity: 1;
+    }
+
+    ${k} .pane-btn[data-active="true"]:hover {
+        background: var(--pane-btn-active-bg, var(--linkColor));
+        color: var(--pane-btn-active-fg, var(--fixedWhite));
+        filter: brightness(1.08);
     }
 
     ${k} .pane-btn.close:hover {
         background: rgba(229, 83, 75, 0.16);
-        color: #e5534b;
+        color: var(--errorMain);
     }
 
     ${k} .split-down-icon {
@@ -588,7 +684,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         padding: 4px;
         border-radius: 6px;
         background: var(--backgroundCard);
-        border: 1px solid var(--borderColor);
+        border: 1px solid var(--ws-border, var(--borderColor));
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
         display: flex;
         flex-direction: column;
@@ -659,7 +755,7 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         flex: 1;
         min-height: 0;
         min-width: 0;
-        padding: 0 8px 6px;
+        padding: ${PANE_BODY_TOP_PAD}px 8px 6px;
         box-sizing: border-box;
         overflow: hidden;
     }
@@ -670,13 +766,17 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
         z-index: 0;
     }
 
-    ${k} .pane-edge-left {
+    ${k} .pane-edge-top {
         top: 0;
+        left: 0;
+        right: 0;
+    }
+
+    ${k} .pane-edge-left {
         left: 0;
     }
 
     ${k} .pane-edge-right {
-        top: 0;
         right: 0;
     }
 

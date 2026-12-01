@@ -221,8 +221,8 @@ const TabIconSingleClass = injectStyle("tab-process-icon-single", k => `
 const TabIconClusterClass = injectStyle("tab-process-icon-cluster", k => `
     ${k} {
         --chip-bg: var(--backgroundCard);
-        --chip-secondary-bg: var(--background);
-        --chip-ring: var(--background);
+        --chip-secondary-bg: var(--ws-bg, var(--backgroundDefault));
+        --chip-ring: var(--ws-bg, var(--backgroundDefault));
         --chip-border: var(--borderColorHover);
         --chip-secondary-border: var(--borderColor);
 

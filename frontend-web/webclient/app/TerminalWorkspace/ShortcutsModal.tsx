@@ -2,11 +2,21 @@ import * as React from "react";
 import {useEffect} from "react";
 import ReactModal from "react-modal";
 import {injectStyle} from "@/Unstyled";
+import Button from "@/ui-components/Button";
 import {CardClass} from "@/ui-components/Card";
 import * as Heading from "@/ui-components/Heading";
+import Icon from "@/ui-components/Icon";
 import {IconButton} from "@/ui-components/IconButton";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {isLikelyMac} from "@/UtilityFunctions";
+import {
+    formatKeyComboParts,
+    resolveTerminalShortcuts,
+    TERMINAL_SHORTCUT_ACTIONS,
+    TerminalKeyCombo,
+    TerminalShortcutGroupId,
+    useTerminalSettings,
+} from "@/TerminalEngine/settings";
 
 export type TerminalModifier = "mod" | "ctrl" | "alt" | "shift";
 
@@ -27,221 +37,14 @@ export function formatTerminalShortcut(modifiers: TerminalModifier[], key: strin
     return [...labels, key].join("+");
 }
 
-type BindingPart =
-    | {kind: "combo"; modifiers?: TerminalModifier[]; keys: string[]}
-    | {kind: "keys"; keys: string[]}
-    | {kind: "text"; text: string};
-
-interface ShortcutRow {
-    action: string;
-    primary: BindingPart[];
-    alternatives?: BindingPart[][];
-}
-
-interface ShortcutGroup {
-    title: string;
-    rows: ShortcutRow[];
-}
-
-const ARROW_KEYS = ["←", "↑", "↓", "→"];
-const VIM_KEYS = ["H", "J", "K", "L"];
-
-function buildShortcutGroups(isMac: boolean): ShortcutGroup[] {
-    const copyMods: TerminalModifier[] = isMac ? ["mod"] : ["ctrl", "shift"];
-
-    return [
-        {
-            title: "Panes",
-            rows: [
-                {
-                    action: "Split pane in direction",
-                    primary: [
-                        {kind: "combo", modifiers: ["ctrl", "shift"], keys: ARROW_KEYS},
-                    ],
-                    alternatives: [
-                        [{kind: "combo", modifiers: ["ctrl", "shift"], keys: VIM_KEYS}],
-                        [
-                            {kind: "combo", modifiers: ["mod", "alt"], keys: ["D"]},
-                            {kind: "text", text: "right,"},
-                            {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ["D"]},
-                            {kind: "text", text: "down"},
-                        ],
-                    ],
-                },
-                {
-                    action: "Move focus between panes",
-                    primary: [
-                        {kind: "combo", modifiers: ["alt", "shift"], keys: ARROW_KEYS},
-                    ],
-                    alternatives: [
-                        [{kind: "combo", modifiers: ["alt", "shift"], keys: VIM_KEYS}],
-                    ],
-                },
-                {
-                    action: "Resize focused pane",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ARROW_KEYS},
-                    ],
-                    alternatives: [
-                        [{kind: "combo", modifiers: ["mod", "alt", "shift"], keys: VIM_KEYS}],
-                        [{kind: "text", text: "Drag divider"}],
-                    ],
-                },
-                {
-                    action: "Reset split ratio to 50/50",
-                    primary: [
-                        {kind: "text", text: "Double-click divider"},
-                    ],
-                },
-                {
-                    action: "Maximize / restore focused pane",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["Enter"]},
-                    ],
-                },
-                {
-                    action: "Close focused pane",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["W"]},
-                    ],
-                },
-                {
-                    action: "Rename focused pane",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ["R"]},
-                    ],
-                    alternatives: [
-                        [{kind: "text", text: "Double-click pane title"}],
-                    ],
-                },
-            ],
-        },
-        {
-            title: "Tabs",
-            rows: [
-                {
-                    action: "New tab",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["T"]},
-                    ],
-                    alternatives: [
-                        [{kind: "combo", modifiers: ["mod", "alt"], keys: ["="]}],
-                    ],
-                },
-                {
-                    action: "Previous / next tab",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["PgUp", "PgDn"]},
-                    ],
-                    alternatives: isMac
-                        ? [
-                            [{kind: "combo", modifiers: ["mod", "alt"], keys: ["[", "]"]}],
-                            [{kind: "combo", modifiers: ["alt", "shift"], keys: ["PgUp", "PgDn"]}],
-                        ]
-                        : [
-                            [{kind: "combo", modifiers: ["alt", "shift"], keys: ["PgUp", "PgDn"]}],
-                        ],
-                },
-                {
-                    action: "Close entire tab",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt", "shift"], keys: ["W"]},
-                    ],
-                    alternatives: [
-                        [{kind: "text", text: "Middle-click tab"}],
-                    ],
-                },
-                {
-                    action: "Rename active tab",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["R"]},
-                    ],
-                    alternatives: [
-                        [{kind: "text", text: "Tab context menu"}],
-                    ],
-                },
-            ],
-        },
-        {
-            title: "Sessions",
-            rows: [
-                {
-                    action: "Open session switcher",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["S"]},
-                    ],
-                    alternatives: [
-                        [{kind: "text", text: "Click session bar"}],
-                    ],
-                },
-                {
-                    action: "Show keyboard shortcuts",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["/"]},
-                    ],
-                    alternatives: [
-                        [{kind: "text", text: "Click ? in top bar"}],
-                    ],
-                },
-            ],
-        },
-        {
-            title: "Terminal",
-            rows: [
-                {
-                    action: "Search scrollback",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod", "alt"], keys: ["F"]},
-                    ],
-                    alternatives: [
-                        [{kind: "combo", modifiers: isMac ? ["mod"] : ["ctrl", "shift"], keys: ["F"]}],
-                    ],
-                },
-                {
-                    action: "Copy / paste",
-                    primary: [
-                        {kind: "combo", modifiers: copyMods, keys: ["C"]},
-                        {kind: "text", text: "/"},
-                        {kind: "combo", modifiers: copyMods, keys: ["V"]},
-                    ],
-                },
-                {
-                    action: "Font size zoom in / out / reset",
-                    primary: [
-                        {kind: "combo", modifiers: ["mod"], keys: ["+"]},
-                        {kind: "combo", modifiers: ["mod"], keys: ["-"]},
-                        {kind: "combo", modifiers: ["mod"], keys: ["0"]},
-                    ],
-                },
-            ],
-        },
-    ];
-}
-
-function BindingParts({parts, isMac}: {parts: BindingPart[]; isMac: boolean}): React.ReactNode {
-    return <>
-        {parts.map((part, idx) => {
-            if (part.kind === "text") {
-                return <span key={idx} className="shortcut-text">{part.text}</span>;
-            }
-            if (part.kind === "keys") {
-                return <span key={idx} className="shortcut-keys">
-                    {part.keys.map(k => <span key={k} className={ShortcutClass}>{k}</span>)}
-                </span>;
-            }
-            const mods = (part.modifiers ?? []).map(m => modifierLabel(m, isMac));
-            const multiKey = part.keys.length > 1;
-            return <span key={idx} className="shortcut-chord">
-                {mods.length > 0 ? <span className="shortcut-keys">
-                    {mods.map((m, i) => <span key={`${m}-${i}`} className={ShortcutClass}>{m}</span>)}
-                </span> : null}
-                {mods.length > 0 && multiKey ? <span className="shortcut-plus">+</span> : null}
-                <span className="shortcut-keys">
-                    {part.keys.map(k => <span key={k} className={ShortcutClass}>{k}</span>)}
-                </span>
-            </span>;
-        })}
-    </>;
+function KeyComboChips({combo, isMac}: {combo: TerminalKeyCombo | null | undefined; isMac: boolean}): React.ReactNode {
+    if (!combo) {
+        return <span className="shortcut-unbound">Unbound</span>;
+    }
+    const parts = formatKeyComboParts(combo, isMac);
+    return <span className="shortcut-keys">
+        {parts.map((part, idx) => <span key={`${part}-${idx}`} className={ShortcutClass}>{part}</span>)}
+    </span>;
 }
 
 const shortcutsModalStyle: ReactModal.Styles = {
@@ -265,13 +68,20 @@ const shortcutsModalStyle: ReactModal.Styles = {
     },
 };
 
+const GROUP_ORDER: TerminalShortcutGroupId[] = ["Panes", "Tabs", "Sessions", "Terminal"];
+
 export function TerminalShortcutsModal({
     open,
     onClose,
+    onCustomize,
 }: {
     open: boolean;
     onClose: () => void;
+    onCustomize?: () => void;
 }): React.ReactNode {
+    const settings = useTerminalSettings();
+    const bindings = resolveTerminalShortcuts(settings, isLikelyMac);
+
     useEffect(() => {
         if (!open) return;
         const onKeyDown = (event: KeyboardEvent) => {
@@ -285,7 +95,8 @@ export function TerminalShortcutsModal({
         return () => window.removeEventListener("keydown", onKeyDown, true);
     }, [open, onClose]);
 
-    const groups = buildShortcutGroups(isLikelyMac);
+    const copyMods: TerminalModifier[] = isLikelyMac ? ["mod"] : ["ctrl", "shift"];
+    const jumpTabMods: TerminalModifier[] = isLikelyMac ? ["alt", "mod"] : ["ctrl", "alt"];
 
     return <ReactModal
         isOpen={open}
@@ -300,27 +111,105 @@ export function TerminalShortcutsModal({
         <div className={ShortcutsModalClass}>
             <div className="shortcuts-header">
                 <Heading.h3>Keyboard shortcuts</Heading.h3>
-                <IconButton icon="heroXMark" tooltip="Close" onClick={onClose} />
+                <div className="shortcuts-header-actions">
+                    {onCustomize ? <Button
+                        type="button"
+                        color="ghost"
+                        onClick={() => {
+                            onClose();
+                            onCustomize();
+                        }}
+                    >
+                        <Icon name="heroCog6Tooth" size={14} />
+                        <span>Customize controls</span>
+                    </Button> : null}
+                    <IconButton icon="heroXMark" tooltip="Close" onClick={onClose} />
+                </div>
             </div>
             <div className="shortcuts-body">
-                {groups.map(group => <section key={group.title} className="shortcut-section">
-                    <Heading.h5 className="shortcut-section-title">{group.title}</Heading.h5>
-                    <div className="shortcut-list">
-                        {group.rows.map(row => <div key={row.action} className="shortcut-row">
-                            <span className="shortcut-action">{row.action}</span>
-                            <div className="shortcut-primary">
-                                <div className="shortcut-line">
-                                    <BindingParts parts={row.primary} isMac={isLikelyMac} />
+                {GROUP_ORDER.map(groupTitle => {
+                    const actions = TERMINAL_SHORTCUT_ACTIONS.filter(a => a.group === groupTitle);
+                    return <section key={groupTitle} className="shortcut-section">
+                        <Heading.h5 className="shortcut-section-title">{groupTitle}</Heading.h5>
+                        <div className="shortcut-list">
+                            {actions.map(action => {
+                                const [primary, secondary] = bindings[action.id];
+                                return <div key={action.id} className="shortcut-row">
+                                    <span className="shortcut-action">{action.label}</span>
+                                    <div className="shortcut-primary">
+                                        <div className="shortcut-line">
+                                            <KeyComboChips combo={primary} isMac={isLikelyMac} />
+                                        </div>
+                                    </div>
+                                    <div className="shortcut-alternatives">
+                                        {secondary ? <div className="shortcut-line">
+                                            <KeyComboChips combo={secondary} isMac={isLikelyMac} />
+                                        </div> : null}
+                                        {action.hint ? <div className="shortcut-line">
+                                            <span className="shortcut-text">{action.hint}</span>
+                                        </div> : null}
+                                    </div>
+                                </div>;
+                            })}
+                            {groupTitle === "Panes" ? <div className="shortcut-row">
+                                <span className="shortcut-action">Reset split ratio to 50/50</span>
+                                <div className="shortcut-primary">
+                                    <div className="shortcut-line">
+                                        <span className="shortcut-text">Double-click divider</span>
+                                    </div>
                                 </div>
-                            </div>
-                            <div className="shortcut-alternatives">
-                                {row.alternatives?.map((alt, idx) => <div key={idx} className="shortcut-line">
-                                    <BindingParts parts={alt} isMac={isLikelyMac} />
-                                </div>)}
-                            </div>
-                        </div>)}
-                    </div>
-                </section>)}
+                                <div className="shortcut-alternatives" />
+                            </div> : null}
+                            {groupTitle === "Tabs" ? <>
+                                <div className="shortcut-row">
+                                    <span className="shortcut-action">Jump to tab 1–8</span>
+                                    <div className="shortcut-primary">
+                                        <div className="shortcut-line">
+                                            <span className="shortcut-keys">
+                                                {jumpTabMods.map(m => <span key={m} className={ShortcutClass}>{modifierLabel(m, isLikelyMac)}</span>)}
+                                                <span className={ShortcutClass}>1–8</span>
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div className="shortcut-alternatives">
+                                        <div className="shortcut-line">
+                                            <span className="shortcut-text">Hold modifiers to show numbers</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="shortcut-row">
+                                    <span className="shortcut-action">Jump to last tab</span>
+                                    <div className="shortcut-primary">
+                                        <div className="shortcut-line">
+                                            <span className="shortcut-keys">
+                                                {jumpTabMods.map(m => <span key={m} className={ShortcutClass}>{modifierLabel(m, isLikelyMac)}</span>)}
+                                                <span className={ShortcutClass}>9</span>
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div className="shortcut-alternatives" />
+                                </div>
+                            </> : null}
+                            {groupTitle === "Terminal" ? <div className="shortcut-row">
+                                <span className="shortcut-action">Copy / paste</span>
+                                <div className="shortcut-primary">
+                                    <div className="shortcut-line">
+                                        <span className="shortcut-keys">
+                                            {copyMods.map(m => <span key={m} className={ShortcutClass}>{modifierLabel(m, isLikelyMac)}</span>)}
+                                            <span className={ShortcutClass}>C</span>
+                                        </span>
+                                        <span className="shortcut-text">/</span>
+                                        <span className="shortcut-keys">
+                                            {copyMods.map(m => <span key={m} className={ShortcutClass}>{modifierLabel(m, isLikelyMac)}</span>)}
+                                            <span className={ShortcutClass}>V</span>
+                                        </span>
+                                    </div>
+                                </div>
+                                <div className="shortcut-alternatives" />
+                            </div> : null}
+                        </div>
+                    </section>;
+                })}
             </div>
         </div>
     </ReactModal>;
@@ -343,6 +232,12 @@ const ShortcutsModalClass = injectStyle("terminal-shortcuts-modal", k => `
         gap: 12px;
         padding: 20px 24px 12px;
         flex-shrink: 0;
+    }
+
+    ${k} .shortcuts-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
     }
 
     ${k} .shortcuts-body {
@@ -374,7 +269,7 @@ const ShortcutsModalClass = injectStyle("terminal-shortcuts-modal", k => `
 
     ${k} .shortcut-row {
         display: grid;
-        grid-template-columns: minmax(200px, 1fr) minmax(250px, 1.15fr) minmax(260px, 1.25fr);
+        grid-template-columns: minmax(200px, 1fr) minmax(220px, 1fr) minmax(240px, 1.15fr);
         align-items: start;
         gap: 16px;
         padding: 6px 8px;
@@ -403,7 +298,7 @@ const ShortcutsModalClass = injectStyle("terminal-shortcuts-modal", k => `
     }
 
     ${k} .shortcut-alternatives {
-        opacity: 0.85;
+        opacity: 0.88;
     }
 
     ${k} .shortcut-line {
@@ -414,23 +309,23 @@ const ShortcutsModalClass = injectStyle("terminal-shortcuts-modal", k => `
         min-height: 20px;
     }
 
-    ${k} .shortcut-chord {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-    }
-
     ${k} .shortcut-keys {
         display: inline-flex;
         align-items: center;
         gap: 3px;
     }
 
-    ${k} .shortcut-plus,
     ${k} .shortcut-text {
         font-size: 12px;
         color: var(--textSecondary);
         white-space: nowrap;
+    }
+
+    ${k} .shortcut-unbound {
+        font-size: 12px;
+        color: var(--textSecondary);
+        opacity: 0.6;
+        font-style: italic;
     }
 
     ${k} .${ShortcutClass} {

@@ -15,7 +15,7 @@ import {ProviderLogo} from "@/Providers/ProviderLogo";
 import {TerminalEngineHandle} from "@/TerminalEngine/engine";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
-import {terminalThemes} from "@/TerminalEngine/themes";
+import {getActiveTerminalTheme, subscribeTerminalThemeChange, terminalThemes} from "@/TerminalEngine/themes";
 import {getCssPropertyValue} from "@/Utilities/StylingUtilities";
 import {CSSVarCurrentSidebarStickyWidth} from "@/ui-components/List";
 import {Operation, Operations} from "@/ui-components/Operation";
@@ -549,11 +549,20 @@ const IndividualTerminal: React.FunctionComponent<{tab: TerminalTab, tabIdx: num
         terminal.current?.resize(cols, rows);
     }, [useV2, size[0], size[1]]);
 
+    const [activeThemeBg, setActiveThemeBg] = useState<string>(() => getActiveTerminalTheme().background);
+
+    useEffect(() => {
+        setActiveThemeBg(getActiveTerminalTheme().background);
+        return subscribeTerminalThemeChange(() => {
+            setActiveThemeBg(getActiveTerminalTheme().background);
+        });
+    }, []);
+
     return <div
         style={{
             display: props.hidden ? "none" : "block",
             height: useV2 ? "calc(100% - var(--tc-controls-height) - 8px)" : undefined,
-            background: useV2 ? undefined : undefined,
+            background: activeThemeBg,
         }}
         data-terminal-theme-light={terminalThemes.light.background}
     >

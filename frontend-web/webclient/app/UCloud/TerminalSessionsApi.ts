@@ -31,6 +31,25 @@ export interface TerminalSessionTab {
     panes: TerminalSessionPane[];
 }
 
+export interface TerminalSessionPaneSummary {
+    id: string;
+    title: string;
+    titlePinned: boolean;
+    rank: number;
+    lastCommand?: string;
+    lastCwd?: string;
+}
+
+export interface TerminalSessionTabSummary {
+    id: string;
+    title: string;
+    titlePinned: boolean;
+    position: number;
+    activePaneId?: string;
+    paneCount: number;
+    panes?: TerminalSessionPaneSummary[];
+}
+
 export interface TerminalSessionSummary {
     id: string;
     jobId: string;
@@ -46,6 +65,7 @@ export interface TerminalSessionSummary {
     createdAt: number;
     updatedAt: number;
     lastAccessedAt: number;
+    tabs?: TerminalSessionTabSummary[];
 }
 
 export interface TerminalSessionDetail {
@@ -82,6 +102,8 @@ export interface TerminalSessionPaneUpdate {
     id: string;
     title?: string;
     titlePinned?: boolean;
+    lastCommand?: string;
+    lastCwd?: string;
 }
 
 export interface TerminalSessionUpdateRequest {

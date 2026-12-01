@@ -2,22 +2,30 @@ import * as React from "react";
 import {useEffect, useRef, useState} from "react";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
-import {xtermThemes} from "@/Applications/Jobs/XTermLib";
 import {FitAddon as XtermFitAddon} from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import {Terminal as XtermTerminal} from "@xterm/xterm";
 import type {GhosttyCell, Terminal as GhosttyTerminalType} from "ghostty-web";
 import {
     getActiveTerminalTheme,
-    isTerminalLightTheme,
+    isHexColorLight,
     subscribeTerminalThemeChange,
     TerminalPalette,
 } from "@/TerminalEngine/themes";
+import {
+    buildTerminalFontFamilyCss,
+    ensureTerminalFontLoaded,
+    getTerminalFontFeatureSettings,
+} from "@/TerminalEngine/fonts";
+import {
+    getTerminalSettings,
+    subscribeTerminalSettings,
+    TerminalCursorStyle,
+} from "@/TerminalEngine/settings";
 
 export const TERMINAL_DEFAULT_FONT_SIZE = 15;
 export const TERMINAL_MIN_FONT_SIZE = 10;
 export const TERMINAL_MAX_FONT_SIZE = 28;
-const TERMINAL_FONT_FAMILY = `"Jetbrains Mono", "JetBrains Mono", "Ubuntu Mono", courier-new, courier, monospace`;
 
 export interface TerminalSearchMatch {
     lineIndex: number;
@@ -58,6 +66,7 @@ export interface TerminalEngineHandle {
     setFontSize(size: number): void;
     getFontSize(): number;
     search(query: string, caseSensitive: boolean): TerminalSearchMatch[];
+    setSearchHighlights(matches: TerminalSearchMatch[], activeIndex: number): void;
     jumpToMatch(match: TerminalSearchMatch): void;
     clearSelection(): void;
     onData(listener: (data: string) => void): () => void;
@@ -301,10 +310,110 @@ function buildGhosttyColorRemap(from: TerminalPalette, to: TerminalPalette): Gho
     return map;
 }
 
+export interface GhosttyRenderConfig {
+    fontWeight: number;
+    lineHeight: number;
+    fontLigatures: boolean;
+}
+
+export interface TerminalFontMetrics {
+    width: number;
+    height: number;
+    baseline: number;
+}
+
+export function measureTerminalFontMetrics(
+    ctx: CanvasRenderingContext2D,
+    fontFamily: string,
+    fontSize: number,
+    fontWeight: number,
+    lineHeight: number,
+): TerminalFontMetrics {
+    ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+    const m = ctx.measureText("M");
+    const width = Math.max(1, Math.ceil(m.width));
+    const ascent = m.actualBoundingBoxAscent || fontSize * 0.8;
+    const descent = m.actualBoundingBoxDescent || fontSize * 0.2;
+    const glyphHeight = ascent + descent;
+    const height = Math.max(Math.ceil(glyphHeight) + 2, Math.round(fontSize * lineHeight));
+    const baseline = Math.round((height - glyphHeight) / 2 + ascent);
+    return {width, height, baseline};
+}
+
+export function applyCanvasLigatureSettings(
+    canvas: HTMLCanvasElement | undefined,
+    ctx: CanvasRenderingContext2D,
+    fontFamily: string,
+    fontLigatures: boolean,
+): void {
+    if (canvas) {
+        const nextVariant = fontLigatures ? "contextual common-ligatures" : "none";
+        const nextFeatures = getTerminalFontFeatureSettings(fontFamily, fontLigatures);
+        if (canvas.style.fontVariantLigatures !== nextVariant) {
+            canvas.style.fontVariantLigatures = nextVariant;
+        }
+        if (canvas.style.fontFeatureSettings !== nextFeatures) {
+            canvas.style.fontFeatureSettings = nextFeatures;
+        }
+    }
+    const nextTextRendering = fontLigatures ? "optimizeLegibility" : "auto";
+    const ctxWithRendering = ctx as CanvasRenderingContext2D & {textRendering?: string};
+    if (ctxWithRendering.textRendering !== nextTextRendering) {
+        ctxWithRendering.textRendering = nextTextRendering;
+    }
+}
+
+export function isLigaturePunctCodepoint(cp: number): boolean {
+    switch (cp) {
+        case 33:
+        case 35:
+        case 36:
+        case 37:
+        case 38:
+        case 42:
+        case 43:
+        case 45:
+        case 46:
+        case 47:
+        case 58:
+        case 59:
+        case 60:
+        case 61:
+        case 62:
+        case 63:
+        case 64:
+        case 91:
+        case 92:
+        case 93:
+        case 94:
+        case 95:
+        case 123:
+        case 124:
+        case 125:
+        case 126:
+            return true;
+        default:
+            return false;
+    }
+}
+
+interface GhosttySearchHighlightSpan {
+    col: number;
+    endCol: number;
+    active: boolean;
+}
+
+interface GhosttySearchHighlightsState {
+    byLine: Map<number, GhosttySearchHighlightSpan[]>;
+    version: number;
+}
+
 function installGhosttyRendererPatches(
     term: GhosttyTerminalType,
     getColorRemap: () => GhosttyColorRemap | null,
     getVisible: () => boolean,
+    getRenderConfig: () => GhosttyRenderConfig,
+    getSearchHighlights: () => GhosttySearchHighlightsState,
 ): void {
     const renderer = term.renderer as unknown as {
         ctx?: CanvasRenderingContext2D;
@@ -313,6 +422,11 @@ function installGhosttyRendererPatches(
         metrics?: {width: number; height: number; baseline: number};
         fontSize?: number;
         fontFamily?: string;
+        measureFont?: () => {width: number; height: number; baseline: number};
+        remeasureFont?: () => void;
+        setFontFamily?: (family: string) => void;
+        setFontSize?: (size: number) => void;
+        setCursorStyle?: (style: TerminalCursorStyle) => void;
         theme?: {
             background: string;
             selectionBackground: string;
@@ -344,11 +458,27 @@ function installGhosttyRendererPatches(
     } | undefined;
     if (!renderer) return;
 
+    const measureCanvas = document.createElement("canvas");
+    const measureCtx = measureCanvas.getContext("2d");
+    if (measureCtx && typeof renderer.measureFont === "function") {
+        renderer.measureFont = () => {
+            const cfg = getRenderConfig();
+            const fontSize = renderer.fontSize ?? 15;
+            const fontFamily = renderer.fontFamily ?? "monospace";
+            return measureTerminalFontMetrics(measureCtx, fontFamily, fontSize, cfg.fontWeight, cfg.lineHeight);
+        };
+        renderer.remeasureFont?.();
+    }
+
+    let currentRenderViewportY = 0;
+    let currentRenderScrollbackLen = 0;
+
     if (typeof renderer.renderLine === "function" && renderer.ctx && renderer.metrics && renderer.theme) {
         renderer.renderLine = (cells: GhosttyCell[], row: number, cols: number) => {
             const ctx = renderer.ctx!;
             const metrics = renderer.metrics!;
             const theme = renderer.theme!;
+            const cfg = getRenderConfig();
             const cw = metrics.width;
             const ch = metrics.height;
             const baseline = metrics.baseline;
@@ -356,6 +486,31 @@ function installGhosttyRendererPatches(
             const remap = getColorRemap();
             const hasSel = renderer.currentSelectionCoords !== null && renderer.currentSelectionCoords !== undefined;
             const defaultBg = theme.background;
+            const lineIndex = currentRenderScrollbackLen - Math.floor(currentRenderViewportY) + row;
+            const lineMatches = getSearchHighlights().byLine.get(lineIndex);
+
+            let activeMatchBg = "";
+            let activeMatchFg = "";
+            let otherMatchBg = "";
+            if (lineMatches && lineMatches.length > 0) {
+                const palette = getActiveTerminalTheme();
+                const accentHex = palette.yellow || "#e3b341";
+                const [yr, yg, yb] = parseHexRgb(accentHex);
+                activeMatchBg = accentHex;
+                activeMatchFg = isHexColorLight(accentHex) ? "#111418" : "#ffffff";
+                otherMatchBg = `rgba(${yr},${yg},${yb},0.32)`;
+            }
+
+            const getMatchKind = (col: number): 0 | 1 | 2 => {
+                if (!lineMatches) return 0;
+                for (let i = 0; i < lineMatches.length; i++) {
+                    const span = lineMatches[i];
+                    if (col >= span.col && col < span.endCol) {
+                        return span.active ? 2 : 1;
+                    }
+                }
+                return 0;
+            };
 
             ctx.fillStyle = defaultBg;
             ctx.fillRect(0, yPx, cols * cw, ch);
@@ -415,7 +570,26 @@ function installGhosttyRendererPatches(
             }
             flushBgRun();
 
-            const normalFont = `${renderer.fontSize ?? 15}px ${renderer.fontFamily ?? "monospace"}`;
+            if (lineMatches && lineMatches.length > 0) {
+                for (let i = 0; i < lineMatches.length; i++) {
+                    const span = lineMatches[i];
+                    const x = span.col * cw;
+                    const w = (span.endCol - span.col) * cw;
+                    ctx.fillStyle = span.active ? activeMatchBg : otherMatchBg;
+                    ctx.fillRect(x, yPx, w, ch);
+                }
+            }
+
+            const fontSize = renderer.fontSize ?? 15;
+            const fontFamily = renderer.fontFamily ?? "monospace";
+            applyCanvasLigatureSettings(renderer.canvas, ctx, fontFamily, cfg.fontLigatures);
+            const normalWeight = cfg.fontWeight;
+            const boldWeight = Math.min(900, Math.max(600, normalWeight + 300));
+            const normalFont = `${normalWeight} ${fontSize}px ${fontFamily}`;
+            const boldFont = `${boldWeight} ${fontSize}px ${fontFamily}`;
+            const italicFont = `italic ${normalWeight} ${fontSize}px ${fontFamily}`;
+            const italicBoldFont = `italic ${boldWeight} ${fontSize}px ${fontFamily}`;
+
             let currentFont = "";
             let currentFill = "";
             let currentAlpha = 1;
@@ -423,75 +597,38 @@ function installGhosttyRendererPatches(
             const hoveredRange = renderer.hoveredLinkRange;
             const buf = renderer.currentBuffer;
 
-            for (let col = 0; col < cells.length; col++) {
-                const cell = cells[col];
-                if (cell.width === 0) continue;
+            const resolveCellFill = (cell: GhosttyCell, col: number): string => {
+                if (hasSel && renderer.isInSelection?.(col, row)) {
+                    return theme.selectionForeground;
+                }
+                if (getMatchKind(col) === 2) {
+                    return activeMatchFg;
+                }
+                const inv = (cell.flags & 16) !== 0;
+                let r = inv ? cell.bg_r : cell.fg_r;
+                let g = inv ? cell.bg_g : cell.fg_g;
+                let b = inv ? cell.bg_b : cell.fg_b;
+                if (remap) {
+                    const mapped = remap.get(rgbKey(r, g, b));
+                    if (mapped) {
+                        r = mapped[0];
+                        g = mapped[1];
+                        b = mapped[2];
+                    }
+                }
+                return `rgb(${r},${g},${b})`;
+            };
+
+            const drawDecorations = (
+                cell: GhosttyCell,
+                col: number,
+                fillCss: string,
+                hasHyperlink: boolean,
+                inHoverRange: boolean,
+            ) => {
                 const flags = cell.flags;
-                if ((flags & 32) !== 0) continue;
-
-                const cp = cell.codepoint;
-                const hasDecor = (flags & 12) !== 0;
-                const hasHyperlink = hoveredId > 0 && cell.hyperlink_id === hoveredId;
-                const inHoverRange = Boolean(
-                    hoveredRange && (
-                        (row === hoveredRange.startY && col >= hoveredRange.startX && (row < hoveredRange.endY || col <= hoveredRange.endX)) ||
-                        (row > hoveredRange.startY && row < hoveredRange.endY) ||
-                        (row === hoveredRange.endY && col <= hoveredRange.endX && (row > hoveredRange.startY || col >= hoveredRange.startX))
-                    ),
-                );
-                const isBlank = cell.grapheme_len === 0 && (cp === 0 || cp === 32);
-                if (isBlank && !hasDecor && !hasHyperlink && !inHoverRange) continue;
-
                 const xPx = col * cw;
                 const cellW = cw * cell.width;
-
-                let fillCss: string;
-                if (hasSel && renderer.isInSelection?.(col, row)) {
-                    fillCss = theme.selectionForeground;
-                } else {
-                    const inv = (flags & 16) !== 0;
-                    let r = inv ? cell.bg_r : cell.fg_r;
-                    let g = inv ? cell.bg_g : cell.fg_g;
-                    let b = inv ? cell.bg_b : cell.fg_b;
-                    if (remap) {
-                        const mapped = remap.get(rgbKey(r, g, b));
-                        if (mapped) {
-                            r = mapped[0];
-                            g = mapped[1];
-                            b = mapped[2];
-                        }
-                    }
-                    fillCss = `rgb(${r},${g},${b})`;
-                }
-
-                if (!isBlank) {
-                    const styleKey = flags & 3;
-                    const font = styleKey === 0
-                        ? normalFont
-                        : styleKey === 1
-                            ? `bold ${normalFont}`
-                            : styleKey === 2
-                                ? `italic ${normalFont}`
-                                : `italic bold ${normalFont}`;
-                    if (font !== currentFont) {
-                        ctx.font = font;
-                        currentFont = font;
-                    }
-                    if (fillCss !== currentFill) {
-                        ctx.fillStyle = fillCss;
-                        currentFill = fillCss;
-                    }
-                    const alpha = (flags & 128) !== 0 ? 0.5 : 1;
-                    if (alpha !== currentAlpha) {
-                        ctx.globalAlpha = alpha;
-                        currentAlpha = alpha;
-                    }
-                    const chStr = cell.grapheme_len > 0 && buf && typeof buf.getGraphemeString === "function"
-                        ? buf.getGraphemeString(row, col)
-                        : String.fromCodePoint(cp);
-                    ctx.fillText(chStr, xPx, yPx + baseline);
-                }
-
                 if ((flags & 4) !== 0) {
                     if (currentAlpha !== 1) {
                         ctx.globalAlpha = 1;
@@ -528,6 +665,97 @@ function installGhosttyRendererPatches(
                     ctx.lineTo(xPx + cellW, yPx + baseline + 2);
                     ctx.stroke();
                 }
+            };
+
+            for (let col = 0; col < cells.length; col++) {
+                const cell = cells[col];
+                if (cell.width === 0) continue;
+                const flags = cell.flags;
+                if ((flags & 32) !== 0) continue;
+
+                const cp = cell.codepoint;
+                const hasDecor = (flags & 12) !== 0;
+                const hasHyperlink = hoveredId > 0 && cell.hyperlink_id === hoveredId;
+                const inHoverRange = Boolean(
+                    hoveredRange && (
+                        (row === hoveredRange.startY && col >= hoveredRange.startX && (row < hoveredRange.endY || col <= hoveredRange.endX)) ||
+                        (row > hoveredRange.startY && row < hoveredRange.endY) ||
+                        (row === hoveredRange.endY && col <= hoveredRange.endX && (row > hoveredRange.startY || col >= hoveredRange.startX))
+                    ),
+                );
+                const isBlank = cell.grapheme_len === 0 && (cp === 0 || cp === 32);
+                if (isBlank && !hasDecor && !hasHyperlink && !inHoverRange) continue;
+
+                const fillCss = resolveCellFill(cell, col);
+
+                if (!isBlank) {
+                    const styleKey = flags & 3;
+                    const font = styleKey === 0
+                        ? normalFont
+                        : styleKey === 1
+                            ? boldFont
+                            : styleKey === 2
+                                ? italicFont
+                                : italicBoldFont;
+                    if (font !== currentFont) {
+                        ctx.font = font;
+                        currentFont = font;
+                    }
+                    if (fillCss !== currentFill) {
+                        ctx.fillStyle = fillCss;
+                        currentFill = fillCss;
+                    }
+                    const alpha = (flags & 128) !== 0 ? 0.5 : 1;
+                    if (alpha !== currentAlpha) {
+                        ctx.globalAlpha = alpha;
+                        currentAlpha = alpha;
+                    }
+
+                    if (cfg.fontLigatures && cell.width === 1 && cell.grapheme_len === 0 && isLigaturePunctCodepoint(cp)) {
+                        let endCol = col + 1;
+                        let token = String.fromCodePoint(cp);
+                        while (endCol < cells.length) {
+                            const nextCell = cells[endCol];
+                            if (
+                                nextCell.width !== 1 ||
+                                nextCell.grapheme_len !== 0 ||
+                                (nextCell.flags & 32) !== 0 ||
+                                (nextCell.flags & 3) !== styleKey ||
+                                ((nextCell.flags & 128) !== 0 ? 0.5 : 1) !== alpha ||
+                                !isLigaturePunctCodepoint(nextCell.codepoint)
+                            ) {
+                                break;
+                            }
+                            if (resolveCellFill(nextCell, endCol) !== fillCss) break;
+                            token += String.fromCodePoint(nextCell.codepoint);
+                            endCol++;
+                        }
+                        if (endCol > col + 1) {
+                            ctx.fillText(token, col * cw, yPx + baseline);
+                            for (let c = col; c < endCol; c++) {
+                                const runCell = cells[c];
+                                const runHasLink = hoveredId > 0 && runCell.hyperlink_id === hoveredId;
+                                const runInHover = Boolean(
+                                    hoveredRange && (
+                                        (row === hoveredRange.startY && c >= hoveredRange.startX && (row < hoveredRange.endY || c <= hoveredRange.endX)) ||
+                                        (row > hoveredRange.startY && row < hoveredRange.endY) ||
+                                        (row === hoveredRange.endY && c <= hoveredRange.endX && (row > hoveredRange.startY || c >= hoveredRange.startX))
+                                    ),
+                                );
+                                drawDecorations(runCell, c, fillCss, runHasLink, runInHover);
+                            }
+                            col = endCol - 1;
+                            continue;
+                        }
+                    }
+
+                    const chStr = cell.grapheme_len > 0 && buf && typeof buf.getGraphemeString === "function"
+                        ? buf.getGraphemeString(row, col)
+                        : String.fromCodePoint(cp);
+                    ctx.fillText(chStr, col * cw, yPx + baseline);
+                }
+
+                drawDecorations(cell, col, fillCss, hasHyperlink, inHoverRange);
             }
             if (currentAlpha !== 1) {
                 ctx.globalAlpha = 1;
@@ -572,6 +800,7 @@ function installGhosttyRendererPatches(
         let lastCols = -1;
         let lastRows = -1;
         let lastHadSelection = false;
+        let lastSearchVersion = -1;
         const rowCache: GhosttyCell[][] = [];
 
         renderer.render = (
@@ -596,6 +825,7 @@ function installGhosttyRendererPatches(
             const cursor = wasmBuf.getCursor();
             const sbProvider = scrollbackProvider as {getScrollbackLength(): number} | undefined;
             const scrollbackLen = sbProvider ? sbProvider.getScrollbackLength() : 0;
+            const snappedViewportY = Math.max(0, Math.min(scrollbackLen, Math.floor(viewportY)));
             const blinkVisible = Boolean(renderer.cursorVisible);
             const selMgr = renderer.selectionManager;
             const hasSelection = Boolean(selMgr && selMgr.hasSelection());
@@ -603,11 +833,14 @@ function installGhosttyRendererPatches(
             const hoverChanged =
                 renderer.hoveredHyperlinkId !== renderer.previousHoveredHyperlinkId ||
                 renderer.hoveredLinkRange !== renderer.previousHoveredLinkRange;
+            const searchVersion = getSearchHighlights().version;
+            const searchChanged = searchVersion !== lastSearchVersion;
 
             const idle =
                 !forceAll &&
+                !searchChanged &&
                 dirtyState === 0 &&
-                viewportY === lastViewportY &&
+                snappedViewportY === lastViewportY &&
                 scrollbackLen === lastScrollbackLen &&
                 scrollbarOpacity === lastScrollbarOpacity &&
                 dims.cols === lastCols &&
@@ -626,9 +859,11 @@ function installGhosttyRendererPatches(
             const scrollbarChanged =
                 scrollbarOpacity !== lastScrollbarOpacity &&
                 (scrollbarOpacity > 0 || lastScrollbarOpacity > 0);
-            const effectiveForceAll = forceAll || scrollbarChanged;
+            const effectiveForceAll = forceAll || scrollbarChanged || searchChanged || snappedViewportY !== lastViewportY;
 
-            lastViewportY = viewportY;
+            currentRenderViewportY = snappedViewportY;
+            currentRenderScrollbackLen = scrollbackLen;
+            lastViewportY = snappedViewportY;
             lastScrollbackLen = scrollbackLen;
             lastScrollbarOpacity = scrollbarOpacity;
             lastCols = dims.cols;
@@ -638,6 +873,7 @@ function installGhosttyRendererPatches(
             lastCursorVisible = cursor.visible;
             lastBlinkVisible = blinkVisible;
             lastHadSelection = hasSelection;
+            lastSearchVersion = searchVersion;
 
             const origGetLine = wasmBuf.getLine;
             let cachedViewport: GhosttyCell[] | null = null;
@@ -661,7 +897,7 @@ function installGhosttyRendererPatches(
             };
 
             try {
-                originalRender(buffer, effectiveForceAll, viewportY, scrollbackProvider, scrollbarOpacity);
+                originalRender(buffer, effectiveForceAll, snappedViewportY, scrollbackProvider, scrollbarOpacity);
             } finally {
                 wasmBuf.getLine = origGetLine;
             }
@@ -915,7 +1151,23 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
     const xtermReplayDepthRef = useRef(0);
     const pendingSizeRef = useRef<{cols: number; rows: number} | null>(null);
     const pendingFocusRef = useRef(false);
-    const fontSizeRef = useRef(clampFontSize(options.fontSize ?? TERMINAL_DEFAULT_FONT_SIZE));
+    const initialSettings = getTerminalSettings();
+    const fontSizeRef = useRef(clampFontSize(options.fontSize ?? initialSettings.fontSize ?? TERMINAL_DEFAULT_FONT_SIZE));
+    const lastSettingFontSizeRef = useRef(initialSettings.fontSize);
+    const fontFamilyRef = useRef(buildTerminalFontFamilyCss(initialSettings.fontFamily));
+    const renderConfigRef = useRef<GhosttyRenderConfig>({
+        fontWeight: initialSettings.fontWeight,
+        lineHeight: initialSettings.lineHeight,
+        fontLigatures: initialSettings.fontLigatures,
+    });
+    const searchHighlightsRef = useRef<GhosttySearchHighlightsState>({
+        byLine: new Map(),
+        version: 0,
+    });
+    const typingBlinkPauseRef = useRef(false);
+    const typingBlinkTimerRef = useRef<number | null>(null);
+    const cursorStyleRef = useRef<TerminalCursorStyle>(initialSettings.cursorStyle);
+    const cursorBlinkSettingRef = useRef(initialSettings.cursorBlink);
     const visibleRef = useRef(options.visible !== false);
     const cursorVisibleRef = useRef(options.cursorVisible ?? !options.readOnly);
     const cursorBlinkRef = useRef(options.cursorBlink ?? !options.readOnly);
@@ -1094,9 +1346,9 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
             setCursorVisible(visible: boolean): void {
                 if (cursorVisibleRef.current === visible) return;
                 cursorVisibleRef.current = visible;
+                const blink = visible && cursorBlinkRef.current && cursorBlinkSettingRef.current && !readOnlyRef.current && !typingBlinkPauseRef.current;
                 if (activeGhosttyRef.current) {
                     const term = activeGhosttyRef.current.term;
-                    const blink = visible && cursorBlinkRef.current && !readOnlyRef.current;
                     term.options.cursorBlink = blink;
                     term.renderer?.setCursorBlink(blink);
                     if (visibleRef.current) {
@@ -1111,17 +1363,17 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                         activeGhosttyRef.current.markDirtyIfHidden();
                     }
                 } else if (activeXtermRef.current) {
-                    const base = isTerminalLightTheme() ? xtermThemes.light : xtermThemes.dark;
+                    const base = getActiveTerminalTheme();
                     activeXtermRef.current.term.options.theme = {
                         ...base,
                         cursor: visible ? base.cursor : "transparent",
                     };
-                    activeXtermRef.current.term.options.cursorBlink = visible && cursorBlinkRef.current && !readOnlyRef.current;
+                    activeXtermRef.current.term.options.cursorBlink = blink;
                 }
             },
             setCursorBlink(enabled: boolean): void {
                 cursorBlinkRef.current = enabled;
-                const effective = enabled && cursorVisibleRef.current && !readOnlyRef.current;
+                const effective = enabled && cursorVisibleRef.current && cursorBlinkSettingRef.current && !readOnlyRef.current && !typingBlinkPauseRef.current;
                 if (activeGhosttyRef.current) {
                     if (activeGhosttyRef.current.term.options.cursorBlink === effective) return;
                     activeGhosttyRef.current.term.options.cursorBlink = effective;
@@ -1136,10 +1388,17 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 if (fontSizeRef.current === clamped) return;
                 fontSizeRef.current = clamped;
                 if (activeGhosttyRef.current) {
-                    activeGhosttyRef.current.term.options.fontSize = clamped;
-                    activeGhosttyRef.current.term.renderer?.remeasureFont();
+                    const term = activeGhosttyRef.current.term;
+                    term.options.fontSize = clamped;
+                    term.renderer?.setFontSize?.(clamped);
+                    term.renderer?.remeasureFont();
                     if (autofitRef.current) {
                         activeGhosttyRef.current.fitNow(true);
+                    } else if (term.renderer && term.wasmTerm) {
+                        term.renderer.resize(term.cols, term.rows);
+                        if (visibleRef.current) {
+                            term.renderer.render(term.wasmTerm, true, term.getViewportY(), term);
+                        }
                     }
                 } else if (activeXtermRef.current) {
                     activeXtermRef.current.term.options.fontSize = clamped;
@@ -1160,15 +1419,43 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 }
                 return [];
             },
+            setSearchHighlights(matches: TerminalSearchMatch[], activeIndex: number): void {
+                const byLine = new Map<number, GhosttySearchHighlightSpan[]>();
+                for (let i = 0; i < matches.length; i++) {
+                    const m = matches[i];
+                    const span: GhosttySearchHighlightSpan = {
+                        col: m.col,
+                        endCol: m.col + m.length,
+                        active: i === activeIndex,
+                    };
+                    const bucket = byLine.get(m.lineIndex);
+                    if (bucket) bucket.push(span);
+                    else byLine.set(m.lineIndex, [span]);
+                }
+                searchHighlightsRef.current = {
+                    byLine,
+                    version: searchHighlightsRef.current.version + 1,
+                };
+                if (activeGhosttyRef.current) {
+                    const term = activeGhosttyRef.current.term;
+                    if (visibleRef.current && term.renderer && term.wasmTerm) {
+                        term.renderer.render(term.wasmTerm, true, term.getViewportY(), term);
+                    } else {
+                        activeGhosttyRef.current.markDirtyIfHidden();
+                    }
+                }
+            },
             jumpToMatch(match: TerminalSearchMatch): void {
                 if (activeGhosttyRef.current) {
                     const term = activeGhosttyRef.current.term;
                     const scrollbackLen = term.getScrollbackLength();
-                    const targetLine = Math.max(0, Math.min(scrollbackLen, match.lineIndex - Math.floor(term.rows / 3)));
-                    term.scrollToLine(targetLine);
-                    const viewportRow = match.lineIndex - targetLine;
-                    if (viewportRow >= 0 && viewportRow < term.rows) {
-                        term.select(match.col, viewportRow, match.length);
+                    const targetViewportY = Math.max(
+                        0,
+                        Math.min(scrollbackLen, scrollbackLen + Math.floor(term.rows / 3) - match.lineIndex),
+                    );
+                    term.scrollToLine(targetViewportY);
+                    if (visibleRef.current && term.renderer && term.wasmTerm) {
+                        term.renderer.render(term.wasmTerm, true, term.getViewportY(), term);
                     }
                 } else if (activeXtermRef.current) {
                     const term = activeXtermRef.current.term;
@@ -1258,6 +1545,19 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 const ghostty = await mod.Ghostty.load();
                 if (disposed || !termRef.current) return;
 
+                const currentSettings = getTerminalSettings();
+                void ensureTerminalFontLoaded(currentSettings.fontFamily, {
+                    allowLocalFontQuery: currentSettings.localFontsEnabled,
+                });
+                fontFamilyRef.current = buildTerminalFontFamilyCss(currentSettings.fontFamily);
+                renderConfigRef.current = {
+                    fontWeight: currentSettings.fontWeight,
+                    lineHeight: currentSettings.lineHeight,
+                    fontLigatures: currentSettings.fontLigatures,
+                };
+                cursorStyleRef.current = currentSettings.cursorStyle;
+                cursorBlinkSettingRef.current = currentSettings.cursorBlink;
+
                 const initialPalette = getActiveTerminalTheme();
                 const term = new mod.Terminal({
                     ghostty,
@@ -1265,10 +1565,11 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                         ...initialPalette,
                         cursor: cursorVisibleRef.current ? initialPalette.cursor : "transparent",
                     },
-                    fontFamily: TERMINAL_FONT_FAMILY,
+                    fontFamily: fontFamilyRef.current,
                     fontSize: fontSizeRef.current,
                     scrollback: 10000,
-                    cursorBlink: !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current,
+                    cursorStyle: cursorStyleRef.current,
+                    cursorBlink: !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current && cursorBlinkSettingRef.current,
                 });
 
                 term.attachCustomKeyEventHandler(event => {
@@ -1304,7 +1605,13 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 const updateThemeRemap = (activePalette: TerminalPalette) => {
                     activeColorRemap = buildGhosttyColorRemap(initialPalette, activePalette);
                 };
-                installGhosttyRendererPatches(term, () => activeColorRemap, () => visibleRef.current);
+                installGhosttyRendererPatches(
+                    term,
+                    () => activeColorRemap,
+                    () => visibleRef.current,
+                    () => renderConfigRef.current,
+                    () => searchHighlightsRef.current,
+                );
 
                 termRef.current.removeAttribute("contenteditable");
                 termRef.current.style.caretColor = "transparent";
@@ -1313,8 +1620,30 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                     term.textarea.style.caretColor = "transparent";
                 }
 
+                const pauseCursorBlinkForTyping = () => {
+                    typingBlinkPauseRef.current = true;
+                    if (term.options.cursorBlink) {
+                        term.options.cursorBlink = false;
+                        term.renderer?.setCursorBlink(false);
+                    }
+                    if (typingBlinkTimerRef.current !== null) {
+                        window.clearTimeout(typingBlinkTimerRef.current);
+                    }
+                    typingBlinkTimerRef.current = window.setTimeout(() => {
+                        typingBlinkTimerRef.current = null;
+                        typingBlinkPauseRef.current = false;
+                        if (disposed || !activeGhosttyRef.current) return;
+                        const effective = !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current && cursorBlinkSettingRef.current;
+                        if (effective) {
+                            term.options.cursorBlink = true;
+                            term.renderer?.setCursorBlink(true);
+                        }
+                    }, 550);
+                };
+
                 const dataDisp = term.onData(data => {
                     if (readOnlyRef.current || suppressReplaySideEffectsRef.current) return;
+                    pauseCursorBlinkForTyping();
                     for (const listener of dataListenersRef.current) {
                         listener(data);
                     }
@@ -1527,6 +1856,116 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                     }
                 });
 
+                const applyFontAndMetrics = () => {
+                    if (disposed || !activeGhosttyRef.current) return;
+                    const t = activeGhosttyRef.current.term;
+                    const r = t.renderer as unknown as {
+                        setFontFamily?: (family: string) => void;
+                        setFontSize?: (size: number) => void;
+                        remeasureFont?: () => void;
+                        resize?: (cols: number, rows: number) => void;
+                        render?: (buf: unknown, force?: boolean, viewportY?: number, sb?: unknown) => void;
+                    } | undefined;
+                    if (!r) return;
+                    r.setFontFamily?.(fontFamilyRef.current);
+                    r.setFontSize?.(fontSizeRef.current);
+                    r.remeasureFont?.();
+                    r.resize?.(t.cols, t.rows);
+                    if (autofitRef.current) {
+                        if (visibleRef.current) {
+                            fitNow(true);
+                        } else {
+                            needsFitOnShow = true;
+                            dirtyWhileHidden = true;
+                        }
+                    }
+                    if (visibleRef.current && t.wasmTerm) {
+                        r.render?.(t.wasmTerm, true, t.getViewportY(), t);
+                        emitFrameColors();
+                    } else {
+                        dirtyWhileHidden = true;
+                    }
+                };
+
+                let lastLocalFontsEnabled = currentSettings.localFontsEnabled;
+
+                const unsubSettings = subscribeTerminalSettings(nextSettings => {
+                    if (disposed || !activeGhosttyRef.current) return;
+                    const t = activeGhosttyRef.current.term;
+                    const r = t.renderer as unknown as {
+                        setCursorStyle?: (style: TerminalCursorStyle) => void;
+                        setCursorBlink?: (enabled: boolean) => void;
+                        render?: (buf: unknown, force?: boolean, viewportY?: number, sb?: unknown) => void;
+                    } | undefined;
+
+                    const nextFamilyCss = buildTerminalFontFamilyCss(nextSettings.fontFamily);
+                    const familyChanged = nextFamilyCss !== fontFamilyRef.current;
+                    const localFontsNewlyEnabled = nextSettings.localFontsEnabled && !lastLocalFontsEnabled;
+                    lastLocalFontsEnabled = nextSettings.localFontsEnabled;
+                    const settingSizeChanged = nextSettings.fontSize !== lastSettingFontSizeRef.current;
+                    if (settingSizeChanged) {
+                        lastSettingFontSizeRef.current = nextSettings.fontSize;
+                        fontSizeRef.current = clampFontSize(nextSettings.fontSize);
+                        t.options.fontSize = fontSizeRef.current;
+                    }
+                    const metricsChanged =
+                        familyChanged ||
+                        settingSizeChanged ||
+                        renderConfigRef.current.fontWeight !== nextSettings.fontWeight ||
+                        renderConfigRef.current.lineHeight !== nextSettings.lineHeight;
+                    const ligaturesChanged = renderConfigRef.current.fontLigatures !== nextSettings.fontLigatures;
+                    const cursorStyleChanged = cursorStyleRef.current !== nextSettings.cursorStyle;
+                    const cursorBlinkChanged = cursorBlinkSettingRef.current !== nextSettings.cursorBlink;
+
+                    fontFamilyRef.current = nextFamilyCss;
+                    renderConfigRef.current = {
+                        fontWeight: nextSettings.fontWeight,
+                        lineHeight: nextSettings.lineHeight,
+                        fontLigatures: nextSettings.fontLigatures,
+                    };
+                    cursorStyleRef.current = nextSettings.cursorStyle;
+                    cursorBlinkSettingRef.current = nextSettings.cursorBlink;
+
+                    if (cursorStyleChanged) {
+                        t.options.cursorStyle = nextSettings.cursorStyle;
+                        r?.setCursorStyle?.(nextSettings.cursorStyle);
+                    }
+                    if (cursorBlinkChanged) {
+                        const effectiveBlink = !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current && nextSettings.cursorBlink && !typingBlinkPauseRef.current;
+                        t.options.cursorBlink = effectiveBlink;
+                        r?.setCursorBlink?.(effectiveBlink);
+                    }
+                    if (familyChanged) {
+                        t.options.fontFamily = nextFamilyCss;
+                        void ensureTerminalFontLoaded(nextSettings.fontFamily, {
+                            allowLocalFontQuery: nextSettings.localFontsEnabled,
+                        }).then(() => {
+                            if (!disposed) applyFontAndMetrics();
+                        });
+                    } else if (localFontsNewlyEnabled) {
+                        void ensureTerminalFontLoaded(nextSettings.fontFamily, {
+                            allowLocalFontQuery: true,
+                        }).then(() => {
+                            if (!disposed) applyFontAndMetrics();
+                        });
+                    }
+                    if (metricsChanged) {
+                        applyFontAndMetrics();
+                    } else if ((ligaturesChanged || cursorStyleChanged) && t.wasmTerm) {
+                        if (visibleRef.current) {
+                            r?.render?.(t.wasmTerm, true, t.getViewportY(), t);
+                        } else {
+                            dirtyWhileHidden = true;
+                        }
+                    }
+                });
+
+                void ensureTerminalFontLoaded(currentSettings.fontFamily, {
+                    allowLocalFontQuery: currentSettings.localFontsEnabled,
+                }).then(() => {
+                    if (!disposed) applyFontAndMetrics();
+                });
+
                 emitFrameColors();
 
                 if (pendingWritesRef.current.length > 0) {
@@ -1558,10 +1997,16 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 cleanupFn = () => {
                     measuredRef.current = false;
                     pauseRenderLoop();
+                    if (typingBlinkTimerRef.current !== null) {
+                        window.clearTimeout(typingBlinkTimerRef.current);
+                        typingBlinkTimerRef.current = null;
+                    }
+                    typingBlinkPauseRef.current = false;
                     if (rafId !== null) window.cancelAnimationFrame(rafId);
                     if (topBgTimerId !== null) window.clearTimeout(topBgTimerId);
                     resizeObserver?.disconnect();
                     unsubTheme();
+                    unsubSettings();
                     dataDisp.dispose();
                     resizeDisp.dispose();
                     titleDisp.dispose();
@@ -1573,11 +2018,23 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 };
             });
         } else {
+            const currentSettings = getTerminalSettings();
+            void ensureTerminalFontLoaded(currentSettings.fontFamily, {
+                allowLocalFontQuery: currentSettings.localFontsEnabled,
+            });
             const fitAddon = new XtermFitAddon();
+            const initialXtermTheme = getActiveTerminalTheme();
             const term = new XtermTerminal({
-                theme: isTerminalLightTheme() ? xtermThemes.light : xtermThemes.dark,
-                fontFamily: "Jetbrains Mono, Ubuntu Mono, courier-new, courier, monospace",
-                fontSize: 16,
+                theme: {
+                    ...initialXtermTheme,
+                    cursor: cursorVisibleRef.current ? initialXtermTheme.cursor : "transparent",
+                },
+                fontFamily: buildTerminalFontFamilyCss(currentSettings.fontFamily),
+                fontSize: fontSizeRef.current,
+                fontWeight: String(currentSettings.fontWeight) as "normal" | "bold" | "100" | "200" | "300" | "400" | "500" | "600" | "700" | "800" | "900",
+                lineHeight: currentSettings.lineHeight,
+                cursorStyle: currentSettings.cursorStyle,
+                cursorBlink: !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current && currentSettings.cursorBlink,
             });
             term.loadAddon(fitAddon);
 
@@ -1596,8 +2053,28 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
                 term.textarea.readOnly = true;
             }
 
+            const pauseXtermBlinkForTyping = () => {
+                typingBlinkPauseRef.current = true;
+                if (term.options.cursorBlink) {
+                    term.options.cursorBlink = false;
+                }
+                if (typingBlinkTimerRef.current !== null) {
+                    window.clearTimeout(typingBlinkTimerRef.current);
+                }
+                typingBlinkTimerRef.current = window.setTimeout(() => {
+                    typingBlinkTimerRef.current = null;
+                    typingBlinkPauseRef.current = false;
+                    if (disposed || !activeXtermRef.current) return;
+                    const effective = !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current && cursorBlinkSettingRef.current;
+                    if (effective) {
+                        term.options.cursorBlink = true;
+                    }
+                }, 550);
+            };
+
             const dataDisp = term.onData(data => {
                 if (readOnlyRef.current || xtermReplayDepthRef.current > 0) return;
+                pauseXtermBlinkForTyping();
                 for (const listener of dataListenersRef.current) {
                     listener(data);
                 }
@@ -1651,7 +2128,33 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
 
             const unsubTheme = subscribeTerminalThemeChange(() => {
                 if (disposed || !activeXtermRef.current) return;
-                activeXtermRef.current.term.options.theme = isTerminalLightTheme() ? xtermThemes.light : xtermThemes.dark;
+                const activeTheme = getActiveTerminalTheme();
+                activeXtermRef.current.term.options.theme = {
+                    ...activeTheme,
+                    cursor: cursorVisibleRef.current ? activeTheme.cursor : "transparent",
+                };
+            });
+
+            const unsubSettings = subscribeTerminalSettings(nextSettings => {
+                if (disposed || !activeXtermRef.current) return;
+                const xt = activeXtermRef.current.term;
+                void ensureTerminalFontLoaded(nextSettings.fontFamily, {
+                    allowLocalFontQuery: nextSettings.localFontsEnabled,
+                });
+                xt.options.fontFamily = buildTerminalFontFamilyCss(nextSettings.fontFamily);
+                if (nextSettings.fontSize !== lastSettingFontSizeRef.current) {
+                    lastSettingFontSizeRef.current = nextSettings.fontSize;
+                    fontSizeRef.current = clampFontSize(nextSettings.fontSize);
+                    xt.options.fontSize = fontSizeRef.current;
+                }
+                xt.options.fontWeight = String(nextSettings.fontWeight) as "normal" | "bold" | "100" | "200" | "300" | "400" | "500" | "600" | "700" | "800" | "900";
+                xt.options.lineHeight = nextSettings.lineHeight;
+                xt.options.cursorStyle = nextSettings.cursorStyle;
+                cursorBlinkSettingRef.current = nextSettings.cursorBlink;
+                xt.options.cursorBlink = !readOnlyRef.current && cursorVisibleRef.current && cursorBlinkRef.current && nextSettings.cursorBlink && !typingBlinkPauseRef.current;
+                if (autofitRef.current) {
+                    activeXtermRef.current.fitAddon.fit();
+                }
             });
 
             if (pendingWritesRef.current.length > 0) {
@@ -1678,9 +2181,15 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
 
             cleanupFn = () => {
                 measuredRef.current = false;
+                if (typingBlinkTimerRef.current !== null) {
+                    window.clearTimeout(typingBlinkTimerRef.current);
+                    typingBlinkTimerRef.current = null;
+                }
+                typingBlinkPauseRef.current = false;
                 window.removeEventListener("resize", onWindowResize);
                 for (const id of intervals) window.clearInterval(id);
                 unsubTheme();
+                unsubSettings();
                 dataDisp.dispose();
                 resizeDisp.dispose();
                 titleDisp.dispose();
