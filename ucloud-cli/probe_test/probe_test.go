@@ -369,6 +369,15 @@ func TestAppJobListProbe(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestAppJobSearchProbe(t *testing.T) {
+	input := []string{"job", "app", "search", "ubuntu"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
 func TestAppVMListProbe(t *testing.T) {
 	input := []string{"vm", "app", "list"}
 	cmd, err := ucloud_cli.Parse(input)
