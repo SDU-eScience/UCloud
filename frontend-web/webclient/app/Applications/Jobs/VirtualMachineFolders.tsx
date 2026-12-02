@@ -154,7 +154,7 @@ export const JobFolders: React.FunctionComponent<{
         <TabbedCardTab icon="heroFolderOpen" name="Folders">
             <div className={VmFoldersBody}>
                 {folders.length === 0 ? (
-                    <Box color="textSecondary">No folders are currently attached to this VM.</Box>
+                    <Box color="textSecondary">No folders are currently attached to this job.</Box>
                 ) : (
                     <div className={VmFolderList}>
                         {folders.map((folder, idx) => <FolderRow

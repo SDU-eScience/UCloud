@@ -75,7 +75,7 @@ const EMPTY_RESOURCES: AppParameterValue[] = [];
 
 type VmNetworkValue = compute.AppParameterValueNS.PrivateNetwork | compute.AppParameterValueNS.UCloudNetwork;
 
-function isVmNetworkValue(resource: compute.AppParameterValue): resource is VmNetworkValue {
+export function isVmNetworkValue(resource: compute.AppParameterValue): resource is VmNetworkValue {
     return resource.type === "private_network" || resource.type === "ucloud_network";
 }
 
@@ -1259,7 +1259,7 @@ export const VmDetails = injectStyle("vm-details", k => `
     }
 `);
 
-const VmDetailRowWithAction = injectStyle("vm-detail-row-with-action", k => `
+export const VmDetailRowWithAction = injectStyle("vm-detail-row-with-action", k => `
     ${k} {
         display: flex;
         align-items: center;
@@ -1512,7 +1512,6 @@ export function Access({
                             <dd>{sshAccess.message}</dd>
                         </> : null}
                     </> : null}
-
                     {children}
                 </div>
             </div>
