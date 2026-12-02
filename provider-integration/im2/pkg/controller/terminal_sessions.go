@@ -21,6 +21,7 @@ type TerminalMuxTransport struct {
 	Close           func()
 	FallbackRead    func([]byte) (int, error)
 	FallbackWrite   func([]byte) (int, error)
+	FallbackResize  func(cols int, rows int)
 	FallbackWarning string
 }
 
@@ -316,7 +317,14 @@ func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
 
 		case orcapi.TerminalOpResize:
 			pane := terminalWsGetPane(session, frame.ChannelId)
-			if pane != nil && pane.Transport != nil {
+			if pane == nil {
+				continue
+			}
+			if pane.Fallback != nil {
+				if pane.Fallback.FallbackResize != nil {
+					pane.Fallback.FallbackResize(max(msg.Cols, 1), max(msg.Rows, 1))
+				}
+			} else if pane.Transport != nil {
 				_ = terminalRankWriteFrame(pane.Transport, frame)
 			}
 
@@ -460,6 +468,9 @@ func terminalWsAttachPane(
 	session.Mu.Unlock()
 
 	if fallback != nil {
+		if fallback.FallbackResize != nil {
+			fallback.FallbackResize(max(attach.Cols, 1), max(attach.Rows, 1))
+		}
 		_ = terminalWsSendControl(session, channelId, orcapi.TerminalControl{
 			Op:       orcapi.TerminalOpReady,
 			Fallback: true,

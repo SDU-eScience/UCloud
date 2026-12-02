@@ -1,9 +1,11 @@
 package containers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -291,11 +293,72 @@ func handleShellNoRetry(session *controller.ShellSession, cols int, rows int, is
 }
 
 const containerUcloudCliPath = "/opt/ucloud/ucloud"
+const containerPtyProbeCommand = "if [ -x " + containerUcloudCliPath + " ] && " + containerUcloudCliPath + " pty kill >/dev/null 2>&1; then printf UCLOUD_PTY_OK; fi"
+const containerFallbackShellCommand = `export TERM=xterm-256color; export COLORTERM=truecolor; shell="${SHELL:-}"; if [ -n "$shell" ] && [ -x "$shell" ]; then exec "$shell" -l; elif [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi`
+const containerFallbackWarning = "Persistent terminal is unavailable; using a non-persistent login shell. Reconnecting will lose this session."
+
+func containersPtyHelperAvailable(sandbox *shared.TerminalSandbox) bool {
+	var output bytes.Buffer
+	cmd := sandbox.Command("/bin/sh", "-c", containerPtyProbeCommand)
+	cmd.Stdout = &output
+	cmd.Start()
+	cmd.Wait()
+	return cmd.Err() == nil && strings.Contains(output.String(), "UCLOUD_PTY_OK")
+}
+
+func containersOpenTerminalFallback(sandbox *shared.TerminalSandbox) (*controller.TerminalMuxTransport, *util.HttpError) {
+	stdinReader, stdinWriter := io.Pipe()
+	stdoutReader, stdoutWriter := io.Pipe()
+	stderrReader, stderrWriter := io.Pipe()
+
+	cmd := sandbox.Command("/bin/sh", "-c", containerFallbackShellCommand)
+	cmd.Stdin = stdinReader
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
+	cmd.TTY = true
+	cmd.Cols = 80
+	cmd.Rows = 24
+	cmd.Start()
+	if cmd.Err() != nil {
+		_ = stdinWriter.Close()
+		_ = stdoutWriter.Close()
+		_ = stderrWriter.Close()
+		return nil, util.ServerHttpError("%v", cmd.Err())
+	}
+
+	go func() {
+		_, _ = io.Copy(io.Discard, stderrReader)
+	}()
+
+	go func() {
+		cmd.Wait()
+		_ = stdoutWriter.Close()
+		_ = stderrWriter.Close()
+	}()
+
+	return &controller.TerminalMuxTransport{
+		FallbackRead:    stdoutReader.Read,
+		FallbackWrite:   stdinWriter.Write,
+		FallbackResize:  cmd.Resize,
+		FallbackWarning: containerFallbackWarning,
+		Close: func() {
+			_ = stdinWriter.Close()
+			cmd.Kill()
+			_ = stdoutWriter.Close()
+			_ = stderrWriter.Close()
+		},
+	}, nil
+}
 
 func containersOpenTerminalMux(_ context.Context, job *orc.Job, rank int) (*controller.TerminalMuxTransport, *util.HttpError) {
 	sandbox, err := shared.TerminalOpenToJob(job.Id, util.OptValue(rank))
 	if err != nil {
 		return nil, err
+	}
+
+	if !containersPtyHelperAvailable(sandbox) {
+		log.Info("Persistent terminal helper unavailable for job %s rank %d; using non-persistent login shell", job.Id, rank)
+		return containersOpenTerminalFallback(sandbox)
 	}
 
 	stdinReader, stdinWriter := io.Pipe()
@@ -308,11 +371,13 @@ func containersOpenTerminalMux(_ context.Context, job *orc.Job, rank int) (*cont
 	cmd.Stderr = stderrWriter
 	cmd.TTY = false
 	cmd.Start()
-	if cmd.Err() != nil {
+	muxErr := cmd.Err()
+	if muxErr != nil {
+		log.Info("Failed to start persistent terminal mux for job %s rank %d: %v; using non-persistent login shell", job.Id, rank, muxErr)
 		_ = stdinWriter.Close()
 		_ = stdoutWriter.Close()
 		_ = stderrWriter.Close()
-		return nil, util.ServerHttpError("%v", cmd.Err())
+		return containersOpenTerminalFallback(sandbox)
 	}
 
 	go func() {
