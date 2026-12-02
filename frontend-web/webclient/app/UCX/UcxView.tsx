@@ -79,7 +79,6 @@ import {getProviderTitle, getShortProviderTitle} from "@/Providers/ProviderTitle
 import {useIsLightThemeStored} from "@/ui-components/theme";
 import {WSFactory} from "@/Authentication/HttpClientInstance";
 import {applyJobFollowResponse, InitTerminal, JobInitState, JobInitTracker, JobsFollowResponse} from "@/Stacks/JobInitTracking";
-import {xtermThemes} from "@/Applications/Jobs/XTermLib";
 import {useTerminalEngine} from "@/Terminal/Engine";
 import {ConfirmationButton} from "@/ui-components/ConfirmationAction";
 import {TutorialWizard} from "@/ui-components/TutorialWizard";
@@ -1898,7 +1897,12 @@ const ContainerLogsNode: React.FunctionComponent<{
     logs: string;
     style?: React.CSSProperties;
 }> = ({logs, style}) => {
-    const {termRef, handle: terminal} = useTerminalEngine({autofit: true, readOnly: true});
+    const {termRef, handle: terminal} = useTerminalEngine({
+        autofit: true,
+        readOnly: true,
+        theme: "surface",
+        preventFocusScroll: true,
+    });
     const writtenRef = useRef("");
 
     useLayoutEffect(() => {
@@ -1924,15 +1928,11 @@ const UcxContainerLogsWrapper = injectStyle("ucx-container-logs", k => `
     ${k} {
         flex: 1 1 auto;
         min-height: 0;
-        background: ${xtermThemes.light.background};
+        background: var(--backgroundCard);
         border-radius: 8px;
         padding: 12px 16px;
         min-width: 0;
         box-sizing: border-box;
-    }
-
-    html.dark ${k} {
-        background: ${xtermThemes.dark.background};
     }
 
     ${k} .term {

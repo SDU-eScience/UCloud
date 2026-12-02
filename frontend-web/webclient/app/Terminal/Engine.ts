@@ -10,6 +10,7 @@ import type {GhosttyCell, Terminal as GhosttyTerminalType} from "ghostty-web";
 import ghosttyWasmUrl from "ghostty-web/ghostty-vt.wasm?url";
 import {
     getActiveTerminalTheme,
+    getSurfaceTerminalTheme,
     isHexColorLight,
     isRelativeColorLight,
     PALETTE_ANSI_KEYS,
@@ -72,6 +73,8 @@ export interface UseTerminalEngineOptions {
     cursorVisible?: boolean;
     cursorBlink?: boolean;
     fontSize?: number;
+    theme?: "settings" | "surface";
+    preventFocusScroll?: boolean;
     keyInterceptor?: (event: KeyboardEvent) => boolean;
     frameTargetRef?: React.RefObject<HTMLElement | null>;
 }
@@ -179,6 +182,14 @@ function isClipboardShortcut(event: KeyboardEvent, code: "KeyC" | "KeyV"): boole
 function isReadOnlyAllowedKey(event: KeyboardEvent): boolean {
     if (isClipboardShortcut(event, "KeyC")) return true;
     return !event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey && (event.key === "PageUp" || event.key === "PageDown");
+}
+
+function patchFocusPreventScroll(element: HTMLElement): () => void {
+    const originalFocus = element.focus;
+    element.focus = () => originalFocus.call(element, {preventScroll: true});
+    return () => {
+        element.focus = originalFocus;
+    };
 }
 
 function scanOsc777(data: string | Uint8Array, state: {carry: string}, listeners: Set<(payload: string) => void>): void {
@@ -390,6 +401,7 @@ function installGhosttyRendererPatches(
     getVisible: () => boolean,
     getRenderConfig: () => GhosttyRenderConfig,
     getSearchHighlights: () => SearchHighlightsState,
+    getTheme: () => TerminalPalette,
 ): void {
     const renderer = term.renderer as unknown as GhosttyRendererInternal | undefined;
     if (!renderer) return;
@@ -629,7 +641,7 @@ function installGhosttyRendererPatches(
 
             if (searchState.byLine.size > 0 && renderer.ctx && renderer.metrics) {
                 const {width: cw, height: ch} = renderer.metrics;
-                const accentHex = getActiveTerminalTheme().yellow || "#e3b341";
+                const accentHex = getTheme().yellow || "#e3b341";
                 const [yr, yg, yb] = parseHexRgb(accentHex) ?? [227, 179, 65];
                 const ctx = renderer.ctx;
                 ctx.save();
@@ -682,6 +694,8 @@ interface ControllerState {
     lastSettingFontSize: number;
     autofit: boolean;
     readOnly: boolean;
+    theme: "settings" | "surface";
+    preventFocusScroll: boolean;
     keyInterceptor?: (event: KeyboardEvent) => boolean;
     frameTargetRef?: React.RefObject<HTMLElement | null>;
     pendingWrites: Array<{data: string | Uint8Array; replay: boolean}>;
@@ -704,6 +718,7 @@ function createTerminalController(options: UseTerminalEngineOptions): {
     pauseBlinkForTyping: () => void;
     clearBlinkTimer: () => void;
     markMeasured: () => void;
+    resolveTheme: (element?: HTMLElement | null) => TerminalPalette;
     wireCommonEvents: (
         term: {
             onData: (cb: (data: string) => void) => {dispose(): void};
@@ -729,6 +744,8 @@ function createTerminalController(options: UseTerminalEngineOptions): {
         lastSettingFontSize: initial.fontSize,
         autofit: options.autofit !== false,
         readOnly: Boolean(options.readOnly),
+        theme: options.theme ?? "settings",
+        preventFocusScroll: Boolean(options.preventFocusScroll),
         keyInterceptor: options.keyInterceptor,
         frameTargetRef: options.frameTargetRef,
         pendingWrites: [],
@@ -746,6 +763,9 @@ function createTerminalController(options: UseTerminalEngineOptions): {
 
     const effectiveBlink = () =>
         !state.readOnly && state.cursorVisible && state.cursorBlink && state.cursorBlinkSetting && !state.typingBlinkPause;
+
+    const resolveTheme = (element?: HTMLElement | null) =>
+        state.theme === "surface" ? getSurfaceTerminalTheme(element) : getActiveTerminalTheme();
 
     const clearBlinkTimer = () => {
         if (state.typingBlinkTimer !== null) {
@@ -886,7 +906,7 @@ function createTerminalController(options: UseTerminalEngineOptions): {
         onOsc777: fn => subscribeSet(state.osc777Listeners, fn),
     };
 
-    return {state, handle, effectiveBlink, pauseBlinkForTyping, clearBlinkTimer, markMeasured, wireCommonEvents, flushPending};
+    return {state, handle, effectiveBlink, pauseBlinkForTyping, clearBlinkTimer, markMeasured, resolveTheme, wireCommonEvents, flushPending};
 }
 
 async function mountGhosttyBackend(
@@ -911,7 +931,7 @@ async function mountGhosttyBackend(
     let cursorStyle: TerminalCursorStyle = curSettings.cursorStyle;
     state.cursorBlinkSetting = curSettings.cursorBlink;
 
-    const initialPalette = getActiveTerminalTheme();
+    const initialPalette = ctrl.resolveTheme(container);
     const term = new mod.Terminal({
         ghostty,
         theme: themeWithCursor(initialPalette, state.cursorVisible),
@@ -938,9 +958,12 @@ async function mountGhosttyBackend(
         return state.readOnly ? !isReadOnlyAllowedKey(event) : false;
     });
 
+    const focusRestorers: Array<() => void> = [];
+    if (state.preventFocusScroll) focusRestorers.push(patchFocusPreventScroll(container));
     term.open(container);
+    if (state.preventFocusScroll && term.textarea) focusRestorers.push(patchFocusPreventScroll(term.textarea));
     let colorRemap: GhosttyColorRemap | null = null;
-    installGhosttyRendererPatches(term, () => colorRemap, () => state.visible, () => renderConfig, () => state.searchHighlights);
+    installGhosttyRendererPatches(term, () => colorRemap, () => state.visible, () => renderConfig, () => state.searchHighlights, () => ctrl.resolveTheme(container));
 
     container.removeAttribute("contenteditable");
     container.style.caretColor = "transparent";
@@ -956,7 +979,7 @@ async function mountGhosttyBackend(
     let frameTimerId: number | null = null;
     const emitFrameColors = () => {
         if (isDisposed() || !state.visible || !state.frameTargetRef?.current) return;
-        applyGhosttyFrameColorsToDom(term, container, state.frameTargetRef.current, getActiveTerminalTheme().background, colorRemap, lastFrameKey);
+        applyGhosttyFrameColorsToDom(term, container, state.frameTargetRef.current, ctrl.resolveTheme(container).background, colorRemap, lastFrameKey);
     };
     const scheduleFrameColors = () => {
         if (isDisposed() || !state.visible || !state.frameTargetRef?.current || frameTimerId !== null) return;
@@ -990,7 +1013,7 @@ async function mountGhosttyBackend(
     if (!state.visible) pauseLoop();
 
     const applyTheme = (cursorVisible: boolean, emitFrame: boolean) => {
-        const base = getActiveTerminalTheme();
+        const base = ctrl.resolveTheme(container);
         colorRemap = buildGhosttyColorRemap(initialPalette, base);
         term.renderer?.setTheme(themeWithCursor(base, cursorVisible));
         if (state.visible) {
@@ -1214,6 +1237,7 @@ async function mountGhosttyBackend(
             resizeObserver?.disconnect();
             unsubTheme();
             unsubSettings();
+            for (const restoreFocus of focusRestorers) restoreFocus();
             for (const d of disposables) d.dispose();
             term.dispose();
         },
@@ -1230,7 +1254,7 @@ function mountXtermBackend(
     void ensureTerminalFontLoaded(curSettings.fontFamily, {allowLocalFontQuery: curSettings.localFontsEnabled});
     const fitAddon = new XtermFitAddon();
     const term = new XtermTerminal({
-        theme: themeWithCursor(getActiveTerminalTheme(), state.cursorVisible),
+        theme: themeWithCursor(ctrl.resolveTheme(container), state.cursorVisible),
         fontFamily: buildTerminalFontFamilyCss(curSettings.fontFamily),
         fontSize: state.fontSize,
         fontWeight: String(curSettings.fontWeight) as "normal" | "bold" | "100" | "200" | "300" | "400" | "500" | "600" | "700" | "800" | "900",
@@ -1264,7 +1288,7 @@ function mountXtermBackend(
     let resizeObserver: ResizeObserver | null = null;
 
     const unsubTheme = subscribeTerminalThemeChange(() => {
-        if (!isDisposed()) term.options.theme = themeWithCursor(getActiveTerminalTheme(), state.cursorVisible);
+        if (!isDisposed()) term.options.theme = themeWithCursor(ctrl.resolveTheme(container), state.cursorVisible);
     });
     const unsubSettings = subscribeTerminalSettings(next => {
         if (isDisposed()) return;
@@ -1312,7 +1336,7 @@ function mountXtermBackend(
         fit: () => fitAddon.fit(),
         setVisible(visible) { state.visible = visible; },
         applyCursorVisible(visible, blink) {
-            term.options.theme = themeWithCursor(getActiveTerminalTheme(), visible);
+            term.options.theme = themeWithCursor(ctrl.resolveTheme(container), visible);
             term.options.cursorBlink = blink;
         },
         applyCursorBlink(enabled) {
@@ -1356,6 +1380,8 @@ export function useTerminalEngine(options: UseTerminalEngineOptions = {}): UseTe
     ctrl.state.keyInterceptor = options.keyInterceptor;
     ctrl.state.readOnly = Boolean(options.readOnly);
     ctrl.state.autofit = options.autofit !== false;
+    ctrl.state.theme = options.theme ?? "settings";
+    ctrl.state.preventFocusScroll = Boolean(options.preventFocusScroll);
     ctrl.state.frameTargetRef = options.frameTargetRef;
 
     useEffect(() => {

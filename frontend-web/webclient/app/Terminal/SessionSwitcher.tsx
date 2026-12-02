@@ -76,8 +76,13 @@ type MainMenuEntry =
     | {id: "rename-session"; kind: "rename-session"}
     | {id: "shutdown-session"; kind: "shutdown-session"};
 
+function jobExpiresAt(job: Job | undefined): number | undefined {
+    const expiresAt = job?.status.expiresAt;
+    return typeof expiresAt === "number" && expiresAt > 0 ? expiresAt : undefined;
+}
+
 function jobSupportsExtension(job: Job | undefined): boolean {
-    if (!job?.status.expiresAt) return false;
+    if (!job || jobExpiresAt(job) === undefined) return false;
     const backend = job.status.resolvedApplication?.invocation.tool.tool?.description.backend;
     const support = job.status.resolvedSupport?.support as ComputeSupport | undefined;
     if (!support) return false;
@@ -219,7 +224,7 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                 const next = {...prev};
                 for (const job of items) {
                     const opt = next[job.id];
-                    if (opt !== undefined && (job.status.expiresAt ?? 0) >= opt - 60_000) delete next[job.id];
+                    if (opt !== undefined && (jobExpiresAt(job) ?? 0) >= opt - 60_000) delete next[job.id];
                 }
                 return next;
             });
@@ -275,7 +280,7 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
     const getJobExpiresAt = useCallback((jobId: string | undefined): number | undefined => {
         if (!jobId) return undefined;
         const opt = optimisticExpiryByJob[jobId];
-        const srv = jobsById.get(jobId)?.status.expiresAt;
+        const srv = jobExpiresAt(jobsById.get(jobId));
         if (opt !== undefined && srv !== undefined) return Math.max(opt, srv);
         return opt ?? srv;
     }, [jobsById, optimisticExpiryByJob]);
@@ -287,7 +292,7 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
     const activeCanExtend = Boolean(activeSession && activeExpiresAt !== undefined && jobSupportsExtension(activeJob));
 
     useEffect(() => {
-        if (activeExpiresAt === undefined && !runningJobs.some(j => j.status.expiresAt !== undefined)) return;
+        if (activeExpiresAt === undefined && !runningJobs.some(j => jobExpiresAt(j) !== undefined)) return;
         const intervalMs = open || activeIsExpiringSoon ? 1000 : 15_000;
         setNow(Date.now());
         const id = window.setInterval(() => setNow(Date.now()), intervalMs);

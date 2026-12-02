@@ -1434,6 +1434,7 @@ const RunningJobRankWrapper = injectStyle("running-job-rank-wrapper", k => `
     ${k} .term {
         height: var(--termHeight);
         width: 100%;
+        background: var(--backgroundCard);
     }
 
     ${k} .buttons {
@@ -1482,7 +1483,12 @@ const RunningJobRank: React.FunctionComponent<{
     rank: number,
     state: React.RefObject<JobUpdates>,
 }> = ({job, rank, state}) => {
-    const {termRef, handle: terminal} = useTerminalEngine({autofit: true, readOnly: true});
+    const {termRef, handle: terminal} = useTerminalEngine({
+        autofit: true,
+        readOnly: true,
+        theme: "surface",
+        preventFocusScroll: true,
+    });
 
     useEffect(() => {
         const listener = () => {

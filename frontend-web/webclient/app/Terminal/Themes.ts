@@ -375,6 +375,27 @@ export function getActiveTerminalTheme(): TerminalPalette {
     return activeThemeResolver?.(isLight) ?? (isLight ? terminalThemes.light : terminalThemes.dark);
 }
 
+function readCssColor(variable: string, fallback: string, element?: HTMLElement | null): string {
+    if (typeof document === "undefined") return fallback;
+    const target = element ?? document.documentElement;
+    const raw = getComputedStyle(target).getPropertyValue(variable).trim();
+    return normalizeHexColor(raw) ?? fallback;
+}
+
+export function getSurfaceTerminalTheme(element?: HTMLElement | null): TerminalPalette {
+    const isLight = isTerminalLightTheme();
+    const base = isLight ? terminalThemes.light : terminalThemes.dark;
+    const background = readCssColor("--backgroundCard", base.background, element);
+    const foreground = readCssColor("--textPrimary", base.foreground, element);
+    return {
+        ...base,
+        background,
+        foreground,
+        cursor: foreground,
+        cursorAccent: background,
+    };
+}
+
 function ensureDomThemeObservers(): void {
     if (domObserversInstalled || typeof window === "undefined") return;
     domObserversInstalled = true;
