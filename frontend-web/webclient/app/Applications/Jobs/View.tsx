@@ -31,9 +31,8 @@ import {BulkResponse, PageV2, compute} from "@/UCloud";
 import {ResolvedSupport} from "@/UCloud/ResourceApi";
 import PublicLinkApi, {PublicLink} from "@/UCloud/PublicLinkApi";
 import {SillyParser} from "@/Utilities/SillyParser";
-import Table, {TableCell, TableHeader, TableHeaderCell, TableRow} from "@/ui-components/Table";
 import {getProviderTitle} from "@/Providers/ProviderTitle";
-import {classConcat, injectStyle, makeKeyframe, unbox} from "@/Unstyled";
+import {injectStyle} from "@/Unstyled";
 import {ButtonClass} from "@/ui-components/Button";
 import FileBrowse from "@/Files/FileBrowse";
 import {addStandardDialog, LogOutput} from "@/UtilityComponents";
@@ -51,6 +50,7 @@ import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicatio
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
 import {IconButton} from "@/ui-components/IconButton";
+import {useJobVizProperties} from "./JobViz/StreamProcessor";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -339,6 +339,9 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
 
     useJobUpdates(job, jobUpdateListener);
 
+    const stream = useMemo(() => new JobViz.StreamProcessor(), [id]);
+    const streamProperties = useJobVizProperties(stream);
+
     if (jobFetcher.error !== undefined) {
         return <MainContainer main={<Heading.h2>An error occurred</Heading.h2>} />;
     }
@@ -365,7 +368,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
             </JobHeader>}
             <div className={VmContentGrid}>
                 {!job || !status ? null : (<>
-                    <SystemInformation job={job} streamProperties={{}} />
+                    <SystemInformation job={job} streamProperties={streamProperties} />
                     {status.state === "IN_QUEUE" ? (
                         <QueueContent job={job} jobUpdateState={jobUpdateState} />
                     ): null}
@@ -375,6 +378,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
                             job={job}
                             state={jobUpdateState}
                             status={status}
+                            stream={stream}
                     /> : null}
                     {isJobStateTerminal(status.state) ?
                         <CompletedContent job={job} state={jobUpdateState} />
@@ -633,7 +637,8 @@ const RunningContent: React.FunctionComponent<{
     job: Job;
     state: React.RefObject<JobUpdates>;
     status: JobStatus;
-}> = ({job, state, status}) => {
+    stream: JobViz.StreamProcessor
+}> = ({job, state, status, stream}) => {
     const [commandLoading, invokeCommand] = useCloudCommand();
     const [expiresAt, setExpiresAt] = useState(status.expiresAt);
     const backendType = getBackend(job);
@@ -661,8 +666,6 @@ const RunningContent: React.FunctionComponent<{
     useEffectSkipMount(() => {
         setExpiresAt(status.expiresAt);
     }, [status.expiresAt]);
-
-    const stream = useMemo(() => new JobViz.StreamProcessor(), [job.id]);
 
     useEffect(() => {
         const logListener = () => {
@@ -730,7 +733,6 @@ const RunningContent: React.FunctionComponent<{
         }
     }
 
-
     const sshUrl = React.useMemo(() => transformToSSHUrl(sshAccess?.command), [sshAccess?.command]);
 
     return <>
@@ -767,25 +769,18 @@ const RunningContent: React.FunctionComponent<{
             <Access sshAccess={sshAccess}>
             {!supportsPeers || peers.length === 0 ? null :
                 <>
-                    <dt>Connected jobs ({peers.length})</dt>
+                    <dt>Connected jobs</dt>
                     <dd className={VmDetailRowWithAction}>
-                        <Flex>
-                            <Link to={`/jobs/properties/${peers[0].jobId}?app=`} target={"_blank"}>
-                                {peers[0].jobId}
-                                {" "}
-                                <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
-                            </Link>
-                            <code><Truncate width={1}>({peers[0].hostname})</Truncate></code>
-                        </Flex>
+                        <div>{peers.length}</div>
                         <IconButton tooltip={"See full list of connected jobs"} icon={"heroListBullet"} />
                     </dd>
             </>}
 
             {ingresses.length === 0 ? null :
                 <>
-                    <dt>Public links ({ingresses.length})</dt>
+                    <dt>Public links</dt>
                     <dd className={VmDetailRowWithAction}>
-                        <PublicLinkEntry key={ingresses[0].id} id={ingresses[0].id} />
+                        <div>{ingresses.length}</div>
                         <IconButton onClick={() => console.log("TODO")} tooltip={"See full list of public links"} icon={"heroListBullet"} />
                     </dd>
                 </>
@@ -793,9 +788,9 @@ const RunningContent: React.FunctionComponent<{
 
             {privateNetworks.length === 0 ? null :
                 <>
-                    <dt>Connected networks ({privateNetworks.length})</dt>
+                    <dt>Connected networks</dt>
                     <dd className={VmDetailRowWithAction}>
-                        <PublicLinkEntry key={ingresses[0].id} id={ingresses[0].id} />
+                        <div>{privateNetworks.length}</div>
                         <IconButton onClick={() => console.log("TODO")} tooltip={"See full list of connected networks"} icon={"heroListBullet"} />
                     </dd>
                 </>

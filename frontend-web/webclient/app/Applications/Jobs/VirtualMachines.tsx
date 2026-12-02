@@ -73,7 +73,7 @@ type OptimisticPowerState = "POWERING_ON" | "POWERING_OFF" | "RESTARTING";
 
 const EMPTY_RESOURCES: AppParameterValue[] = [];
 
-type VmNetworkValue = compute.AppParameterValueNS.PrivateNetwork | compute.AppParameterValueNS.UCloudNetwork;
+export type VmNetworkValue = compute.AppParameterValueNS.PrivateNetwork | compute.AppParameterValueNS.UCloudNetwork;
 
 export function isVmNetworkValue(resource: compute.AppParameterValue): resource is VmNetworkValue {
     return resource.type === "private_network" || resource.type === "ucloud_network";
