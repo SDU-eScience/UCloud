@@ -29,6 +29,11 @@ import {
     TerminalWsClient,
 } from "@/Terminal/Protocol";
 import {
+    readTerminalProcMetaCache,
+    removeTerminalProcMetaCache,
+    updateTerminalProcMetaCache,
+} from "@/Terminal/ProcMetaCache";
+import {
     appendPaneToRightOfLayout,
     axisExprToCss,
     axisExprToPx,
@@ -242,14 +247,16 @@ export const TerminalWorkspace: React.FunctionComponent<{
     usePage(session ? `${session.title} — Terminals` : "Terminals", SidebarTabId.COMPUTE);
 
     const seedProcMeta = useCallback((list: TerminalSessionSummary[]) => {
+        const cached = readTerminalProcMetaCache(Client.activeUsername);
         setProcMetaByPane(prev => {
             let changed = false;
             const next = {...prev};
             for (const s of list) {
                 for (const t of s.tabs ?? []) {
                     for (const p of t.panes ?? []) {
-                        if (!next[p.id] && (p.lastCommand || p.lastCwd)) {
-                            next[p.id] = {command: p.lastCommand ?? "", cwd: p.lastCwd ?? "", busy: false};
+                        const meta = cached[p.id];
+                        if (!next[p.id] && meta) {
+                            next[p.id] = {command: meta.command, cwd: meta.cwd, busy: false};
                             changed = true;
                         }
                     }
@@ -413,6 +420,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
         const current = latestRef.current.session;
         if (!current) return;
         wsClientRef.current?.shutdownPane(paneId);
+        removeTerminalProcMetaCache(Client.activeUsername, paneId);
         setMaximizedPaneId(prev => prev === paneId ? null : prev);
         setSearchPaneId(prev => prev === paneId ? null : prev);
         await mutateSession(current.id, cur => {
@@ -425,10 +433,19 @@ export const TerminalWorkspace: React.FunctionComponent<{
     const handleCloseTabs = useCallback(async (sessionId: string, tabIds: string[]) => {
         if (tabIds.length === 0) return;
         const closeSet = new Set(tabIds);
-        if (latestRef.current.session?.id === sessionId) {
-            for (const tab of latestRef.current.session.tabs) {
-                if (closeSet.has(tab.id)) for (const p of tab.panes) wsClientRef.current?.shutdownPane(p.id);
+        const target = latestRef.current.session?.id === sessionId
+            ? latestRef.current.session
+            : latestRef.current.sessions.find(s => s.id === sessionId);
+        if (target) {
+            for (const tab of target.tabs) {
+                if (!closeSet.has(tab.id)) continue;
+                for (const p of tab.panes) {
+                    removeTerminalProcMetaCache(Client.activeUsername, p.id);
+                    if (latestRef.current.session?.id === sessionId) wsClientRef.current?.shutdownPane(p.id);
+                }
             }
+        }
+        if (latestRef.current.session?.id === sessionId) {
             setMaximizedPaneId(null);
             setSearchPaneId(null);
         }
@@ -470,8 +487,8 @@ export const TerminalWorkspace: React.FunctionComponent<{
         setActivityTabIds(prev => (prev.has(ownerTab.id) ? prev : new Set(prev).add(ownerTab.id)));
     }, []);
 
-    const wsHandlersRef = useRef({handleClosePane, syncAttachedPanes, markPaneTabActivity, scheduleSync});
-    wsHandlersRef.current = {handleClosePane, syncAttachedPanes, markPaneTabActivity, scheduleSync};
+    const wsHandlersRef = useRef({handleClosePane, syncAttachedPanes, markPaneTabActivity});
+    wsHandlersRef.current = {handleClosePane, syncAttachedPanes, markPaneTabActivity};
 
     useEffect(() => {
         const sessionId = session?.id;
@@ -528,20 +545,12 @@ export const TerminalWorkspace: React.FunctionComponent<{
                 },
                 onPaneMeta: ev => {
                     if (disposed) return;
-                    const prevEntry = latestRef.current.procMetaByPane[ev.paneId];
-                    const changed = !prevEntry || prevEntry.command !== ev.command || prevEntry.cwd !== ev.cwd;
+                    updateTerminalProcMetaCache(Client.activeUsername, ev.paneId, ev.command, ev.cwd);
                     setProcMetaByPane(prev => {
                         const cur = prev[ev.paneId];
                         if (cur && cur.command === ev.command && cur.cwd === ev.cwd && cur.busy === ev.busy) return prev;
                         return {...prev, [ev.paneId]: {command: ev.command, cwd: ev.cwd, busy: ev.busy}};
                     });
-                    if (changed && latestRef.current.session) {
-                        const cur = latestRef.current.session;
-                        wsHandlersRef.current.scheduleSync({
-                            ...cur,
-                            tabs: cur.tabs.map(t => ({...t, panes: t.panes.map(p => p.id === ev.paneId ? {...p, lastCommand: ev.command, lastCwd: ev.cwd} : p)})),
-                        });
-                    }
                     if (ev.commandDone) wsHandlersRef.current.markPaneTabActivity(ev.paneId);
                 },
                 onPaneStatus: ev => {
@@ -738,6 +747,14 @@ export const TerminalWorkspace: React.FunctionComponent<{
     }, [scheduleSync]);
 
     const handleShutdownSession = useCallback(async (sessionId: string) => {
+        const target = latestRef.current.session?.id === sessionId
+            ? latestRef.current.session
+            : latestRef.current.sessions.find(s => s.id === sessionId);
+        if (target) {
+            for (const tab of target.tabs) {
+                for (const pane of tab.panes) removeTerminalProcMetaCache(Client.activeUsername, pane.id);
+            }
+        }
         wsClientRef.current?.shutdownAllPanes();
         wsClientRef.current?.close();
         wsClientRef.current = null;

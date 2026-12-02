@@ -18,8 +18,6 @@ export interface TerminalSessionPane {
     titlePinned: boolean;
     backendHandle: string;
     createdAt: number;
-    lastCommand?: string;
-    lastCwd?: string;
 }
 
 export interface TerminalSessionTab {

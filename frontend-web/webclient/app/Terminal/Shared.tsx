@@ -185,7 +185,7 @@ export function buildTabStripItems({
     return tabs.map((tab, idx) => {
         const panes = tab.panes ?? [];
         const activePane = (tab.activePaneId ? panes.find(p => p.id === tab.activePaneId) : undefined) ?? panes[0];
-        const paneEntries = panes.map(p => ({id: p.id, command: procMetaByPane[p.id]?.command || p.lastCommand || undefined}));
+        const paneEntries = panes.map(p => ({id: p.id, command: procMetaByPane[p.id]?.command || undefined}));
         const hasActivity = Boolean(activityTabIds?.has(tab.id)) && tab.id !== activeTabId;
 
         let plainTitle = tab.title;
@@ -194,11 +194,7 @@ export function buildTabStripItems({
             plainTitle = tab.title.trim();
             titleNode = plainTitle;
         } else if (activePane) {
-            const paneMeta: PaneProcMeta | undefined = procMetaByPane[activePane.id] ?? (
-                activePane.lastCommand || activePane.lastCwd
-                    ? {command: activePane.lastCommand ?? "", cwd: activePane.lastCwd ?? "", busy: false}
-                    : undefined
-            );
+            const paneMeta: PaneProcMeta | undefined = procMetaByPane[activePane.id];
             const resolved = resolvePaneDisplayTitle(activePane, paneMeta, oscTitleByPane[activePane.id]);
             plainTitle = [resolved.title, resolved.path].filter(Boolean).join(" ") || tab.title;
             if (resolved.title || resolved.path) {

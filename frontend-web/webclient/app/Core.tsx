@@ -112,6 +112,14 @@ import CliDownloads from "@/CLI/Downloads";
 const NotFound = (): React.ReactNode => (<MainContainer main={<div><h1>Not found.</h1></div>} />);
 const JobsOnlyRouter = (): React.ReactNode => <JobsRouter />;
 
+const TerminalWorkspacePage = (): React.ReactNode => {
+    const {ready} = useBackendFeatures();
+    if (!ready) return null;
+    return hasFeature(Feature.TERMINAL_V2)
+        ? <TerminalWorkspace />
+        : <Navigate to={AppRoutes.dashboard.dashboardA()} replace />;
+};
+
 const Core = (): React.ReactNode => {
     useBackendFeatures();
     return (
@@ -170,9 +178,9 @@ const Core = (): React.ReactNode => {
                     <Route path={AppRoutes.apps.shell(":jobId", ":rank")}
                            element={React.createElement(requireAuth(JobShell))} />
                     <Route path={AppRoutes.compute.terminals()}
-                           element={React.createElement(requireAuth(TerminalWorkspace))} />
+                           element={React.createElement(requireAuth(TerminalWorkspacePage))} />
                     <Route path={AppRoutes.compute.terminalSession(":sessionId")}
-                           element={React.createElement(requireAuth(TerminalWorkspace))} />
+                           element={React.createElement(requireAuth(TerminalWorkspacePage))} />
                     <Route path={AppRoutes.apps.vnc(":jobId", ":rank")}
                            element={React.createElement(requireAuth(JobVnc))} />
 
