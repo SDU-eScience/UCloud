@@ -1,5 +1,5 @@
 import * as React from "react";
-import {TerminalEngineHandle, useTerminalEngine} from "@/TerminalEngine/engine";
+import {TerminalEngineHandle, useTerminalEngine} from "@/Terminal/Engine";
 import {Client, WSFactory} from "@/Authentication/HttpClientInstance";
 import {useCallback, useEffect, useState} from "react";
 import {useCloudAPI} from "@/Authentication/DataHook";
@@ -17,7 +17,7 @@ import Icon from "@/ui-components/Icon";
 import {UcxSpinner} from "@/UCX/UcxView";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
-import TerminalWorkspace from "@/TerminalWorkspace/Workspace";
+import TerminalWorkspace from "@/Terminal/Workspace";
 
 export const INTEGRATED_TERMINAL_RECONNECT_ATTEMPTS = 5;
 const JOB_RECONNECT_ATTEMPTS = 1;

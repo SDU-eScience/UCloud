@@ -40,6 +40,11 @@ func writeHelp() {
 var token string
 
 func Launch() {
+	if len(os.Args) >= 2 && os.Args[1] == "pty" {
+		ptyHostRunCli(os.Args[2:])
+		return
+	}
+
 	{
 		tokBytes, err := os.ReadFile("/etc/ucloud/token")
 		cli.HandleError("reading token", err)

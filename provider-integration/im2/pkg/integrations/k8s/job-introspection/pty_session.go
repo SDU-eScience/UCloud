@@ -1,46 +1,45 @@
-package ptyhost
+package job_introspection
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/creack/pty"
 	"ucloud.dk/pkg/external/user"
 )
 
-const (
-	PtyHostRingCapacity  = 512 * 1024
-	PtyHostInitialCredit = int64(256 * 1024)
-)
+const ptyHostRingCapacity = 512 * 1024
 
 type PtyHostSink struct {
-	Output     chan []byte
-	Exited     chan int
-	Closed     chan struct{}
-	Once       sync.Once
-	CreditMu   sync.Mutex
-	CreditCond *sync.Cond
-	Credit     int64
-	IsClosed   bool
+	Output chan []byte
+	Exited chan int
+	Closed chan struct{}
+	Once   sync.Once
 }
 
 type PtyHostSession struct {
-	Handle     string
-	Ptmx       *os.File
-	Cmd        *exec.Cmd
-	Done       chan struct{}
-	Mu         sync.Mutex
-	Sink       *PtyHostSink
-	Ring       []byte
-	RingHead   int
-	RingFull   bool
-	TotalBytes uint64
-	Exited     bool
-	ExitCode   int
+	Handle       string
+	Ptmx         *os.File
+	Cmd          *exec.Cmd
+	Home         string
+	ResolvedHome string
+	Done         chan struct{}
+	Mu           sync.Mutex
+	Sink         *PtyHostSink
+	Ring         []byte
+	RingHead     int
+	RingFull     bool
+	TotalBytes   uint64
+	Exited       bool
+	ExitCode     int
 }
 
 type PtyHostAttachResult struct {
@@ -50,53 +49,24 @@ type PtyHostAttachResult struct {
 	ResetRequired bool
 }
 
+type PtyHostProcessInfo struct {
+	Command string
+	Cwd     string
+	Busy    bool
+}
+
 func PtyHostCloseSink(sink *PtyHostSink) {
 	if sink == nil {
 		return
 	}
-	sink.CreditMu.Lock()
-	sink.IsClosed = true
-	if sink.CreditCond != nil {
-		sink.CreditCond.Broadcast()
-	}
-	sink.CreditMu.Unlock()
-
 	sink.Once.Do(func() {
 		close(sink.Closed)
 	})
 }
 
-func PtyHostGrantCredit(sink *PtyHostSink, delta int64) {
-	if sink == nil || delta <= 0 {
-		return
-	}
-	sink.CreditMu.Lock()
-	sink.Credit += delta
-	if sink.CreditCond != nil {
-		sink.CreditCond.Broadcast()
-	}
-	sink.CreditMu.Unlock()
-}
-
-func ptyHostConsumeCredit(sink *PtyHostSink, n int64) bool {
-	if sink == nil {
-		return false
-	}
-	sink.CreditMu.Lock()
-	for sink.Credit <= 0 && !sink.IsClosed {
-		sink.CreditCond.Wait()
-	}
-	if sink.IsClosed {
-		sink.CreditMu.Unlock()
-		return false
-	}
-	sink.Credit -= n
-	sink.CreditMu.Unlock()
-	return true
-}
-
-func PtyHostResolveShell() string {
-	if sh := os.Getenv("SHELL"); sh != "" {
+func ptyHostResolveShell() string {
+	sh := os.Getenv("SHELL")
+	if sh != "" {
 		_, err := os.Stat(sh)
 		if err == nil {
 			return sh
@@ -116,6 +86,29 @@ func PtyHostResolveShell() string {
 	return "/bin/sh"
 }
 
+func ptyHostResolveHome() (string, string) {
+	home := os.Getenv("HOME")
+	if home == "" {
+		userHome, err := os.UserHomeDir()
+		if err == nil {
+			home = userHome
+		}
+	}
+	cleanHome := strings.TrimRight(home, "/")
+	if cleanHome == "" {
+		return "", ""
+	}
+	resolved, err := filepath.EvalSymlinks(cleanHome)
+	if err != nil {
+		return cleanHome, ""
+	}
+	resolved = strings.TrimRight(resolved, "/")
+	if resolved == cleanHome {
+		return cleanHome, ""
+	}
+	return cleanHome, resolved
+}
+
 func PtyHostStartSession(
 	handle string,
 	cols int,
@@ -123,7 +116,7 @@ func PtyHostStartSession(
 	workDir string,
 	onExit func(handle string, exitCode int),
 ) (*PtyHostSession, error) {
-	shellPath := PtyHostResolveShell()
+	shellPath := ptyHostResolveShell()
 	args := []string{}
 	if shellPath != "/bin/sh" {
 		args = append(args, "-l")
@@ -143,12 +136,15 @@ func PtyHostStartSession(
 		return nil, err
 	}
 
+	home, resolvedHome := ptyHostResolveHome()
 	session := &PtyHostSession{
-		Handle: handle,
-		Ptmx:   ptmx,
-		Cmd:    cmd,
-		Done:   make(chan struct{}),
-		Ring:   make([]byte, PtyHostRingCapacity),
+		Handle:       handle,
+		Ptmx:         ptmx,
+		Cmd:          cmd,
+		Home:         home,
+		ResolvedHome: resolvedHome,
+		Done:         make(chan struct{}),
+		Ring:         make([]byte, ptyHostRingCapacity),
 	}
 	PtyHostResize(session, cols, rows)
 
@@ -172,21 +168,18 @@ func PtyHostNudgeRedraw(session *PtyHostSession) {
 	if session == nil || session.Ptmx == nil || session.Cmd == nil || session.Cmd.Process == nil {
 		return
 	}
-	fgPgrp := PtyHostForegroundPgrp(session.Ptmx)
-	shellPid := session.Cmd.Process.Pid
-	if fgPgrp > 0 && fgPgrp != shellPid {
+	fgPgrp := ptyHostForegroundPgrp(session.Ptmx)
+	if fgPgrp > 0 && fgPgrp != session.Cmd.Process.Pid {
 		_ = syscall.Kill(-fgPgrp, syscall.SIGWINCH)
 	}
 }
 
-func PtyHostAttach(session *PtyHostSession, replay bool, lastOffset uint64) PtyHostAttachResult {
+func PtyHostAttach(session *PtyHostSession, lastOffset uint64) PtyHostAttachResult {
 	sink := &PtyHostSink{
-		Output: make(chan []byte, 128),
+		Output: make(chan []byte, 32),
 		Exited: make(chan int, 1),
 		Closed: make(chan struct{}),
-		Credit: PtyHostInitialCredit,
 	}
-	sink.CreditCond = sync.NewCond(&sink.CreditMu)
 
 	session.Mu.Lock()
 	oldSink := session.Sink
@@ -195,36 +188,39 @@ func PtyHostAttach(session *PtyHostSession, replay bool, lastOffset uint64) PtyH
 	exitCode := session.ExitCode
 	totalBytes := session.TotalBytes
 
+	ringLen := session.RingHead
+	if session.RingFull {
+		ringLen = len(session.Ring)
+	}
+	ringStart := totalBytes - uint64(ringLen)
+	canDelta := lastOffset > 0 && lastOffset >= ringStart && lastOffset <= totalBytes
+
 	var snapshot []byte
 	baseOffset := totalBytes
 	resetRequired := false
 
-	if replay {
-		ringLen := session.RingHead
-		if session.RingFull {
-			ringLen = len(session.Ring)
-		}
-		ringStart := totalBytes - uint64(ringLen)
-		canDelta := lastOffset > 0 && lastOffset >= ringStart && lastOffset <= totalBytes
-		if canDelta {
-			deltaLen := int(totalBytes - lastOffset)
-			if deltaLen > 0 {
-				snapshot = ptyHostRingTailLocked(session, deltaLen)
-			}
-			baseOffset = lastOffset
-			resetRequired = false
-		} else {
+	if canDelta {
+		deltaLen := int(totalBytes - lastOffset)
+		if deltaLen > 0 {
 			full := ptyHostRingSnapshotLocked(session)
-			if session.RingFull && len(full) > 0 {
-				idx := bytes.IndexByte(full, '\n')
-				if idx >= 0 && idx+1 < len(full) && idx < 4096 {
-					full = full[idx+1:]
-				}
+			if deltaLen >= len(full) {
+				snapshot = full
+			} else {
+				snapshot = full[len(full)-deltaLen:]
 			}
-			snapshot = full
-			baseOffset = totalBytes - uint64(len(snapshot))
-			resetRequired = true
 		}
+		baseOffset = lastOffset
+	} else {
+		full := ptyHostRingSnapshotLocked(session)
+		if session.RingFull && len(full) > 0 {
+			idx := bytes.IndexByte(full, '\n')
+			if idx >= 0 && idx+1 < len(full) && idx < 4096 {
+				full = full[idx+1:]
+			}
+		}
+		snapshot = full
+		baseOffset = totalBytes - uint64(len(snapshot))
+		resetRequired = true
 	}
 	session.Mu.Unlock()
 
@@ -276,12 +272,9 @@ func PtyHostKill(session *PtyHostSession) {
 	session.Exited = true
 	session.Mu.Unlock()
 
-	if sink != nil {
-		PtyHostCloseSink(sink)
-	}
+	PtyHostCloseSink(sink)
 	if session.Cmd != nil && session.Cmd.Process != nil {
-		pid := session.Cmd.Process.Pid
-		_ = syscall.Kill(-pid, syscall.SIGHUP)
+		_ = syscall.Kill(-session.Cmd.Process.Pid, syscall.SIGHUP)
 	}
 	if session.Ptmx != nil {
 		_ = session.Ptmx.Close()
@@ -296,10 +289,70 @@ func PtyHostKill(session *PtyHostSession) {
 	}
 
 	if session.Cmd != nil && session.Cmd.Process != nil {
-		pid := session.Cmd.Process.Pid
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = syscall.Kill(-session.Cmd.Process.Pid, syscall.SIGKILL)
 		_ = session.Cmd.Process.Kill()
 	}
+}
+
+func PtyHostInspectProcess(session *PtyHostSession) PtyHostProcessInfo {
+	if session == nil || session.Cmd == nil || session.Cmd.Process == nil {
+		return PtyHostProcessInfo{}
+	}
+
+	shellPid := session.Cmd.Process.Pid
+	fgPid := ptyHostForegroundPgrp(session.Ptmx)
+	if fgPid <= 0 {
+		fgPid = shellPid
+	}
+
+	commBytes, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", fgPid))
+	command := strings.TrimSpace(string(commBytes))
+
+	cwd, cwdErr := os.Readlink(fmt.Sprintf("/proc/%d/cwd", fgPid))
+	if (cwdErr != nil || cwd == "") && fgPid != shellPid {
+		cwd, _ = os.Readlink(fmt.Sprintf("/proc/%d/cwd", shellPid))
+	}
+
+	return PtyHostProcessInfo{
+		Command: command,
+		Cwd:     cwd,
+		Busy:    fgPid != shellPid,
+	}
+}
+
+func ptyHostFormatDisplayCwd(cwd string, home string, resolvedHome string) string {
+	if cwd == "" {
+		return ""
+	}
+	for _, base := range []string{home, resolvedHome} {
+		if base == "" {
+			continue
+		}
+		if cwd == base {
+			return "~"
+		}
+		if strings.HasPrefix(cwd, base+"/") {
+			return "~" + cwd[len(base):]
+		}
+	}
+	return cwd
+}
+
+func ptyHostForegroundPgrp(ptmx *os.File) int {
+	if ptmx == nil {
+		return 0
+	}
+	var pgrp int32
+	_, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		ptmx.Fd(),
+		uintptr(syscall.TIOCGPGRP),
+		uintptr(unsafe.Pointer(&pgrp)),
+	)
+	if errno != 0 {
+		return 0
+	}
+	return int(pgrp)
 }
 
 func ptyHostRingAppendLocked(session *PtyHostSession, data []byte) {
@@ -351,19 +404,8 @@ func ptyHostRingSnapshotLocked(session *PtyHostSession) []byte {
 	return out
 }
 
-func ptyHostRingTailLocked(session *PtyHostSession, length int) []byte {
-	if length <= 0 {
-		return nil
-	}
-	full := ptyHostRingSnapshotLocked(session)
-	if length >= len(full) {
-		return full
-	}
-	return full[len(full)-length:]
-}
-
 func ptyHostReadLoop(session *PtyHostSession) {
-	buf := make([]byte, 32*1024)
+	buf := make([]byte, 16*1024)
 	for {
 		n, err := session.Ptmx.Read(buf)
 		if n > 0 {
@@ -376,11 +418,9 @@ func ptyHostReadLoop(session *PtyHostSession) {
 			session.Mu.Unlock()
 
 			if sink != nil {
-				if ptyHostConsumeCredit(sink, int64(n)) {
-					select {
-					case sink.Output <- chunk:
-					case <-sink.Closed:
-					}
+				select {
+				case sink.Output <- chunk:
+				case <-sink.Closed:
 				}
 			}
 		}

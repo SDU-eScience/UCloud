@@ -80,7 +80,7 @@ import {useIsLightThemeStored} from "@/ui-components/theme";
 import {WSFactory} from "@/Authentication/HttpClientInstance";
 import {applyJobFollowResponse, InitTerminal, JobInitState, JobInitTracker, JobsFollowResponse} from "@/Stacks/JobInitTracking";
 import {xtermThemes} from "@/Applications/Jobs/XTermLib";
-import {useTerminalEngine} from "@/TerminalEngine/engine";
+import {useTerminalEngine} from "@/Terminal/Engine";
 import {ConfirmationButton} from "@/ui-components/ConfirmationAction";
 import {TutorialWizard} from "@/ui-components/TutorialWizard";
 import Warning from "@/ui-components/Warning";

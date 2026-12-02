@@ -29,9 +29,7 @@ var VmaTty = rpc.Call[util.Empty, util.Empty]{
 }
 
 type ShellEvent struct {
-	Type   ShellEventType
-	Handle string
-	Replay bool
+	Type ShellEventType
 	ShellEventInput
 	ShellEventResize
 	ShellEventTerminate
@@ -55,5 +53,4 @@ const (
 	ShellEventTypeInput     ShellEventType = "input"
 	ShellEventTypeResize    ShellEventType = "resize"
 	ShellEventTypeTerminate ShellEventType = "terminate"
-	ShellEventTypeKill      ShellEventType = "kill"
 )

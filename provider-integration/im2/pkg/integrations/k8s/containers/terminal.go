@@ -289,3 +289,81 @@ func handleShellNoRetry(session *controller.ShellSession, cols int, rows int, is
 	<-commandDone
 	return true
 }
+
+const containerUcloudCliPath = "/opt/ucloud/ucloud"
+
+func containersOpenTerminalMux(_ context.Context, job *orc.Job, rank int) (*controller.TerminalMuxTransport, *util.HttpError) {
+	sandbox, err := shared.TerminalOpenToJob(job.Id, util.OptValue(rank))
+	if err != nil {
+		return nil, err
+	}
+
+	stdinReader, stdinWriter := io.Pipe()
+	stdoutReader, stdoutWriter := io.Pipe()
+	stderrReader, stderrWriter := io.Pipe()
+
+	cmd := sandbox.Command(containerUcloudCliPath, "pty", "mux")
+	cmd.Stdin = stdinReader
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
+	cmd.TTY = false
+	cmd.Start()
+	if cmd.Err() != nil {
+		_ = stdinWriter.Close()
+		_ = stdoutWriter.Close()
+		_ = stderrWriter.Close()
+		return nil, util.ServerHttpError("%v", cmd.Err())
+	}
+
+	go func() {
+		_, _ = io.Copy(io.Discard, stderrReader)
+	}()
+
+	go func() {
+		cmd.Wait()
+		_ = stdoutWriter.Close()
+		_ = stderrWriter.Close()
+	}()
+
+	return &controller.TerminalMuxTransport{
+		ReadFrame: func() (orc.TerminalFrame, error) {
+			return orc.TerminalReadStreamFrame(stdoutReader)
+		},
+		WriteFrame: func(frame orc.TerminalFrame) error {
+			return orc.TerminalWriteStreamFrame(stdinWriter, frame)
+		},
+		Close: func() {
+			_ = stdinWriter.Close()
+			cmd.Kill()
+			_ = stdoutWriter.Close()
+			_ = stderrWriter.Close()
+		},
+	}, nil
+}
+
+func containersKillTerminalHandles(job *orc.Job, rank int, handles []string) *util.HttpError {
+	sandbox, err := shared.TerminalOpenToJob(job.Id, util.OptValue(rank))
+	if err != nil {
+		return nil
+	}
+
+	args := append([]string{"pty", "kill"}, handles...)
+	cmd := sandbox.Command(containerUcloudCliPath, args...)
+	cmd.TTY = false
+	cmd.Start()
+	if cmd.Err() != nil {
+		return nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		cmd.Kill()
+	}
+	return nil
+}

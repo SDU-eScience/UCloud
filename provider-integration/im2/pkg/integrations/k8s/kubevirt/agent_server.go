@@ -3,15 +3,18 @@ package kubevirt
 import (
 	"bytes"
 	"context"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	ws "github.com/gorilla/websocket"
+	kvapi "kubevirt.io/client-go/kubevirt/typed/core/v1"
 	ctrl "ucloud.dk/pkg/controller"
 	introspection "ucloud.dk/pkg/integrations/k8s/job-introspection"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	vmagent "ucloud.dk/pkg/integrations/k8s/vm-agent"
+	"ucloud.dk/shared/pkg/log"
 	orc "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/rpc"
 	"ucloud.dk/shared/pkg/util"
@@ -307,4 +310,91 @@ func vmaServerSendSshKeys(s *vmaSession) {
 
 		s.SendBinary(rawBuf.Bytes())
 	}
+}
+
+func kubevirtOpenTerminalMux(ctx context.Context, job *orc.Job, rank int) (*ctrl.TerminalMuxTransport, *util.HttpError) {
+	ttyCtx, ttyCancel := context.WithTimeout(ctx, 5*time.Second)
+	conn := vmaRequestTty(ttyCtx, job.Id)
+	ttyCancel()
+
+	if conn != nil {
+		return &ctrl.TerminalMuxTransport{
+			ReadFrame: func() (orc.TerminalFrame, error) {
+				for {
+					msgType, raw, err := conn.ReadMessage()
+					if err != nil {
+						return orc.TerminalFrame{}, err
+					}
+					if msgType != ws.BinaryMessage {
+						continue
+					}
+					frame, decErr := orc.TerminalDecodeFrame(raw)
+					if decErr != nil {
+						continue
+					}
+					return frame, nil
+				}
+			},
+			WriteFrame: func(frame orc.TerminalFrame) error {
+				encoded := orc.TerminalEncodeFrame(frame.Kind, frame.ChannelId, frame.Payload)
+				_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				return conn.WriteMessage(ws.BinaryMessage, encoded)
+			},
+			Close: func() {
+				util.SilentClose(conn)
+			},
+		}, nil
+	}
+
+	stream, err := KubevirtClient.
+		VirtualMachineInstance(Namespace).
+		SerialConsole(
+			vmName(job.Id, rank),
+			&kvapi.SerialConsoleOptions{},
+		)
+	if err != nil {
+		log.Info("Failed to open serial console fallback for VM %s: %v", job.Id, err)
+		return nil, util.ServerHttpError("failed to connect to VM serial console")
+	}
+
+	stdinReader, stdinWriter := io.Pipe()
+	stdoutReader, stdoutWriter := io.Pipe()
+
+	go func() {
+		_ = stream.Stream(kvapi.StreamOptions{
+			In:  stdinReader,
+			Out: stdoutWriter,
+		})
+		_ = stdoutWriter.Close()
+		_ = stdinWriter.Close()
+	}()
+
+	return &ctrl.TerminalMuxTransport{
+		FallbackRead:  stdoutReader.Read,
+		FallbackWrite: stdinWriter.Write,
+		Close: func() {
+			_ = stdinWriter.Close()
+			_ = stdoutWriter.Close()
+		},
+		FallbackWarning: "VM agent is unavailable; using serial console fallback (non-persistent). Press Enter if no prompt appears.",
+	}, nil
+}
+
+func kubevirtKillTerminalHandles(job *orc.Job, _ int, handles []string) *util.HttpError {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	conn := vmaRequestTty(ctx, job.Id)
+	cancel()
+	if conn == nil {
+		return nil
+	}
+	defer util.SilentClose(conn)
+
+	for _, h := range handles {
+		encoded := orc.TerminalEncodeControl(0, orc.TerminalControl{
+			Op:     orc.TerminalOpKill,
+			Handle: h,
+		})
+		_ = conn.WriteMessage(ws.BinaryMessage, encoded)
+	}
+	return nil
 }

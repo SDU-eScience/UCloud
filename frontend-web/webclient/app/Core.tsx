@@ -20,7 +20,7 @@ import DetailedNews from "@/NewsPost/DetailedNews";
 import ProviderRouter from "@/Admin/Providers/Router";
 import SharesAcceptLink from "@/Files/SharesAcceptLink";
 import JobShell from "@/Applications/Jobs/Shell";
-import TerminalWorkspace from "@/TerminalWorkspace/Workspace";
+import TerminalWorkspace from "@/Terminal/Workspace";
 import JobVnc from "@/Applications/Jobs/Vnc";
 import LoginPage from "@/Login/Login";
 import Registration from "@/Login/Registration";

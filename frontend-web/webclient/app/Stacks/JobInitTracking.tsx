@@ -3,7 +3,7 @@ import {useLayoutEffect, useRef} from "react";
 import {StreamProcessor} from "@/Applications/Jobs/JobViz";
 import {WidgetLabel, WidgetProgressBar, WidgetType} from "@/Applications/Jobs/JobViz";
 import {xtermThemes} from "@/Applications/Jobs/XTermLib";
-import {useTerminalEngine} from "@/TerminalEngine/engine";
+import {useTerminalEngine} from "@/Terminal/Engine";
 import {injectStyle} from "@/Unstyled";
 
 export interface JobsFollowResponse {

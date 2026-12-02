@@ -1,8 +1,9 @@
-package ptyhost
+package job_introspection
 
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	orc "ucloud.dk/shared/pkg/orchestrators"
 )
 
 const ptyHostDaemonIdleTimeout = 60 * time.Second
@@ -28,7 +31,6 @@ type ptyHostChannelBinding struct {
 	ChannelId uint16
 	Session   *PtyHostSession
 	Sink      *PtyHostSink
-	StopMeta  chan struct{}
 }
 
 func PtyHostNewServer(defaultWorkDir string) *PtyHostServer {
@@ -38,22 +40,22 @@ func PtyHostNewServer(defaultWorkDir string) *PtyHostServer {
 	}
 }
 
-func PtyHostSocketDir() string {
+func ptyHostSocketDir() string {
 	return fmt.Sprintf("/tmp/.ucloud-pty-%d", os.Getuid())
 }
 
-func PtyHostDaemonSocketPath() string {
-	return filepath.Join(PtyHostSocketDir(), "daemon.sock")
+func ptyHostDaemonSocketPath() string {
+	return filepath.Join(ptyHostSocketDir(), "daemon.sock")
 }
 
-func PtyHostServerGetOrCreate(
+func ptyHostServerGetOrCreate(
 	srv *PtyHostServer,
 	handle string,
 	cols int,
 	rows int,
 	sourceHandle string,
 ) (*PtyHostSession, bool, error) {
-	if !PtyHostValidateHandle(handle) {
+	if !orc.TerminalValidateHandle(handle) {
 		return nil, false, errors.New("invalid handle")
 	}
 
@@ -78,7 +80,7 @@ func PtyHostServerGetOrCreate(
 			sourceExited := sourceSession.Exited
 			sourceSession.Mu.Unlock()
 			if !sourceExited {
-				inheritedCwd := PtyHostForegroundCwd(sourceSession)
+				inheritedCwd := PtyHostInspectProcess(sourceSession).Cwd
 				if inheritedCwd != "" {
 					workDir = inheritedCwd
 				}
@@ -93,7 +95,7 @@ func PtyHostServerGetOrCreate(
 		if created != nil && srv.Sessions[exitedHandle] == created {
 			delete(srv.Sessions, exitedHandle)
 		}
-		ptyHostServerScheduleIdleLocked(srv)
+		ptyHostServerRefreshIdleLocked(srv)
 		srv.Mu.Unlock()
 	})
 	if err != nil {
@@ -107,17 +109,14 @@ func PtyHostServerGetOrCreate(
 	session.Mu.Unlock()
 	if !alreadyExited {
 		srv.Sessions[handle] = session
-		if srv.IdleTimer != nil {
-			srv.IdleTimer.Stop()
-			srv.IdleTimer = nil
-		}
+		ptyHostServerRefreshIdleLocked(srv)
 	}
 	srv.Mu.Unlock()
 
 	return session, true, nil
 }
 
-func PtyHostServerKillHandle(srv *PtyHostServer, handle string) {
+func ptyHostServerKillHandle(srv *PtyHostServer, handle string) {
 	if handle == "" {
 		return
 	}
@@ -126,7 +125,7 @@ func PtyHostServerKillHandle(srv *PtyHostServer, handle string) {
 	if ok {
 		delete(srv.Sessions, handle)
 	}
-	ptyHostServerScheduleIdleLocked(srv)
+	ptyHostServerRefreshIdleLocked(srv)
 	srv.Mu.Unlock()
 
 	if ok && session != nil {
@@ -134,7 +133,7 @@ func PtyHostServerKillHandle(srv *PtyHostServer, handle string) {
 	}
 }
 
-func ptyHostServerScheduleIdleLocked(srv *PtyHostServer) {
+func ptyHostServerRefreshIdleLocked(srv *PtyHostServer) {
 	if srv.OnIdle == nil {
 		return
 	}
@@ -161,19 +160,23 @@ func ptyHostServerScheduleIdleLocked(srv *PtyHostServer) {
 
 func PtyHostServeMuxStream(
 	srv *PtyHostServer,
-	readFrame func() (PtyHostMuxFrame, error),
-	writeFrame func(op uint8, channelId uint16, payload []byte) error,
+	readFrame func() (orc.TerminalFrame, error),
+	writeFrame func(orc.TerminalFrame) error,
 ) {
 	srv.Mu.Lock()
 	srv.ActiveConns++
-	if srv.IdleTimer != nil {
-		srv.IdleTimer.Stop()
-		srv.IdleTimer = nil
-	}
+	ptyHostServerRefreshIdleLocked(srv)
 	srv.Mu.Unlock()
 
 	var bindingsMu sync.Mutex
 	bindings := map[uint16]*ptyHostChannelBinding{}
+
+	getBinding := func(channelId uint16) *ptyHostChannelBinding {
+		bindingsMu.Lock()
+		b := bindings[channelId]
+		bindingsMu.Unlock()
+		return b
+	}
 
 	detachChannel := func(channelId uint16) {
 		bindingsMu.Lock()
@@ -183,7 +186,6 @@ func PtyHostServeMuxStream(
 		}
 		bindingsMu.Unlock()
 		if ok {
-			close(b.StopMeta)
 			PtyHostDetach(b.Session, b.Sink)
 		}
 	}
@@ -198,13 +200,12 @@ func PtyHostServeMuxStream(
 		bindingsMu.Unlock()
 
 		for _, b := range all {
-			close(b.StopMeta)
 			PtyHostDetach(b.Session, b.Sink)
 		}
 
 		srv.Mu.Lock()
 		srv.ActiveConns--
-		ptyHostServerScheduleIdleLocked(srv)
+		ptyHostServerRefreshIdleLocked(srv)
 		srv.Mu.Unlock()
 	}()
 
@@ -214,52 +215,72 @@ func PtyHostServeMuxStream(
 			return
 		}
 
-		switch frame.Op {
-		case PtyHostMuxOpAttach:
-			req, decErr := PtyHostDecodeAttachPayload(frame.Payload)
-			if decErr != nil {
-				_ = writeFrame(PtyHostMuxOpError, frame.ChannelId, []byte(decErr.Error()))
-				continue
+		if frame.Kind == orc.TerminalFrameData {
+			b := getBinding(frame.ChannelId)
+			if b != nil {
+				_ = PtyHostWrite(b.Session, frame.Payload)
 			}
+			continue
+		}
 
+		if frame.Kind != orc.TerminalFrameControl {
+			continue
+		}
+
+		msg, decErr := orc.TerminalDecodeControl(frame.Payload)
+		if decErr != nil {
+			continue
+		}
+
+		switch msg.Op {
+		case orc.TerminalOpAttach:
 			detachChannel(frame.ChannelId)
 
-			session, createdNew, startErr := PtyHostServerGetOrCreate(srv, req.Handle, req.Cols, req.Rows, req.SourceHandle)
+			session, createdNew, startErr := ptyHostServerGetOrCreate(
+				srv,
+				msg.Handle,
+				max(msg.Cols, 1),
+				max(msg.Rows, 1),
+				msg.SourceHandle,
+			)
 			if startErr != nil {
-				_ = writeFrame(PtyHostMuxOpError, frame.ChannelId, []byte(startErr.Error()))
+				_ = writeFrame(orc.TerminalControlFrame(frame.ChannelId, orc.TerminalControl{
+					Op:       orc.TerminalOpStatus,
+					Status:   orc.TerminalStatusError,
+					ExitCode: 1,
+					Message:  startErr.Error(),
+				}))
 				continue
 			}
 
-			attached := PtyHostAttach(session, req.Replay, req.LastOffset)
+			attached := PtyHostAttach(session, msg.LastOffset)
 			binding := &ptyHostChannelBinding{
 				ChannelId: frame.ChannelId,
 				Session:   session,
 				Sink:      attached.Sink,
-				StopMeta:  make(chan struct{}),
 			}
 
 			bindingsMu.Lock()
 			bindings[frame.ChannelId] = binding
 			bindingsMu.Unlock()
 
-			readyPayload := PtyHostEncodeReadyPayload(PtyHostReadyPayload{
-				ResetRequired: attached.ResetRequired,
+			readyErr := writeFrame(orc.TerminalControlFrame(frame.ChannelId, orc.TerminalControl{
+				Op:            orc.TerminalOpReady,
 				BaseOffset:    attached.BaseOffset,
-				ReplayBytes:   uint32(len(attached.Snapshot)),
-			})
-			readyErr := writeFrame(PtyHostMuxOpReady, frame.ChannelId, readyPayload)
+				ResetRequired: attached.ResetRequired,
+			}))
 			if readyErr != nil {
 				return
 			}
 
 			if len(attached.Snapshot) > 0 {
-				snapErr := writeFrame(PtyHostMuxOpOutput, frame.ChannelId, attached.Snapshot)
+				snapErr := writeFrame(orc.TerminalReplayFrame(frame.ChannelId, attached.Snapshot))
 				if snapErr != nil {
 					return
 				}
 			}
 
-			if !createdNew && req.Replay {
+			if !createdNew {
 				PtyHostNudgeRedraw(session)
 			}
 
@@ -272,54 +293,26 @@ func PtyHostServeMuxStream(
 			})
 			go ptyHostWatchMetadata(binding, writeFrame)
 
-		case PtyHostMuxOpInput:
-			bindingsMu.Lock()
-			b := bindings[frame.ChannelId]
-			bindingsMu.Unlock()
-			if b != nil {
-				_ = PtyHostWrite(b.Session, frame.Payload)
+		case orc.TerminalOpResize:
+			b := getBinding(frame.ChannelId)
+			if b != nil && msg.Cols > 0 && msg.Rows > 0 {
+				PtyHostResize(b.Session, msg.Cols, msg.Rows)
 			}
 
-		case PtyHostMuxOpResize:
-			cols, rows, decErr := PtyHostDecodeResizePayload(frame.Payload)
-			if decErr != nil {
-				continue
-			}
-			bindingsMu.Lock()
-			b := bindings[frame.ChannelId]
-			bindingsMu.Unlock()
-			if b != nil {
-				PtyHostResize(b.Session, cols, rows)
-			}
-
-		case PtyHostMuxOpCredit:
-			delta, decErr := PtyHostDecodeCreditPayload(frame.Payload)
-			if decErr != nil {
-				continue
-			}
-			bindingsMu.Lock()
-			b := bindings[frame.ChannelId]
-			bindingsMu.Unlock()
-			if b != nil {
-				PtyHostGrantCredit(b.Sink, int64(delta))
-			}
-
-		case PtyHostMuxOpDetach:
+		case orc.TerminalOpDetach:
 			detachChannel(frame.ChannelId)
 
-		case PtyHostMuxOpKill:
-			handle := PtyHostDecodeKillPayload(frame.Payload)
+		case orc.TerminalOpKill:
+			handle := msg.Handle
 			if handle == "" {
-				bindingsMu.Lock()
-				b := bindings[frame.ChannelId]
-				bindingsMu.Unlock()
+				b := getBinding(frame.ChannelId)
 				if b != nil {
 					handle = b.Session.Handle
 				}
 			}
 			detachChannel(frame.ChannelId)
 			if handle != "" {
-				PtyHostServerKillHandle(srv, handle)
+				ptyHostServerKillHandle(srv, handle)
 			}
 		}
 	}
@@ -327,7 +320,7 @@ func PtyHostServeMuxStream(
 
 func ptyHostPumpBinding(
 	binding *ptyHostChannelBinding,
-	writeFrame func(op uint8, channelId uint16, payload []byte) error,
+	writeFrame func(orc.TerminalFrame) error,
 	onRemoved func(),
 ) {
 	defer onRemoved()
@@ -336,10 +329,14 @@ func ptyHostPumpBinding(
 		case <-binding.Sink.Closed:
 			return
 		case exitCode := <-binding.Sink.Exited:
-			_ = writeFrame(PtyHostMuxOpExited, binding.ChannelId, PtyHostEncodeExitedPayload(int32(exitCode)))
+			_ = writeFrame(orc.TerminalControlFrame(binding.ChannelId, orc.TerminalControl{
+				Op:       orc.TerminalOpStatus,
+				Status:   orc.TerminalStatusExited,
+				ExitCode: int32(exitCode),
+			}))
 			return
 		case chunk := <-binding.Sink.Output:
-			err := writeFrame(PtyHostMuxOpOutput, binding.ChannelId, chunk)
+			err := writeFrame(orc.TerminalDataFrame(binding.ChannelId, chunk))
 			if err != nil {
 				return
 			}
@@ -349,7 +346,7 @@ func ptyHostPumpBinding(
 
 func ptyHostWatchMetadata(
 	binding *ptyHostChannelBinding,
-	writeFrame func(op uint8, channelId uint16, payload []byte) error,
+	writeFrame func(orc.TerminalFrame) error,
 ) {
 	ticker := time.NewTicker(ptyHostMetaPollInterval)
 	defer ticker.Stop()
@@ -364,7 +361,7 @@ func ptyHostWatchMetadata(
 		}
 		metaInfo := PtyHostProcessInfo{
 			Command: info.Command,
-			Cwd:     PtyHostFormatDisplayCwd(info.Cwd, info.Home),
+			Cwd:     ptyHostFormatDisplayCwd(info.Cwd, binding.Session.Home, binding.Session.ResolvedHome),
 			Busy:    info.Busy,
 		}
 		if initialized && metaInfo == lastInfo {
@@ -374,13 +371,13 @@ func ptyHostWatchMetadata(
 		initialized = true
 		lastInfo = metaInfo
 
-		payload := PtyHostEncodeMetaPayload(PtyHostMetaPayload{
+		err := writeFrame(orc.TerminalControlFrame(binding.ChannelId, orc.TerminalControl{
+			Op:          orc.TerminalOpMeta,
 			Busy:        metaInfo.Busy,
 			CommandDone: commandDone,
 			Command:     metaInfo.Command,
 			Cwd:         metaInfo.Cwd,
-		})
-		err := writeFrame(PtyHostMuxOpMeta, binding.ChannelId, payload)
+		}))
 		return err == nil
 	}
 
@@ -390,8 +387,6 @@ func ptyHostWatchMetadata(
 
 	for {
 		select {
-		case <-binding.StopMeta:
-			return
 		case <-binding.Sink.Closed:
 			return
 		case <-ticker.C:
@@ -402,15 +397,41 @@ func ptyHostWatchMetadata(
 	}
 }
 
-func PtyHostRunDaemon() error {
-	dir := PtyHostSocketDir()
+func ptyHostRunCli(args []string) {
+	if len(args) == 0 {
+		os.Exit(2)
+	}
+	switch args[0] {
+	case "daemon":
+		err := ptyHostRunDaemon()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "mux":
+		err := ptyHostRunMuxStdio()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "kill":
+		if len(args) >= 2 {
+			ptyHostKillHandles(args[1:])
+		}
+	default:
+		os.Exit(2)
+	}
+}
+
+func ptyHostRunDaemon() error {
+	dir := ptyHostSocketDir()
 	err := os.MkdirAll(dir, 0700)
 	if err != nil {
 		return err
 	}
 	_ = os.Chmod(dir, 0700)
 
-	sockPath := PtyHostDaemonSocketPath()
+	sockPath := ptyHostDaemonSocketPath()
 	existingConn, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
 	if dialErr == nil {
 		_ = existingConn.Close()
@@ -448,30 +469,26 @@ func PtyHostRunDaemon() error {
 				return acceptErr
 			}
 		}
-		go ptyHostServeUnixConn(srv, conn)
+		go func(c net.Conn) {
+			defer func() {
+				_ = c.Close()
+			}()
+			var writeMu sync.Mutex
+			writeFrame := func(frame orc.TerminalFrame) error {
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				return orc.TerminalWriteStreamFrame(c, frame)
+			}
+			readFrame := func() (orc.TerminalFrame, error) {
+				return orc.TerminalReadStreamFrame(c)
+			}
+			PtyHostServeMuxStream(srv, readFrame, writeFrame)
+		}(conn)
 	}
 }
 
-func ptyHostServeUnixConn(srv *PtyHostServer, conn net.Conn) {
-	defer func() {
-		_ = conn.Close()
-	}()
-
-	var writeMu sync.Mutex
-	writeFrame := func(op uint8, channelId uint16, payload []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return PtyHostWriteMuxFrame(conn, op, channelId, payload)
-	}
-	readFrame := func() (PtyHostMuxFrame, error) {
-		return PtyHostReadMuxFrame(conn)
-	}
-
-	PtyHostServeMuxStream(srv, readFrame, writeFrame)
-}
-
-func PtyHostDialOrSpawnDaemon() (net.Conn, error) {
-	sockPath := PtyHostDaemonSocketPath()
+func ptyHostDialOrSpawnDaemon() (net.Conn, error) {
+	sockPath := ptyHostDaemonSocketPath()
 	conn, err := net.DialTimeout("unix", sockPath, 1*time.Second)
 	if err == nil {
 		return conn, nil
@@ -484,7 +501,7 @@ func PtyHostDialOrSpawnDaemon() (net.Conn, error) {
 		return nil, exeErr
 	}
 
-	daemonCmd := exec.Command(exePath, "daemon")
+	daemonCmd := exec.Command(exePath, "pty", "daemon")
 	daemonCmd.Stdin = nil
 	daemonCmd.Stdout = nil
 	daemonCmd.Stderr = nil
@@ -505,11 +522,11 @@ func PtyHostDialOrSpawnDaemon() (net.Conn, error) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	return nil, errors.New("timed out waiting for ucloud-pty daemon")
+	return nil, errors.New("timed out waiting for ucloud pty daemon")
 }
 
-func PtyHostRunMuxStdio() error {
-	conn, err := PtyHostDialOrSpawnDaemon()
+func ptyHostRunMuxStdio() error {
+	conn, err := ptyHostDialOrSpawnDaemon()
 	if err != nil {
 		return err
 	}
@@ -517,43 +534,17 @@ func PtyHostRunMuxStdio() error {
 		_ = conn.Close()
 	}()
 
-	var stdoutMu sync.Mutex
-	writeStdout := func(frame PtyHostMuxFrame) error {
-		stdoutMu.Lock()
-		defer stdoutMu.Unlock()
-		return PtyHostWriteMuxFrame(os.Stdout, frame.Op, frame.ChannelId, frame.Payload)
-	}
-
-	stdinDone := make(chan struct{})
 	go func() {
-		defer close(stdinDone)
-		for {
-			frame, readErr := PtyHostReadMuxFrame(os.Stdin)
-			if readErr != nil {
-				_ = conn.Close()
-				return
-			}
-			writeErr := PtyHostWriteMuxFrame(conn, frame.Op, frame.ChannelId, frame.Payload)
-			if writeErr != nil {
-				return
-			}
-		}
+		_, _ = io.Copy(conn, os.Stdin)
+		_ = conn.Close()
 	}()
 
-	for {
-		frame, readErr := PtyHostReadMuxFrame(conn)
-		if readErr != nil {
-			return nil
-		}
-		writeErr := writeStdout(frame)
-		if writeErr != nil {
-			return writeErr
-		}
-	}
+	_, _ = io.Copy(os.Stdout, conn)
+	return nil
 }
 
-func PtyHostKillHandles(handles []string) {
-	sockPath := PtyHostDaemonSocketPath()
+func ptyHostKillHandles(handles []string) {
+	sockPath := ptyHostDaemonSocketPath()
 	conn, err := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
 	if err != nil {
 		return
@@ -563,9 +554,12 @@ func PtyHostKillHandles(handles []string) {
 	}()
 
 	for _, handle := range handles {
-		if !PtyHostValidateHandle(handle) {
+		if !orc.TerminalValidateHandle(handle) {
 			continue
 		}
-		_ = PtyHostWriteMuxFrame(conn, PtyHostMuxOpKill, 0, PtyHostEncodeKillPayload(handle))
+		_ = orc.TerminalWriteStreamFrame(conn, orc.TerminalControlFrame(0, orc.TerminalControl{
+			Op:     orc.TerminalOpKill,
+			Handle: handle,
+		}))
 	}
 }

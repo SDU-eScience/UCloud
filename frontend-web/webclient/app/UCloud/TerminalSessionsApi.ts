@@ -1,4 +1,4 @@
-import {apiBrowse, apiCreate, apiRetrieve, apiUpdate} from "@/Authentication/DataHook";
+import {apiBrowse, apiUpdate} from "@/Authentication/DataHook";
 
 export type TerminalSessionSplitDirection = "horizontal" | "vertical";
 
@@ -13,59 +13,22 @@ export interface TerminalSessionLayoutNode {
 
 export interface TerminalSessionPane {
     id: string;
-    tabId: string;
     rank: number;
     title: string;
     titlePinned: boolean;
     backendHandle: string;
     createdAt: number;
+    lastCommand?: string;
+    lastCwd?: string;
 }
 
 export interface TerminalSessionTab {
     id: string;
     title: string;
     titlePinned: boolean;
-    position: number;
     activePaneId?: string;
     layout: TerminalSessionLayoutNode;
     panes: TerminalSessionPane[];
-}
-
-export interface TerminalSessionPaneSummary {
-    id: string;
-    title: string;
-    titlePinned: boolean;
-    rank: number;
-    lastCommand?: string;
-    lastCwd?: string;
-}
-
-export interface TerminalSessionTabSummary {
-    id: string;
-    title: string;
-    titlePinned: boolean;
-    position: number;
-    activePaneId?: string;
-    paneCount: number;
-    panes?: TerminalSessionPaneSummary[];
-}
-
-export interface TerminalSessionSummary {
-    id: string;
-    jobId: string;
-    jobTitle: string;
-    applicationName: string;
-    applicationTitle: string;
-    providerId: string;
-    replicas: number;
-    title: string;
-    tabCount: number;
-    paneCount: number;
-    revision: number;
-    createdAt: number;
-    updatedAt: number;
-    lastAccessedAt: number;
-    tabs?: TerminalSessionTabSummary[];
 }
 
 export interface TerminalSessionDetail {
@@ -85,37 +48,29 @@ export interface TerminalSessionDetail {
     tabs: TerminalSessionTab[];
 }
 
+export type TerminalSessionSummary = TerminalSessionDetail;
+
 export interface TerminalSessionsBrowseResponse {
-    sessions: TerminalSessionSummary[];
+    sessions: TerminalSessionDetail[];
 }
 
-export interface TerminalSessionTabUpdate {
-    id: string;
+export interface TerminalSessionOpenRequest {
+    sessionId?: string;
+    jobId?: string;
+    rank?: number;
+    createNew?: boolean;
     title?: string;
-    titlePinned?: boolean;
-    position?: number;
-    activePaneId?: string;
-    layout?: TerminalSessionLayoutNode;
 }
 
-export interface TerminalSessionPaneUpdate {
-    id: string;
-    title?: string;
-    titlePinned?: boolean;
-    lastCommand?: string;
-    lastCwd?: string;
-}
-
-export interface TerminalSessionUpdateRequest {
+export interface TerminalSessionSaveRequest {
     sessionId: string;
     revision: number;
     title?: string;
     activeTabId?: string;
-    tabs?: TerminalSessionTabUpdate[];
-    panes?: TerminalSessionPaneUpdate[];
+    tabs: TerminalSessionTab[];
 }
 
-export interface TerminalSessionCloseResponse {
+export interface TerminalSessionSaveResponse {
     sessionDeleted: boolean;
     session?: TerminalSessionDetail;
 }
@@ -131,59 +86,15 @@ const baseContext = "/api/jobs/terminalSessions";
 
 export const terminalSessionsApi = {
     browse(jobId?: string): APICallParameters<unknown, TerminalSessionsBrowseResponse> {
-        const request = jobId ? {jobId} : {};
-        return apiBrowse(request, baseContext);
+        return apiBrowse(jobId ? {jobId} : {}, baseContext);
     },
 
-    retrieve(sessionId: string): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiRetrieve({sessionId}, baseContext);
+    open(request: TerminalSessionOpenRequest): APICallParameters<unknown, TerminalSessionDetail> {
+        return apiUpdate(request, baseContext, "open");
     },
 
-    openForJob(jobId: string, rank: number): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiUpdate({jobId, rank}, baseContext, "openForJob");
-    },
-
-    create(jobId: string, rank = 0, title?: string): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiCreate({jobId, rank, title}, baseContext);
-    },
-
-    update(request: TerminalSessionUpdateRequest): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiUpdate(request, baseContext, "update");
-    },
-
-    createTab(sessionId: string, rank = 0, title?: string): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiUpdate({sessionId, rank, title}, baseContext, "createTab");
-    },
-
-    splitPane(request: {
-        sessionId: string;
-        targetPaneId: string;
-        direction: TerminalSessionSplitDirection;
-        placeFirst?: boolean;
-        rank?: number;
-    }): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiUpdate(request, baseContext, "splitPane");
-    },
-
-    movePane(request: {
-        sessionId: string;
-        paneId: string;
-        targetTabId?: string;
-        newTabIndex?: number;
-    }): APICallParameters<unknown, TerminalSessionDetail> {
-        return apiUpdate(request, baseContext, "movePane");
-    },
-
-    closePane(sessionId: string, paneId: string): APICallParameters<unknown, TerminalSessionCloseResponse> {
-        return apiUpdate({sessionId, paneId}, baseContext, "closePane");
-    },
-
-    closeTab(sessionId: string, tabId: string): APICallParameters<unknown, TerminalSessionCloseResponse> {
-        return apiUpdate({sessionId, tabId}, baseContext, "closeTab");
-    },
-
-    shutdown(sessionId: string): APICallParameters<unknown, Record<string, never>> {
-        return apiUpdate({sessionId}, baseContext, "shutdown");
+    save(request: TerminalSessionSaveRequest): APICallParameters<unknown, TerminalSessionSaveResponse> {
+        return apiUpdate(request, baseContext, "save");
     },
 
     connect(sessionId: string): APICallParameters<unknown, TerminalSessionConnectResponse> {

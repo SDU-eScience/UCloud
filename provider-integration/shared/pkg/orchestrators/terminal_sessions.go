@@ -1,6 +1,12 @@
 package orchestrators
 
 import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+
 	fnd "ucloud.dk/shared/pkg/foundation"
 	"ucloud.dk/shared/pkg/rpc"
 	"ucloud.dk/shared/pkg/util"
@@ -9,94 +15,173 @@ import (
 const terminalSessionsNamespace = "jobs/terminalSessions"
 const terminalSessionsProviderNamespace = "jobs.provider.terminalSessions"
 
-type TerminalSessionSplitDirection string
-
 const (
-	TerminalSessionSplitHorizontal TerminalSessionSplitDirection = "horizontal"
-	TerminalSessionSplitVertical   TerminalSessionSplitDirection = "vertical"
+	TerminalProtoVersion = 1
+
+	TerminalFrameData    = uint8(0x00)
+	TerminalFrameControl = uint8(0x01)
+	TerminalFrameReplay  = uint8(0x02)
+
+	TerminalHeaderBytes = 3
+
+	TerminalOpHello    = "hello"
+	TerminalOpHelloAck = "helloAck"
+	TerminalOpAttach   = "attach"
+	TerminalOpReady    = "ready"
+	TerminalOpResize   = "resize"
+	TerminalOpDetach   = "detach"
+	TerminalOpKill     = "kill"
+	TerminalOpMeta     = "meta"
+	TerminalOpStatus   = "status"
+
+	TerminalStatusExited   = "exited"
+	TerminalStatusError    = "error"
+	TerminalStatusReplaced = "replaced"
 )
 
-type TerminalSessionLayoutNode struct {
-	Kind      string                        `json:"kind"`
-	PaneId    string                        `json:"paneId,omitempty"`
-	Direction TerminalSessionSplitDirection `json:"direction,omitempty"`
-	Ratio     float64                       `json:"ratio,omitempty"`
-	First     *TerminalSessionLayoutNode    `json:"first,omitempty"`
-	Second    *TerminalSessionLayoutNode    `json:"second,omitempty"`
+const terminalMaxFrameBytes = 4 * 1024 * 1024
+
+var terminalSafeHandle = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
+
+type TerminalFrame struct {
+	Kind      uint8
+	ChannelId uint16
+	Payload   []byte
 }
 
-type TerminalSessionPane struct {
-	Id            string        `json:"id"`
-	TabId         string        `json:"tabId"`
-	Rank          int           `json:"rank"`
-	Title         string        `json:"title"`
-	TitlePinned   bool          `json:"titlePinned"`
-	BackendHandle string        `json:"backendHandle"`
-	CreatedAt     fnd.Timestamp `json:"createdAt"`
+type TerminalControl struct {
+	Op            string `json:"op"`
+	Version       int    `json:"v,omitempty"`
+	Token         string `json:"token,omitempty"`
+	Rank          int    `json:"rank,omitempty"`
+	Cols          int    `json:"cols,omitempty"`
+	Rows          int    `json:"rows,omitempty"`
+	LastOffset    uint64 `json:"lastOffset,omitempty"`
+	Handle        string `json:"handle,omitempty"`
+	SourceHandle  string `json:"sourceHandle,omitempty"`
+	Fallback      bool   `json:"fallback,omitempty"`
+	BaseOffset    uint64 `json:"baseOffset,omitempty"`
+	ResetRequired bool   `json:"resetRequired,omitempty"`
+	Warning       string `json:"warning,omitempty"`
+	Busy          bool   `json:"busy,omitempty"`
+	CommandDone   bool   `json:"commandDone,omitempty"`
+	Command       string `json:"command,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	Status        string `json:"status,omitempty"`
+	ExitCode      int32  `json:"exitCode,omitempty"`
+	Message       string `json:"message,omitempty"`
 }
 
-type TerminalSessionTab struct {
-	Id           string                    `json:"id"`
-	Title        string                    `json:"title"`
-	TitlePinned  bool                      `json:"titlePinned"`
-	Position     int                       `json:"position"`
-	ActivePaneId string                    `json:"activePaneId,omitempty"`
-	Layout       TerminalSessionLayoutNode `json:"layout"`
-	Panes        []TerminalSessionPane     `json:"panes"`
+func TerminalValidateHandle(handle string) bool {
+	return terminalSafeHandle.MatchString(handle)
 }
 
-type TerminalSessionPaneSummary struct {
-	Id          string `json:"id"`
-	Title       string `json:"title"`
-	TitlePinned bool   `json:"titlePinned"`
-	Rank        int    `json:"rank"`
-	LastCommand string `json:"lastCommand,omitempty"`
-	LastCwd     string `json:"lastCwd,omitempty"`
+func TerminalEncodeFrame(kind uint8, channelId uint16, payload []byte) []byte {
+	buf := make([]byte, TerminalHeaderBytes+len(payload))
+	buf[0] = kind
+	binary.LittleEndian.PutUint16(buf[1:3], channelId)
+	copy(buf[TerminalHeaderBytes:], payload)
+	return buf
 }
 
-type TerminalSessionTabSummary struct {
-	Id           string                       `json:"id"`
-	Title        string                       `json:"title"`
-	TitlePinned  bool                         `json:"titlePinned"`
-	Position     int                          `json:"position"`
-	ActivePaneId string                       `json:"activePaneId,omitempty"`
-	PaneCount    int                          `json:"paneCount"`
-	Panes        []TerminalSessionPaneSummary `json:"panes,omitempty"`
+func TerminalEncodeControl(channelId uint16, msg TerminalControl) []byte {
+	payload, _ := json.Marshal(msg)
+	return TerminalEncodeFrame(TerminalFrameControl, channelId, payload)
 }
 
-type TerminalSessionSummary struct {
-	Id               string                      `json:"id"`
-	JobId            string                      `json:"jobId"`
-	JobTitle         string                      `json:"jobTitle"`
-	ApplicationName  string                      `json:"applicationName"`
-	ApplicationTitle string                      `json:"applicationTitle"`
-	ProviderId       string                      `json:"providerId"`
-	Replicas         int                         `json:"replicas"`
-	Title            string                      `json:"title"`
-	TabCount         int                         `json:"tabCount"`
-	PaneCount        int                         `json:"paneCount"`
-	Revision         int64                       `json:"revision"`
-	CreatedAt        fnd.Timestamp               `json:"createdAt"`
-	UpdatedAt        fnd.Timestamp               `json:"updatedAt"`
-	LastAccessedAt   fnd.Timestamp               `json:"lastAccessedAt"`
-	Tabs             []TerminalSessionTabSummary `json:"tabs,omitempty"`
+func TerminalControlFrame(channelId uint16, msg TerminalControl) TerminalFrame {
+	payload, _ := json.Marshal(msg)
+	return TerminalFrame{
+		Kind:      TerminalFrameControl,
+		ChannelId: channelId,
+		Payload:   payload,
+	}
+}
+
+func TerminalDataFrame(channelId uint16, data []byte) TerminalFrame {
+	return TerminalFrame{
+		Kind:      TerminalFrameData,
+		ChannelId: channelId,
+		Payload:   data,
+	}
+}
+
+func TerminalReplayFrame(channelId uint16, data []byte) TerminalFrame {
+	return TerminalFrame{
+		Kind:      TerminalFrameReplay,
+		ChannelId: channelId,
+		Payload:   data,
+	}
+}
+
+func TerminalDecodeFrame(raw []byte) (TerminalFrame, error) {
+	if len(raw) < TerminalHeaderBytes {
+		return TerminalFrame{}, errors.New("frame too short")
+	}
+	return TerminalFrame{
+		Kind:      raw[0],
+		ChannelId: binary.LittleEndian.Uint16(raw[1:3]),
+		Payload:   raw[TerminalHeaderBytes:],
+	}, nil
+}
+
+func TerminalDecodeControl(payload []byte) (TerminalControl, error) {
+	var msg TerminalControl
+	err := json.Unmarshal(payload, &msg)
+	return msg, err
+}
+
+func TerminalWriteStreamFrame(w io.Writer, frame TerminalFrame) error {
+	totalLen := uint32(TerminalHeaderBytes + len(frame.Payload))
+	var header [7]byte
+	binary.LittleEndian.PutUint32(header[0:4], totalLen)
+	header[4] = frame.Kind
+	binary.LittleEndian.PutUint16(header[5:7], frame.ChannelId)
+
+	_, err := w.Write(header[:])
+	if err != nil {
+		return err
+	}
+	if len(frame.Payload) > 0 {
+		_, err = w.Write(frame.Payload)
+		return err
+	}
+	return nil
+}
+
+func TerminalReadStreamFrame(r io.Reader) (TerminalFrame, error) {
+	var lenBuf [4]byte
+	_, err := io.ReadFull(r, lenBuf[:])
+	if err != nil {
+		return TerminalFrame{}, err
+	}
+	length := binary.LittleEndian.Uint32(lenBuf[:])
+	if length < TerminalHeaderBytes || length > terminalMaxFrameBytes {
+		return TerminalFrame{}, errors.New("invalid stream frame size")
+	}
+	raw := make([]byte, length)
+	_, err = io.ReadFull(r, raw)
+	if err != nil {
+		return TerminalFrame{}, err
+	}
+	return TerminalDecodeFrame(raw)
 }
 
 type TerminalSessionDetail struct {
-	Id               string               `json:"id"`
-	JobId            string               `json:"jobId"`
-	JobTitle         string               `json:"jobTitle"`
-	ApplicationName  string               `json:"applicationName"`
-	ApplicationTitle string               `json:"applicationTitle"`
-	ProviderId       string               `json:"providerId"`
-	Replicas         int                  `json:"replicas"`
-	Title            string               `json:"title"`
-	ActiveTabId      string               `json:"activeTabId,omitempty"`
-	Revision         int64                `json:"revision"`
-	CreatedAt        fnd.Timestamp        `json:"createdAt"`
-	UpdatedAt        fnd.Timestamp        `json:"updatedAt"`
-	LastAccessedAt   fnd.Timestamp        `json:"lastAccessedAt"`
-	Tabs             []TerminalSessionTab `json:"tabs"`
+	Id               string          `json:"id"`
+	JobId            string          `json:"jobId"`
+	JobTitle         string          `json:"jobTitle"`
+	ApplicationName  string          `json:"applicationName"`
+	ApplicationTitle string          `json:"applicationTitle"`
+	ProviderId       string          `json:"providerId"`
+	Replicas         int             `json:"replicas"`
+	Title            string          `json:"title"`
+	ActiveTabId      string          `json:"activeTabId,omitempty"`
+	Revision         int64           `json:"revision"`
+	CreatedAt        fnd.Timestamp   `json:"createdAt"`
+	UpdatedAt        fnd.Timestamp   `json:"updatedAt"`
+	LastAccessedAt   fnd.Timestamp   `json:"lastAccessedAt"`
+	Tabs             json.RawMessage `json:"tabs"`
 }
 
 type TerminalSessionsBrowseRequest struct {
@@ -104,88 +189,28 @@ type TerminalSessionsBrowseRequest struct {
 }
 
 type TerminalSessionsBrowseResponse struct {
-	Sessions []TerminalSessionSummary `json:"sessions"`
+	Sessions []TerminalSessionDetail `json:"sessions"`
 }
 
-type TerminalSessionRetrieveRequest struct {
-	SessionId string `json:"sessionId"`
-}
-
-type TerminalSessionOpenForJobRequest struct {
-	JobId string `json:"jobId"`
-	Rank  int    `json:"rank"`
-}
-
-type TerminalSessionCreateRequest struct {
-	JobId string `json:"jobId"`
-	Title string `json:"title,omitempty"`
-	Rank  int    `json:"rank"`
-}
-
-type TerminalSessionTabUpdate struct {
-	Id           string                     `json:"id"`
-	Title        util.Option[string]        `json:"title"`
-	TitlePinned  util.Option[bool]          `json:"titlePinned"`
-	Position     util.Option[int]           `json:"position"`
-	ActivePaneId util.Option[string]        `json:"activePaneId"`
-	Layout       *TerminalSessionLayoutNode `json:"layout,omitempty"`
-}
-
-type TerminalSessionPaneUpdate struct {
-	Id          string              `json:"id"`
-	Title       util.Option[string] `json:"title"`
-	TitlePinned util.Option[bool]   `json:"titlePinned"`
-	LastCommand util.Option[string] `json:"lastCommand"`
-	LastCwd     util.Option[string] `json:"lastCwd"`
-}
-
-type TerminalSessionUpdateRequest struct {
-	SessionId   string                      `json:"sessionId"`
-	Revision    int64                       `json:"revision"`
-	Title       util.Option[string]         `json:"title"`
-	ActiveTabId util.Option[string]         `json:"activeTabId"`
-	Tabs        []TerminalSessionTabUpdate  `json:"tabs,omitempty"`
-	Panes       []TerminalSessionPaneUpdate `json:"panes,omitempty"`
-}
-
-type TerminalSessionCreateTabRequest struct {
-	SessionId string `json:"sessionId"`
+type TerminalSessionOpenRequest struct {
+	SessionId string `json:"sessionId,omitempty"`
+	JobId     string `json:"jobId,omitempty"`
+	Rank      int    `json:"rank,omitempty"`
+	CreateNew bool   `json:"createNew,omitempty"`
 	Title     string `json:"title,omitempty"`
-	Rank      int    `json:"rank"`
 }
 
-type TerminalSessionSplitPaneRequest struct {
-	SessionId    string                        `json:"sessionId"`
-	TargetPaneId string                        `json:"targetPaneId"`
-	Direction    TerminalSessionSplitDirection `json:"direction"`
-	PlaceFirst   bool                          `json:"placeFirst"`
-	Rank         util.Option[int]              `json:"rank"`
-}
-
-type TerminalSessionMovePaneRequest struct {
+type TerminalSessionSaveRequest struct {
 	SessionId   string              `json:"sessionId"`
-	PaneId      string              `json:"paneId"`
-	TargetTabId util.Option[string] `json:"targetTabId"`
-	NewTabIndex util.Option[int]    `json:"newTabIndex"`
+	Revision    int64               `json:"revision"`
+	Title       util.Option[string] `json:"title"`
+	ActiveTabId util.Option[string] `json:"activeTabId"`
+	Tabs        json.RawMessage     `json:"tabs"`
 }
 
-type TerminalSessionClosePaneRequest struct {
-	SessionId string `json:"sessionId"`
-	PaneId    string `json:"paneId"`
-}
-
-type TerminalSessionCloseTabRequest struct {
-	SessionId string `json:"sessionId"`
-	TabId     string `json:"tabId"`
-}
-
-type TerminalSessionCloseResponse struct {
+type TerminalSessionSaveResponse struct {
 	SessionDeleted bool                   `json:"sessionDeleted"`
 	Session        *TerminalSessionDetail `json:"session,omitempty"`
-}
-
-type TerminalSessionShutdownRequest struct {
-	SessionId string `json:"sessionId"`
 }
 
 type TerminalSessionConnectRequest struct {
@@ -226,72 +251,18 @@ var JobsTerminalSessionsBrowse = rpc.Call[TerminalSessionsBrowseRequest, Termina
 	Roles:       rpc.RolesEndUser,
 }
 
-var JobsTerminalSessionRetrieve = rpc.Call[TerminalSessionRetrieveRequest, TerminalSessionDetail]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionRetrieve,
-	Roles:       rpc.RolesEndUser,
-}
-
-var JobsTerminalSessionOpenForJob = rpc.Call[TerminalSessionOpenForJobRequest, TerminalSessionDetail]{
+var JobsTerminalSessionOpen = rpc.Call[TerminalSessionOpenRequest, TerminalSessionDetail]{
 	BaseContext: terminalSessionsNamespace,
 	Convention:  rpc.ConventionUpdate,
 	Roles:       rpc.RolesEndUser,
-	Operation:   "openForJob",
+	Operation:   "open",
 }
 
-var JobsTerminalSessionCreate = rpc.Call[TerminalSessionCreateRequest, TerminalSessionDetail]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionCreate,
-	Roles:       rpc.RolesEndUser,
-}
-
-var JobsTerminalSessionUpdate = rpc.Call[TerminalSessionUpdateRequest, TerminalSessionDetail]{
+var JobsTerminalSessionSave = rpc.Call[TerminalSessionSaveRequest, TerminalSessionSaveResponse]{
 	BaseContext: terminalSessionsNamespace,
 	Convention:  rpc.ConventionUpdate,
 	Roles:       rpc.RolesEndUser,
-	Operation:   "update",
-}
-
-var JobsTerminalSessionCreateTab = rpc.Call[TerminalSessionCreateTabRequest, TerminalSessionDetail]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionUpdate,
-	Roles:       rpc.RolesEndUser,
-	Operation:   "createTab",
-}
-
-var JobsTerminalSessionSplitPane = rpc.Call[TerminalSessionSplitPaneRequest, TerminalSessionDetail]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionUpdate,
-	Roles:       rpc.RolesEndUser,
-	Operation:   "splitPane",
-}
-
-var JobsTerminalSessionMovePane = rpc.Call[TerminalSessionMovePaneRequest, TerminalSessionDetail]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionUpdate,
-	Roles:       rpc.RolesEndUser,
-	Operation:   "movePane",
-}
-
-var JobsTerminalSessionClosePane = rpc.Call[TerminalSessionClosePaneRequest, TerminalSessionCloseResponse]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionUpdate,
-	Roles:       rpc.RolesEndUser,
-	Operation:   "closePane",
-}
-
-var JobsTerminalSessionCloseTab = rpc.Call[TerminalSessionCloseTabRequest, TerminalSessionCloseResponse]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionUpdate,
-	Roles:       rpc.RolesEndUser,
-	Operation:   "closeTab",
-}
-
-var JobsTerminalSessionShutdown = rpc.Call[TerminalSessionShutdownRequest, util.Empty]{
-	BaseContext: terminalSessionsNamespace,
-	Convention:  rpc.ConventionUpdate,
-	Roles:       rpc.RolesEndUser,
-	Operation:   "shutdown",
+	Operation:   "save",
 }
 
 var JobsTerminalSessionConnect = rpc.Call[TerminalSessionConnectRequest, TerminalSessionConnectResponse]{

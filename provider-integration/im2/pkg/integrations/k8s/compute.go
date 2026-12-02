@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"regexp"
@@ -45,8 +46,8 @@ func InitCompute() controller.JobsService {
 		RetrieveProducts:         retrieveProducts,
 		Follow:                   follow,
 		HandleShell:              handleShell,
-		AttachPersistentPane:     attachPersistentPane,
-		KillPersistentPanes:      killPersistentPanes,
+		OpenTerminalMux:          openTerminalMux,
+		KillTerminalHandles:      killTerminalHandles,
 		OpenWebSession:           openWebSession,
 		InspectWebSession:        inspectWebSession,
 		RequestDynamicParameters: requestDynamicParameters,
@@ -488,20 +489,20 @@ func handleShell(session *controller.ShellSession, cols int, rows int) {
 	}
 }
 
-func attachPersistentPane(req *controller.PersistentPaneRequest) {
-	svc := backend(req.Job)
-	if svc == nil || svc.AttachPersistentPane == nil {
-		return
+func openTerminalMux(ctx context.Context, job *orc.Job, rank int) (*controller.TerminalMuxTransport, *util.HttpError) {
+	svc := backend(job)
+	if svc == nil || svc.OpenTerminalMux == nil {
+		return nil, util.HttpErr(http.StatusBadRequest, "persistent terminal is not supported")
 	}
-	svc.AttachPersistentPane(req)
+	return svc.OpenTerminalMux(ctx, job, rank)
 }
 
-func killPersistentPanes(job *orc.Job, handles []orc.TerminalSessionProviderHandleTarget) *util.HttpError {
+func killTerminalHandles(job *orc.Job, rank int, handles []string) *util.HttpError {
 	svc := backend(job)
-	if svc == nil || svc.KillPersistentPanes == nil {
+	if svc == nil || svc.KillTerminalHandles == nil {
 		return nil
 	}
-	return svc.KillPersistentPanes(job, handles)
+	return svc.KillTerminalHandles(job, rank, handles)
 }
 
 func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank int, target util.Option[string]) (controller.ConfiguredWebSessionResult, *util.HttpError) {

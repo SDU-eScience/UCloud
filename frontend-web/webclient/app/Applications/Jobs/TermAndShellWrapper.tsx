@@ -3,7 +3,7 @@ import {isLightThemeStored} from "@/UtilityFunctions";
 import {xtermThemes} from "@/Applications/Jobs/XTermLib";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
-import {terminalThemes} from "@/TerminalEngine/themes";
+import {terminalThemes} from "@/Terminal/Themes";
 import * as React from "react";
 
 export function TermAndShellWrapper(props: React.PropsWithChildren<{addPadding: boolean}>) {

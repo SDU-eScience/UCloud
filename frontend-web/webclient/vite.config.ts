@@ -10,7 +10,7 @@ const VIRTUAL_PROCESS_ICONS_ID = "virtual:terminal-process-icons";
 const RESOLVED_VIRTUAL_PROCESS_ICONS_ID = "\0" + VIRTUAL_PROCESS_ICONS_ID;
 
 function terminalProcessIconsPlugin(): Plugin {
-    const mapPath = path.resolve(import.meta.dirname, "./app/TerminalWorkspace/processIcons.json");
+    const mapPath = path.resolve(import.meta.dirname, "./app/Terminal/processIcons.json");
     const iconsDir = path.resolve(import.meta.dirname, "./node_modules/simple-icons/icons");
 
     return {
@@ -24,8 +24,11 @@ function terminalProcessIconsPlugin(): Plugin {
         load(id) {
             if (id !== RESOLVED_VIRTUAL_PROCESS_ICONS_ID) return null;
             this.addWatchFile(mapPath);
-            const rawMap = JSON.parse(fs.readFileSync(mapPath, "utf8")) as Record<string, string>;
-            const uniqueSlugs = [...new Set(Object.values(rawMap))];
+            const raw = JSON.parse(fs.readFileSync(mapPath, "utf8")) as {
+                slugs: string[];
+                aliases: Record<string, string[]>;
+            };
+            const uniqueSlugs = [...new Set([...raw.slugs, ...Object.keys(raw.aliases)])];
             const paths: Record<string, string> = {};
             for (const slug of uniqueSlugs) {
                 const svgPath = path.join(iconsDir, `${slug}.svg`);

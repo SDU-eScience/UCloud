@@ -10,14 +10,12 @@ import {BulkResponse} from "@/UCloud";
 import JobsApi, {InteractiveSession} from "@/UCloud/JobsApi";
 import {bulkRequestOf, bulkResponseOf, createKeyboardShortcut} from "@/UtilityFunctions";
 import {INTEGRATED_TERMINAL_RECONNECT_ATTEMPTS, ShellWithSession} from "@/Applications/Jobs/Shell";
-import {xtermThemes} from "@/Applications/Jobs/XTermLib";
 import {ProviderLogo} from "@/Providers/ProviderLogo";
-import {TerminalEngineHandle} from "@/TerminalEngine/engine";
+import {TerminalEngineHandle} from "@/Terminal/Engine";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
-import {getActiveTerminalTheme, subscribeTerminalThemeChange, terminalThemes} from "@/TerminalEngine/themes";
-import {getCssPropertyValue} from "@/Utilities/StylingUtilities";
-import {CSSVarCurrentSidebarStickyWidth} from "@/ui-components/List";
+import {terminalThemes, useTerminalTheme} from "@/Terminal/Themes";
+import {createTabCloseOperations} from "@/Terminal/Shared";
 import {Operation, Operations} from "@/ui-components/Operation";
 import {useDispatch} from "react-redux";
 import {Dispatch} from "@reduxjs/toolkit";
@@ -29,7 +27,6 @@ import {sendFailureNotification} from "@/Notifications";
 
 const MIN_TERMINAL_SIZE = 160;
 const TERMINAL_COLLAPSED_SIZE = 53;
-const TERMINAL_CHROME_HEIGHT = 90;
 function terminalTabId(tab: TerminalTab, index: number): string {
     return tab.uniqueId ?? `terminal-tab-${index}`;
 }
@@ -41,7 +38,7 @@ const Wrapper = injectStyle("wrapper", k => `
         width: calc(100vw - var(--currentSidebarStickyWidth));
         height: var(--termsize, 0px);
         max-height: calc(100vh - 48px);
-        background: ${xtermThemes.light.background};
+        background: ${terminalThemes.light.background};
         color: var(--textPrimary);
         position: fixed;
         bottom: 0;
@@ -55,7 +52,7 @@ const Wrapper = injectStyle("wrapper", k => `
     }
 
     html.dark ${k} {
-        background: ${xtermThemes.dark.background};
+        background: ${terminalThemes.dark.background};
     }
 
     ${k} .resizer {
@@ -441,39 +438,19 @@ export const TerminalContainer: React.FunctionComponent = () => {
 };
 
 function tabOperations(dispatch: Dispatch, tabIdx: number, state: TerminalState): Operation<void>[] {
+    const indices = state.tabs.map((_, i) => i);
+    const closeMany = (toClose: number[]) => {
+        for (let i = toClose.length - 1; i >= 0; i--) {
+            dispatch(terminalCloseTab({tabIdx: toClose[i]}));
+        }
+    };
     return [
+        ...createTabCloseOperations(indices, tabIdx, closeMany),
         {
-            text: "Close tab",
+            text: "Close all",
             enabled: () => true,
             onClick() {
-                dispatch(terminalCloseTab({tabIdx: tabIdx}));
-            },
-        },
-        {
-            text: "Close others", enabled: () => state.tabs.length > 1,
-            onClick() {
-                for (let idx = state.tabs.length - 1; idx >= 0; idx--) {
-                    if (idx === tabIdx) continue;
-                    dispatch(terminalCloseTab({tabIdx: idx}));
-                }
-            },
-        },
-        {
-            text: "Close to the right", enabled: () => tabIdx < state.tabs.length - 1, onClick() {
-                if (tabIdx < state.activeTab) {
-                    dispatch(terminalSelectTab({tabIdx}));
-                }
-
-                for (let i = state.tabs.length - 1; i > tabIdx; i--) {
-                    dispatch(terminalCloseTab({tabIdx: i}))
-                }
-            },
-        },
-        {
-            text: "Close all", enabled: () => true, onClick() {
-                for (let i = state.tabs.length - 1; i >= 0; i--) {
-                    dispatch(terminalCloseTab({tabIdx: i}));
-                }
+                closeMany(indices);
                 dispatch(terminalClose());
             },
         },
@@ -481,11 +458,9 @@ function tabOperations(dispatch: Dispatch, tabIdx: number, state: TerminalState)
 }
 
 const IndividualTerminal: React.FunctionComponent<{tab: TerminalTab, tabIdx: number, hidden: boolean, focusedTerminalRef?: React.RefObject<TerminalEngineHandle | null>}> = props => {
-    useBackendFeatures();
-    const useV2 = hasFeature(Feature.TERMINAL_V2);
-    const [size, setSize] = useState<[number, number]>([80, 40]);
     const terminal = useRef<TerminalEngineHandle | null>(null);
     const dispatch = useDispatch();
+    const activeTheme = useTerminalTheme();
     const [sessionResp, openSession] = useCloudAPI<BulkResponse<InteractiveSession>>(
         {noop: true},
         bulkResponseOf()
@@ -520,58 +495,19 @@ const IndividualTerminal: React.FunctionComponent<{tab: TerminalTab, tabIdx: num
         doReconnect();
     }, [doReconnect]);
 
-    useEffect(() => {
-        if (useV2) return;
-        const i = window.setInterval(() => {
-            let cssPropertyValue = getCssPropertyValue(CSSVarCurrentSidebarStickyWidth);
-            let stickySidebar = parseInt(cssPropertyValue);
-            if (isNaN(stickySidebar)) stickySidebar = 0;
-            const width = window.innerWidth - stickySidebar;
-
-            let termHeight = parseInt(getCssPropertyValue("--termsize"));
-            if (isNaN(termHeight)) termHeight = 0;
-            termHeight -= TERMINAL_CHROME_HEIGHT;
-
-            const cols = Math.max(1, Math.floor(width / 10));
-            const rows = Math.max(1, Math.floor(termHeight / 20));
-
-            setSize([cols, rows]);
-        }, 100);
-
-        return () => {
-            window.clearInterval(i);
-        }
-    }, [useV2]);
-
-    useEffect(() => {
-        if (useV2) return;
-        const [cols, rows] = size;
-        terminal.current?.resize(cols, rows);
-    }, [useV2, size[0], size[1]]);
-
-    const [activeThemeBg, setActiveThemeBg] = useState<string>(() => getActiveTerminalTheme().background);
-
-    useEffect(() => {
-        setActiveThemeBg(getActiveTerminalTheme().background);
-        return subscribeTerminalThemeChange(() => {
-            setActiveThemeBg(getActiveTerminalTheme().background);
-        });
-    }, []);
-
     return <div
         style={{
             display: props.hidden ? "none" : "block",
-            height: useV2 ? "calc(100% - var(--tc-controls-height) - 8px)" : undefined,
-            background: activeThemeBg,
+            height: "calc(100% - var(--tc-controls-height) - 8px)",
+            background: activeTheme.background,
         }}
-        data-terminal-theme-light={terminalThemes.light.background}
     >
         <ShellWithSession
             sessionWithProvider={sessionWithProvider}
             connectionError={sessionResp.error?.why}
             xtermRef={terminal}
             focusedTerminalRef={props.focusedTerminalRef}
-            autofit={useV2}
+            autofit={true}
             reconnect={doReconnect}
             maxReconnectAttempts={INTEGRATED_TERMINAL_RECONNECT_ATTEMPTS}
             onTitleChange={updateTitle}
@@ -582,4 +518,4 @@ const IndividualTerminal: React.FunctionComponent<{tab: TerminalTab, tabIdx: num
             suppressUntil={props.tab.suppressUntil}
         />
     </div>;
-}
+};

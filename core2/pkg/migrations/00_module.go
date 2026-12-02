@@ -75,5 +75,6 @@ func migrationScripts() []db.MigrationScript {
 		jobsV2(),
 		featuresV2(),
 		terminalSessionsV1(),
+		terminalSessionsV2(),
 	}
 }

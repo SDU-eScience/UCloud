@@ -12,26 +12,16 @@ import (
 	"ucloud.dk/shared/pkg/log"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/rpc"
-	tp "ucloud.dk/shared/pkg/terminalproto"
 	"ucloud.dk/shared/pkg/util"
 )
 
-type PersistentPaneRequest struct {
-	Ctx            context.Context
-	Job            *orcapi.Job
-	Rank           int
-	Handle         string
-	SourceHandle   string
-	Cols           int
-	Rows           int
-	Replay         bool
-	LastOffset     uint64
-	UCloudUsername string
-	InputEvents    chan ShellEvent
-	EmitReady      func(flags uint8, baseOffset uint64, replayBytes uint32, warning string)
-	EmitData       func(data []byte)
-	EmitMeta       func(busy bool, commandDone bool, command string, cwd string)
-	EmitStatus     func(statusCode uint8, exitCode int32, message string)
+type TerminalMuxTransport struct {
+	ReadFrame       func() (orcapi.TerminalFrame, error)
+	WriteFrame      func(orcapi.TerminalFrame) error
+	Close           func()
+	FallbackRead    func([]byte) (int, error)
+	FallbackWrite   func([]byte) (int, error)
+	FallbackWarning string
 }
 
 type terminalConnectTokenEntry struct {
@@ -41,28 +31,33 @@ type terminalConnectTokenEntry struct {
 	ExpiresAt time.Time
 }
 
+type terminalRankTransport struct {
+	Rank      int
+	Transport *TerminalMuxTransport
+	WriteMu   sync.Mutex
+	Closed    bool
+}
+
 type terminalWsPane struct {
-	ChannelId   uint16
-	Rank        int
-	Handle      string
-	Cancel      context.CancelFunc
-	InputEvents chan ShellEvent
-	DataQueue   chan []byte
-	CreditMu    sync.Mutex
-	CreditCond  *sync.Cond
-	Credit      int64
-	Closed      bool
+	ChannelId uint16
+	Rank      int
+	Handle    string
+	Transport *terminalRankTransport
+	Fallback  *TerminalMuxTransport
+	Ctx       context.Context
+	Cancel    context.CancelFunc
 }
 
 type terminalWsSession struct {
-	SessionId string
-	Job       orcapi.Job
-	Username  string
-	Conn      *ws.Conn
-	WriteMu   sync.Mutex
-	PanesMu   sync.Mutex
-	Panes     map[uint16]*terminalWsPane
-	Cancel    context.CancelFunc
+	SessionId  string
+	Job        orcapi.Job
+	Username   string
+	Conn       *ws.Conn
+	WriteMu    sync.Mutex
+	Mu         sync.Mutex
+	Panes      map[uint16]*terminalWsPane
+	Transports map[int]*terminalRankTransport
+	Cancel     context.CancelFunc
 }
 
 var terminalTokensMu sync.Mutex
@@ -72,19 +67,19 @@ var terminalActiveWsMu sync.Mutex
 var terminalActiveWsBySession = map[string]*terminalWsSession{}
 
 var terminalWsUpgrader = ws.Upgrader{
+	EnableCompression: true,
 	CheckOrigin: func(r *http.Request) bool {
 		return true
 	},
 }
 
 const terminalTokenTtl = 60 * time.Second
-const terminalCoalesceWindow = 3 * time.Millisecond
-const terminalCoalesceMaxBytes = 32 * 1024
+const terminalPingInterval = 25 * time.Second
 
 func initTerminalSessions() {
 	if RunsServerCode() {
 		orcapi.JobsProviderTerminalSessionConnect.Handler(func(info rpc.RequestInfo, request orcapi.TerminalSessionProviderConnectRequest) (orcapi.TerminalSessionProviderConnectResponse, *util.HttpError) {
-			if Jobs.AttachPersistentPane == nil {
+			if Jobs.OpenTerminalMux == nil {
 				return orcapi.TerminalSessionProviderConnectResponse{}, util.HttpErr(http.StatusBadRequest, "persistent terminal sessions are not supported by this provider")
 			}
 
@@ -107,11 +102,19 @@ func initTerminalSessions() {
 		})
 
 		orcapi.JobsProviderTerminalKillHandles.Handler(func(info rpc.RequestInfo, request orcapi.TerminalSessionProviderKillHandlesRequest) (util.Empty, *util.HttpError) {
-			if Jobs.KillPersistentPanes == nil {
+			if Jobs.KillTerminalHandles == nil || len(request.Handles) == 0 {
 				return util.Empty{}, nil
 			}
-			err := Jobs.KillPersistentPanes(&request.Job, request.Handles)
-			return util.Empty{}, err
+			byRank := map[int][]string{}
+			for _, target := range request.Handles {
+				if orcapi.TerminalValidateHandle(target.BackendHandle) {
+					byRank[target.Rank] = append(byRank[target.Rank], target.BackendHandle)
+				}
+			}
+			for rank, handles := range byRank {
+				_ = Jobs.KillTerminalHandles(&request.Job, rank, handles)
+			}
+			return util.Empty{}, nil
 		})
 	}
 
@@ -149,11 +152,30 @@ func terminalConsumeToken(token string) (terminalConnectTokenEntry, bool) {
 	return entry, true
 }
 
-func terminalWsWriteBinary(session *terminalWsSession, payload []byte) error {
+func terminalWsWriteMessage(session *terminalWsSession, messageType int, payload []byte) error {
 	session.WriteMu.Lock()
 	defer session.WriteMu.Unlock()
 	_ = session.Conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return session.Conn.WriteMessage(ws.BinaryMessage, payload)
+	return session.Conn.WriteMessage(messageType, payload)
+}
+
+func terminalWsSendControl(session *terminalWsSession, channelId uint16, msg orcapi.TerminalControl) error {
+	return terminalWsWriteMessage(session, ws.BinaryMessage, orcapi.TerminalEncodeControl(channelId, msg))
+}
+
+func terminalWsSendError(session *terminalWsSession, channelId uint16, message string) {
+	_ = terminalWsSendControl(session, channelId, orcapi.TerminalControl{
+		Op:       orcapi.TerminalOpStatus,
+		Status:   orcapi.TerminalStatusError,
+		ExitCode: 1,
+		Message:  message,
+	})
+}
+
+func terminalRankWriteFrame(rt *terminalRankTransport, frame orcapi.TerminalFrame) error {
+	rt.WriteMu.Lock()
+	defer rt.WriteMu.Unlock()
+	return rt.Transport.WriteFrame(frame)
 }
 
 func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
@@ -175,13 +197,13 @@ func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	helloFrame, frameErr := tp.TerminalProtoDecodeHeader(rawHello)
-	if frameErr != nil || helloFrame.Opcode != tp.TerminalProtoOpHello {
+	helloFrame, frameErr := orcapi.TerminalDecodeFrame(rawHello)
+	if frameErr != nil || helloFrame.Kind != orcapi.TerminalFrameControl {
 		return
 	}
 
-	hello, helloErr := tp.TerminalProtoDecodeHello(helloFrame.Payload)
-	if helloErr != nil || hello.Version != tp.TerminalProtoVersion {
+	hello, helloErr := orcapi.TerminalDecodeControl(helloFrame.Payload)
+	if helloErr != nil || hello.Op != orcapi.TerminalOpHello || hello.Version != orcapi.TerminalProtoVersion {
 		return
 	}
 
@@ -192,12 +214,13 @@ func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
 
 	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 	session := &terminalWsSession{
-		SessionId: tokenEntry.SessionId,
-		Job:       tokenEntry.Job,
-		Username:  tokenEntry.Username,
-		Conn:      conn,
-		Panes:     map[uint16]*terminalWsPane{},
-		Cancel:    sessionCancel,
+		SessionId:  tokenEntry.SessionId,
+		Job:        tokenEntry.Job,
+		Username:   tokenEntry.Username,
+		Conn:       conn,
+		Panes:      map[uint16]*terminalWsPane{},
+		Transports: map[int]*terminalRankTransport{},
+		Cancel:     sessionCancel,
 	}
 
 	terminalActiveWsMu.Lock()
@@ -206,15 +229,18 @@ func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
 	terminalActiveWsMu.Unlock()
 
 	if previous != nil {
-		replacedFrame := tp.TerminalProtoEncodePaneStatus(0, tp.TerminalProtoStatusReplaced, 0, "Opened in another tab")
-		_ = terminalWsWriteBinary(previous, replacedFrame)
+		_ = terminalWsSendControl(previous, 0, orcapi.TerminalControl{
+			Op:      orcapi.TerminalOpStatus,
+			Status:  orcapi.TerminalStatusReplaced,
+			Message: "Opened in another tab",
+		})
 		previous.Cancel()
 		util.SilentClose(previous.Conn)
 	}
 
 	defer func() {
 		sessionCancel()
-		terminalWsDetachAllPanes(session)
+		terminalWsCloseSession(session)
 		terminalActiveWsMu.Lock()
 		if terminalActiveWsBySession[session.SessionId] == session {
 			delete(terminalActiveWsBySession, session.SessionId)
@@ -222,330 +248,323 @@ func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
 		terminalActiveWsMu.Unlock()
 	}()
 
-	ackFrame := tp.TerminalProtoEncodeHelloAck(1, tp.TerminalProtoInitialCredit)
-	writeErr := terminalWsWriteBinary(session, ackFrame)
-	if writeErr != nil {
+	ackErr := terminalWsSendControl(session, 0, orcapi.TerminalControl{
+		Op:      orcapi.TerminalOpHelloAck,
+		Version: orcapi.TerminalProtoVersion,
+	})
+	if ackErr != nil {
 		return
 	}
 
+	go func() {
+		ticker := time.NewTicker(terminalPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-ticker.C:
+				if terminalWsWriteMessage(session, ws.PingMessage, nil) != nil {
+					return
+				}
+			}
+		}
+	}()
+
 	for util.IsAlive && sessionCtx.Err() == nil {
-		messageType, raw, err := conn.ReadMessage()
-		if err != nil {
+		messageType, raw, readErr := conn.ReadMessage()
+		if readErr != nil {
 			break
 		}
 		if messageType != ws.BinaryMessage {
 			continue
 		}
 
-		frame, decErr := tp.TerminalProtoDecodeHeader(raw)
+		frame, decErr := orcapi.TerminalDecodeFrame(raw)
 		if decErr != nil {
 			continue
 		}
 
-		switch frame.Opcode {
-		case tp.TerminalProtoOpPing:
-			_ = terminalWsWriteBinary(session, tp.TerminalProtoEncodePong(frame.Payload))
-
-		case tp.TerminalProtoOpPaneAttach:
-			attach, err := tp.TerminalProtoDecodePaneAttach(frame.Payload)
-			if err != nil || frame.ChannelId == 0 {
-				continue
-			}
-			terminalWsAttachPane(sessionCtx, session, frame.ChannelId, attach)
-
-		case tp.TerminalProtoOpPaneData:
+		if frame.Kind == orcapi.TerminalFrameData {
 			pane := terminalWsGetPane(session, frame.ChannelId)
 			if pane == nil {
 				continue
 			}
-			dataCopy := string(frame.Payload)
-			select {
-			case pane.InputEvents <- ShellEvent{
-				Type: ShellEventTypeInput,
-				ShellEventInput: ShellEventInput{
-					Data: dataCopy,
-				},
-			}:
-			default:
+			if pane.Fallback != nil {
+				_, _ = pane.Fallback.FallbackWrite(frame.Payload)
+			} else if pane.Transport != nil {
+				_ = terminalRankWriteFrame(pane.Transport, frame)
 			}
+			continue
+		}
 
-		case tp.TerminalProtoOpPaneResize:
-			cols, rows, err := tp.TerminalProtoDecodeResize(frame.Payload)
-			if err != nil {
+		if frame.Kind != orcapi.TerminalFrameControl {
+			continue
+		}
+
+		msg, ctrlErr := orcapi.TerminalDecodeControl(frame.Payload)
+		if ctrlErr != nil {
+			continue
+		}
+
+		switch msg.Op {
+		case orcapi.TerminalOpAttach:
+			if frame.ChannelId == 0 {
 				continue
 			}
+			go terminalWsAttachPane(sessionCtx, session, frame.ChannelId, msg)
+
+		case orcapi.TerminalOpResize:
 			pane := terminalWsGetPane(session, frame.ChannelId)
-			if pane == nil {
-				continue
-			}
-			select {
-			case pane.InputEvents <- ShellEvent{
-				Type: ShellEventTypeResize,
-				ShellEventResize: ShellEventResize{
-					Cols: int(cols),
-					Rows: int(rows),
-				},
-			}:
-			default:
+			if pane != nil && pane.Transport != nil {
+				_ = terminalRankWriteFrame(pane.Transport, frame)
 			}
 
-		case tp.TerminalProtoOpPaneDetach:
+		case orcapi.TerminalOpDetach:
 			terminalWsDetachPane(session, frame.ChannelId, false)
 
-		case tp.TerminalProtoOpPaneShutdown:
+		case orcapi.TerminalOpKill:
 			terminalWsDetachPane(session, frame.ChannelId, true)
-
-		case tp.TerminalProtoOpPaneCredit:
-			delta, err := tp.TerminalProtoDecodeCredit(frame.Payload)
-			if err != nil {
-				continue
-			}
-			pane := terminalWsGetPane(session, frame.ChannelId)
-			if pane == nil {
-				continue
-			}
-			pane.CreditMu.Lock()
-			pane.Credit += int64(delta)
-			pane.CreditCond.Broadcast()
-			pane.CreditMu.Unlock()
-			select {
-			case pane.InputEvents <- ShellEvent{
-				Type: ShellEventTypeCredit,
-				ShellEventCredit: ShellEventCredit{
-					Delta: delta,
-				},
-			}:
-			default:
-			}
 		}
 	}
 }
 
 func terminalWsGetPane(session *terminalWsSession, channelId uint16) *terminalWsPane {
-	session.PanesMu.Lock()
-	defer session.PanesMu.Unlock()
-	return session.Panes[channelId]
+	session.Mu.Lock()
+	pane := session.Panes[channelId]
+	session.Mu.Unlock()
+	return pane
+}
+
+func terminalWsGetOrOpenRankTransport(
+	sessionCtx context.Context,
+	session *terminalWsSession,
+	rank int,
+) (*terminalRankTransport, *TerminalMuxTransport, *util.HttpError) {
+	session.Mu.Lock()
+	existing := session.Transports[rank]
+	session.Mu.Unlock()
+	if existing != nil && !existing.Closed {
+		return existing, nil, nil
+	}
+
+	jobCopy := session.Job
+	transport, err := Jobs.OpenTerminalMux(sessionCtx, &jobCopy, rank)
+	if err != nil {
+		return nil, nil, err
+	}
+	if transport.FallbackRead != nil {
+		return nil, transport, nil
+	}
+
+	rt := &terminalRankTransport{
+		Rank:      rank,
+		Transport: transport,
+	}
+
+	session.Mu.Lock()
+	prev := session.Transports[rank]
+	if prev != nil && !prev.Closed {
+		session.Mu.Unlock()
+		transport.Close()
+		return prev, nil, nil
+	}
+	session.Transports[rank] = rt
+	session.Mu.Unlock()
+
+	go terminalWsPumpRankTransport(sessionCtx, session, rt)
+	return rt, nil, nil
+}
+
+func terminalWsPumpRankTransport(
+	sessionCtx context.Context,
+	session *terminalWsSession,
+	rt *terminalRankTransport,
+) {
+	defer func() {
+		session.Mu.Lock()
+		rt.Closed = true
+		if session.Transports[rt.Rank] == rt {
+			delete(session.Transports, rt.Rank)
+		}
+		affected := make([]uint16, 0)
+		for channelId, pane := range session.Panes {
+			if pane.Transport == rt {
+				affected = append(affected, channelId)
+				delete(session.Panes, channelId)
+				pane.Cancel()
+			}
+		}
+		session.Mu.Unlock()
+
+		rt.Transport.Close()
+
+		if sessionCtx.Err() == nil {
+			for _, channelId := range affected {
+				terminalWsSendError(session, channelId, "terminal mux disconnected")
+			}
+		}
+	}()
+
+	for sessionCtx.Err() == nil {
+		frame, err := rt.Transport.ReadFrame()
+		if err != nil {
+			return
+		}
+		encoded := orcapi.TerminalEncodeFrame(frame.Kind, frame.ChannelId, frame.Payload)
+		writeErr := terminalWsWriteMessage(session, ws.BinaryMessage, encoded)
+		if writeErr != nil {
+			return
+		}
+	}
 }
 
 func terminalWsAttachPane(
 	sessionCtx context.Context,
 	session *terminalWsSession,
 	channelId uint16,
-	attach tp.TerminalProtoPaneAttach,
+	attach orcapi.TerminalControl,
 ) {
 	terminalWsDetachPane(session, channelId, false)
 
+	if !orcapi.TerminalValidateHandle(attach.Handle) {
+		terminalWsSendError(session, channelId, "invalid terminal pane handle")
+		return
+	}
+
+	if Jobs.OpenTerminalMux == nil {
+		terminalWsSendError(session, channelId, "persistent terminals are not supported")
+		return
+	}
+
+	rt, fallback, err := terminalWsGetOrOpenRankTransport(sessionCtx, session, attach.Rank)
+	if err != nil {
+		log.Info("Failed to open terminal mux for job %s rank %d: %v", session.Job.Id, attach.Rank, err)
+		terminalWsSendError(session, channelId, "failed to start persistent terminal")
+		return
+	}
+
 	paneCtx, paneCancel := context.WithCancel(sessionCtx)
 	pane := &terminalWsPane{
-		ChannelId:   channelId,
-		Rank:        int(attach.Rank),
-		Handle:      attach.Handle,
-		Cancel:      paneCancel,
-		InputEvents: make(chan ShellEvent, 256),
-		DataQueue:   make(chan []byte, 256),
-		Credit:      int64(tp.TerminalProtoInitialCredit),
+		ChannelId: channelId,
+		Rank:      attach.Rank,
+		Handle:    attach.Handle,
+		Transport: rt,
+		Fallback:  fallback,
+		Ctx:       paneCtx,
+		Cancel:    paneCancel,
 	}
-	pane.CreditCond = sync.NewCond(&pane.CreditMu)
 
-	session.PanesMu.Lock()
+	session.Mu.Lock()
 	session.Panes[channelId] = pane
-	session.PanesMu.Unlock()
+	session.Mu.Unlock()
 
-	go terminalWsPumpPaneOutput(paneCtx, session, pane)
-
-	jobCopy := session.Job
-	req := &PersistentPaneRequest{
-		Ctx:            paneCtx,
-		Job:            &jobCopy,
-		Rank:           int(attach.Rank),
-		Handle:         attach.Handle,
-		SourceHandle:   attach.SourceHandle,
-		Cols:           int(attach.Cols),
-		Rows:           int(attach.Rows),
-		Replay:         (attach.Flags & tp.TerminalProtoAttachFlagReplay) != 0,
-		LastOffset:     attach.LastOffset,
-		UCloudUsername: session.Username,
-		InputEvents:    pane.InputEvents,
-		EmitReady: func(flags uint8, baseOffset uint64, replayBytes uint32, warning string) {
-			frame := tp.TerminalProtoEncodePaneReady(channelId, flags, baseOffset, replayBytes, warning)
-			_ = terminalWsWriteBinary(session, frame)
-		},
-		EmitData: func(data []byte) {
-			if len(data) == 0 || paneCtx.Err() != nil {
-				return
-			}
-			copied := make([]byte, len(data))
-			copy(copied, data)
-			select {
-			case pane.DataQueue <- copied:
-			case <-paneCtx.Done():
-			}
-		},
-		EmitMeta: func(busy bool, commandDone bool, command string, cwd string) {
-			if paneCtx.Err() != nil {
-				return
-			}
-			frame := tp.TerminalProtoEncodePaneMeta(channelId, busy, commandDone, command, cwd)
-			_ = terminalWsWriteBinary(session, frame)
-		},
-		EmitStatus: func(statusCode uint8, exitCode int32, message string) {
-			frame := tp.TerminalProtoEncodePaneStatus(channelId, statusCode, exitCode, message)
-			_ = terminalWsWriteBinary(session, frame)
-		},
+	if fallback != nil {
+		_ = terminalWsSendControl(session, channelId, orcapi.TerminalControl{
+			Op:       orcapi.TerminalOpReady,
+			Fallback: true,
+			Warning:  fallback.FallbackWarning,
+		})
+		terminalWsReadFallback(paneCtx, session, pane)
+		return
 	}
 
-	go func() {
-		defer terminalWsClosePaneQueue(pane)
-		if Jobs.AttachPersistentPane == nil {
-			req.EmitStatus(tp.TerminalProtoStatusError, 1, "persistent terminals are not supported")
+	sourceHandle := attach.SourceHandle
+	if sourceHandle != "" && !orcapi.TerminalValidateHandle(sourceHandle) {
+		sourceHandle = ""
+	}
+	attachErr := terminalRankWriteFrame(rt, orcapi.TerminalControlFrame(channelId, orcapi.TerminalControl{
+		Op:           orcapi.TerminalOpAttach,
+		Cols:         max(attach.Cols, 1),
+		Rows:         max(attach.Rows, 1),
+		LastOffset:   attach.LastOffset,
+		Handle:       attach.Handle,
+		SourceHandle: sourceHandle,
+	}))
+	if attachErr != nil {
+		terminalWsDetachPane(session, channelId, false)
+		terminalWsSendError(session, channelId, "failed to attach persistent terminal")
+	}
+}
+
+func terminalWsReadFallback(paneCtx context.Context, session *terminalWsSession, pane *terminalWsPane) {
+	defer func() {
+		if paneCtx.Err() == nil {
+			_ = terminalWsSendControl(session, pane.ChannelId, orcapi.TerminalControl{
+				Op:     orcapi.TerminalOpStatus,
+				Status: orcapi.TerminalStatusExited,
+			})
+		}
+		terminalWsDetachPane(session, pane.ChannelId, false)
+	}()
+
+	buf := make([]byte, 4*1024)
+	for paneCtx.Err() == nil {
+		n, err := pane.Fallback.FallbackRead(buf)
+		if n > 0 {
+			_ = terminalWsWriteMessage(session, ws.BinaryMessage, orcapi.TerminalEncodeFrame(orcapi.TerminalFrameData, pane.ChannelId, buf[:n]))
+		}
+		if err != nil {
 			return
-		}
-		Jobs.AttachPersistentPane(req)
-	}()
-}
-
-func terminalWsClosePaneQueue(pane *terminalWsPane) {
-	pane.CreditMu.Lock()
-	if !pane.Closed {
-		pane.Closed = true
-		close(pane.DataQueue)
-		pane.CreditCond.Broadcast()
-	}
-	pane.CreditMu.Unlock()
-}
-
-func terminalWsPumpPaneOutput(paneCtx context.Context, session *terminalWsSession, pane *terminalWsPane) {
-	batch := make([]byte, 0, terminalCoalesceMaxBytes)
-	timer := time.NewTimer(terminalCoalesceWindow)
-	if !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
-	defer timer.Stop()
-
-	flush := func() bool {
-		if len(batch) == 0 {
-			return true
-		}
-
-		pane.CreditMu.Lock()
-		for pane.Credit <= 0 && !pane.Closed && paneCtx.Err() == nil {
-			pane.CreditCond.Wait()
-		}
-		if pane.Closed || paneCtx.Err() != nil {
-			pane.CreditMu.Unlock()
-			return false
-		}
-		pane.Credit -= int64(len(batch))
-		pane.CreditMu.Unlock()
-
-		frame := tp.TerminalProtoEncodePaneData(pane.ChannelId, batch)
-		batch = batch[:0]
-		err := terminalWsWriteBinary(session, frame)
-		return err == nil
-	}
-
-	go func() {
-		<-paneCtx.Done()
-		pane.CreditMu.Lock()
-		pane.CreditCond.Broadcast()
-		pane.CreditMu.Unlock()
-	}()
-
-	timerActive := false
-	for {
-		if !timerActive {
-			select {
-			case <-paneCtx.Done():
-				return
-			case chunk, ok := <-pane.DataQueue:
-				if !ok {
-					_ = flush()
-					return
-				}
-				batch = append(batch, chunk...)
-				if len(batch) >= terminalCoalesceMaxBytes {
-					if !flush() {
-						return
-					}
-				} else {
-					timer.Reset(terminalCoalesceWindow)
-					timerActive = true
-				}
-			}
-		} else {
-			select {
-			case <-paneCtx.Done():
-				return
-			case chunk, ok := <-pane.DataQueue:
-				if !ok {
-					_ = flush()
-					return
-				}
-				batch = append(batch, chunk...)
-				if len(batch) >= terminalCoalesceMaxBytes {
-					if !timer.Stop() {
-						select {
-						case <-timer.C:
-						default:
-						}
-					}
-					timerActive = false
-					if !flush() {
-						return
-					}
-				}
-			case <-timer.C:
-				timerActive = false
-				if !flush() {
-					return
-				}
-			}
 		}
 	}
 }
 
 func terminalWsDetachPane(session *terminalWsSession, channelId uint16, killPersistent bool) {
-	session.PanesMu.Lock()
+	session.Mu.Lock()
 	pane, ok := session.Panes[channelId]
 	if ok {
 		delete(session.Panes, channelId)
 	}
-	session.PanesMu.Unlock()
+	session.Mu.Unlock()
 
 	if !ok {
 		return
 	}
 
 	pane.Cancel()
-	terminalWsClosePaneQueue(pane)
 
-	if killPersistent && Jobs.KillPersistentPanes != nil {
-		jobCopy := session.Job
-		go func() {
-			_ = Jobs.KillPersistentPanes(&jobCopy, []orcapi.TerminalSessionProviderHandleTarget{
-				{
-					Rank:          pane.Rank,
-					BackendHandle: pane.Handle,
-				},
-			})
-		}()
+	if pane.Fallback != nil {
+		pane.Fallback.Close()
+		return
+	}
+
+	if pane.Transport != nil {
+		msg := orcapi.TerminalControl{
+			Op: orcapi.TerminalOpDetach,
+		}
+		if killPersistent {
+			msg = orcapi.TerminalControl{
+				Op:     orcapi.TerminalOpKill,
+				Handle: pane.Handle,
+			}
+		}
+		_ = terminalRankWriteFrame(pane.Transport, orcapi.TerminalControlFrame(channelId, msg))
 	}
 }
 
-func terminalWsDetachAllPanes(session *terminalWsSession) {
-	session.PanesMu.Lock()
+func terminalWsCloseSession(session *terminalWsSession) {
+	session.Mu.Lock()
 	panes := make([]*terminalWsPane, 0, len(session.Panes))
 	for id, pane := range session.Panes {
 		panes = append(panes, pane)
 		delete(session.Panes, id)
 	}
-	session.PanesMu.Unlock()
+	transports := make([]*terminalRankTransport, 0, len(session.Transports))
+	for rank, rt := range session.Transports {
+		rt.Closed = true
+		transports = append(transports, rt)
+		delete(session.Transports, rank)
+	}
+	session.Mu.Unlock()
 
 	for _, pane := range panes {
 		pane.Cancel()
-		terminalWsClosePaneQueue(pane)
+		if pane.Fallback != nil {
+			pane.Fallback.Close()
+		}
+	}
+	for _, rt := range transports {
+		rt.Transport.Close()
 	}
 }
