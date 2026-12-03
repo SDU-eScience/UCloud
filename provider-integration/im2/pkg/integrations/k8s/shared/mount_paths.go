@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -38,6 +39,29 @@ func ResolveJobMounts(job *orc.Job) ([]ResolvedJobMount, bool) {
 	}
 
 	ucloudMounts := map[string]ucloudMount{}
+	mountBaseDir := "/work"
+	iapp := controller.IAppRetrieveByJobId(job.Id)
+	if iapp.Present && iapp.Value.AppName == IntegratedTerminalAppName {
+		var config IntegratedSandboxConfig
+		unmarshalErr := json.Unmarshal(iapp.Value.Configuration, &config)
+		if unmarshalErr == nil {
+			mountBaseDir = "/mnt/ucloud"
+			for _, folder := range config.Folders {
+				driveId, ok := orc.DriveIdFromUCloudPath(folder)
+				if !ok {
+					continue
+				}
+				canWrite := controller.DriveCanUse(job.Owner, driveId, false)
+				canRead := canWrite || controller.DriveCanUse(job.Owner, driveId, true)
+				if !canRead {
+					continue
+				}
+				ucloudMounts[folder] = ucloudMount{
+					ReadOnly: !canWrite,
+				}
+			}
+		}
+	}
 	for _, value := range job.Specification.Resources {
 		if value.Type == orc.AppParameterValueTypeFile {
 			ucloudMounts[value.Path] = ucloudMount{MountPath: value.MountPath, ReadOnly: value.ReadOnly}
@@ -91,7 +115,7 @@ func ResolveJobMounts(job *orc.Job) ([]ResolvedJobMount, bool) {
 			title = strings.ReplaceAll(drive.Specification.Title, "Member Files: ", "")
 		}
 
-		mountPath := filepath.Join("/work", title)
+		mountPath := filepath.Join(mountBaseDir, title)
 		isExplicit := false
 		if strings.TrimSpace(mount.MountPath) != "" {
 			normalizedMountPath, ok := ValidateFileMountPath(mount.MountPath)

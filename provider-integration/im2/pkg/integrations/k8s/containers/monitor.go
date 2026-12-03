@@ -77,6 +77,7 @@ func Monitor(tracker shared.JobTracker, jobs map[string]*orc.Job) {
 			beforeMonitor(allPods, jobs, activeIApps)
 		}
 	}
+	folderMounterMonitorJobPods(allPods, jobs, activeIApps)
 
 	length := len(allPods)
 	seenReplicas := map[string]util.Empty{}
@@ -113,6 +114,7 @@ func Monitor(tracker shared.JobTracker, jobs map[string]*orc.Job) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				_ = K8sClient.CoreV1().Pods(Namespace).Delete(ctx, pod.Name, meta.DeleteOptions{})
 				cancel()
+				folderMounterSchedulePodCleanup(pod)
 
 				tracker.TrackState(shared.JobReplicaState{
 					Id:    job.Id,
