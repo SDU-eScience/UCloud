@@ -914,7 +914,14 @@ func initJobs() {
 				matches := resc.Equal(request.Resource)
 				if !matches && resc.Type == orcapi.AppParameterValueTypeFile && request.Resource.Type == orcapi.AppParameterValueTypeFile {
 					samePath := filepath.Clean("/"+strings.TrimLeft(resc.Path, "/")) == filepath.Clean("/"+strings.TrimLeft(request.Resource.Path, "/"))
-					sameMountPath := strings.TrimSpace(resc.MountPath) == strings.TrimSpace(request.Resource.MountPath)
+					reqMountPath := strings.TrimSpace(request.Resource.MountPath)
+					rescMountPath := strings.TrimSpace(resc.MountPath)
+					sameMountPath := false
+					if reqMountPath != "" && rescMountPath != "" {
+						sameMountPath = filepath.Clean(rescMountPath) == filepath.Clean(reqMountPath)
+					} else if reqMountPath == "" {
+						sameMountPath = rescMountPath == "" || strings.HasPrefix(filepath.Clean(rescMountPath), "/mnt/ucloud/")
+					}
 					matches = samePath && sameMountPath
 				}
 				if matches {

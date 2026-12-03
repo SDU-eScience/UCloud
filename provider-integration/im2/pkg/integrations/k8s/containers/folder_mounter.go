@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -36,9 +35,9 @@ const (
 	FolderMounterAnnotationMountId      = "ucloud.dk/folder-mount-id"
 	FolderMounterAnnotationBinarySha256 = "ucloud.dk/mounter-binary-sha256"
 	FolderMounterAnnotationSpecVersion  = "ucloud.dk/mounter-spec-version"
-	FolderMounterSpecVersion            = "3"
+	FolderMounterSpecVersion            = "4"
 	FolderMounterContainerName          = "mounter"
-	FolderShellMountRoot                = "/mnt/ucloud"
+	FolderShellMountRoot                = foldermounter.FolderMounterContainerMountRoot
 
 	folderMounterReconcileInterval = 5 * time.Minute
 	folderMounterGcInterval        = 2 * time.Minute
@@ -103,7 +102,7 @@ func FolderMounterStart() {
 }
 
 func folderMounterBaseDir() string {
-	baseDir := strings.TrimSpace(ServiceConfig.Compute.IntegratedTerminal.MountBaseDir)
+	baseDir := strings.TrimSpace(ServiceConfig.Compute.FolderMountBaseDir)
 	if baseDir == "" {
 		return "/var/lib/ucloud/folder-mounts"
 	}
@@ -128,8 +127,6 @@ func folderMounterBuildDaemonSet() *appsv1.DaemonSet {
 		FolderMounterAnnotationBinarySha256: shared.ExecutableUcloudSha256,
 		FolderMounterAnnotationSpecVersion:  FolderMounterSpecVersion,
 	}
-
-	nodeSelector := maps.Clone(ServiceConfig.Compute.IntegratedTerminal.NodeSelector)
 
 	return &appsv1.DaemonSet{
 		ObjectMeta: meta.ObjectMeta{
@@ -159,7 +156,22 @@ func folderMounterBuildDaemonSet() *appsv1.DaemonSet {
 					HostPID:                      true,
 					AutomountServiceAccountToken: util.Pointer(false),
 					EnableServiceLinks:           util.Pointer(false),
-					NodeSelector:                 nodeSelector,
+					Affinity: &core.Affinity{
+						NodeAffinity: &core.NodeAffinity{
+							RequiredDuringSchedulingIgnoredDuringExecution: &core.NodeSelector{
+								NodeSelectorTerms: []core.NodeSelectorTerm{
+									{
+										MatchExpressions: []core.NodeSelectorRequirement{
+											{
+												Key:      "ucloud.dk/machine",
+												Operator: core.NodeSelectorOpExists,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
 					Volumes: []core.Volume{
 						{
 							Name: "ucloud-filesystem",
@@ -325,8 +337,7 @@ func folderMounterEnsureDaemonSet() error {
 
 	needsUpdate := existingSha != shared.ExecutableUcloudSha256 ||
 		existingSpecVer != FolderMounterSpecVersion ||
-		existingBaseDir != folderMounterBaseDir() ||
-		!maps.Equal(existing.Spec.Template.Spec.NodeSelector, desired.Spec.Template.Spec.NodeSelector)
+		existingBaseDir != folderMounterBaseDir()
 
 	if !needsUpdate {
 		return nil

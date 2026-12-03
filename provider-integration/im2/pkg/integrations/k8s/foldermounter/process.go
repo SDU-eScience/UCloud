@@ -2,6 +2,7 @@ package foldermounter
 
 import (
 	"bufio"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,7 +16,6 @@ import (
 )
 
 const (
-	folderMounterContainerRoot  = "/mnt/ucloud"
 	folderMounterFreezeTimeout  = 1500 * time.Millisecond
 	folderMounterKillWaitPeriod = 2 * time.Second
 )
@@ -80,10 +80,10 @@ func folderMounterFindContainerCgroupDir(podUid string, containerId string) stri
 	return podDirMatch
 }
 
-func folderMounterFreezeCgroup(cgroupDir string) (func(), bool) {
+func folderMounterFreezeCgroup(cgroupDir string) func() {
 	noop := func() {}
 	if cgroupDir == "" {
-		return noop, false
+		return noop
 	}
 
 	freezePath := filepath.Join(cgroupDir, "cgroup.freeze")
@@ -91,7 +91,7 @@ func folderMounterFreezeCgroup(cgroupDir string) (func(), bool) {
 
 	writeErr := os.WriteFile(freezePath, []byte("1\n"), 0644)
 	if writeErr != nil {
-		return noop, false
+		return noop
 	}
 
 	var once sync.Once
@@ -105,12 +105,12 @@ func folderMounterFreezeCgroup(cgroupDir string) (func(), bool) {
 	for time.Now().Before(deadline) {
 		raw, readErr := os.ReadFile(eventsPath)
 		if readErr == nil && strings.Contains(string(raw), "frozen 1") {
-			return unfreeze, true
+			return unfreeze
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	return unfreeze, true
+	return unfreeze
 }
 
 func folderMounterReadCgroupProcs(cgroupDir string) []int {
@@ -152,12 +152,16 @@ func folderMounterReadCgroupProcs(cgroupDir string) []int {
 	return pids
 }
 
+// folderMounterListPodPids returns host PIDs belonging to the target container.
+//
+// When the container's cgroup directory is resolved under /host/sys/fs/cgroup,
+// PIDs are read directly from its cgroup.procs files. If the cgroup directory
+// cannot be located (for example, when /host/sys/fs/cgroup is unavailable or
+// uses an unexpected layout), this function falls back to scanning
+// /proc/<pid>/cgroup entries matching the pod UID and container ID.
 func folderMounterListPodPids(cgroupDir string, podUid string, containerId string) []int {
 	if cgroupDir != "" {
-		pids := folderMounterReadCgroupProcs(cgroupDir)
-		if len(pids) > 0 {
-			return pids
-		}
+		return folderMounterReadCgroupProcs(cgroupDir)
 	}
 
 	hyphen, underscore := folderMounterPodUidTokens(podUid)
@@ -204,7 +208,7 @@ func folderMounterListPodPids(cgroupDir string, podUid string, containerId strin
 
 func folderMounterFindContainerMountIds(pids []int, mountName string) map[string]struct{} {
 	mountIds := map[string]struct{}{}
-	target := filepath.Join(folderMounterContainerRoot, mountName)
+	target := filepath.Join(FolderMounterContainerMountRoot, mountName)
 	prefix := target + "/"
 
 	for _, pid := range pids {
@@ -227,14 +231,15 @@ func folderMounterFindContainerMountIds(pids []int, mountName string) map[string
 			}
 		}
 		_ = file.Close()
-		if len(mountIds) > 0 {
-			return mountIds
-		}
 	}
 
 	return mountIds
 }
 
+// folderMounterPathMatchesMount reports whether a procfs path refers to target
+// or a descendant path. Linux appends " (deleted)" to /proc/<pid>/fd, cwd,
+// root, and maps entries for unlinked files or directories that still keep a
+// mount busy.
 func folderMounterPathMatchesMount(candidate string, target string, prefix string) bool {
 	trimmed := strings.TrimSuffix(strings.TrimSpace(candidate), " (deleted)")
 	return trimmed == target || strings.HasPrefix(trimmed, prefix)
@@ -309,7 +314,7 @@ func folderMounterInspectMountHolders(pids []int, mountName string) []FolderMoun
 	}
 
 	mountIds := folderMounterFindContainerMountIds(pids, mountName)
-	target := filepath.Join(folderMounterContainerRoot, mountName)
+	target := filepath.Join(FolderMounterContainerMountRoot, mountName)
 	prefix := target + "/"
 	var holders []FolderMounterBusyProcess
 
@@ -391,7 +396,7 @@ func folderMounterEvictMountHolders(
 	containerId string,
 	mountName string,
 ) (int, bool, []FolderMounterBusyProcess) {
-	unfreeze, _ := folderMounterFreezeCgroup(cgroupDir)
+	unfreeze := folderMounterFreezeCgroup(cgroupDir)
 	defer unfreeze()
 
 	pids := folderMounterListPodPids(cgroupDir, podUid, containerId)
@@ -409,7 +414,7 @@ func folderMounterEvictMountHolders(
 	signaled := make([]int, 0, len(holders))
 	for _, holder := range holders {
 		killErr := unix.Kill(holder.Pid, unix.SIGKILL)
-		if killErr == nil || errorsIsEsrch(killErr) {
+		if killErr == nil || errors.Is(killErr, unix.ESRCH) {
 			signaled = append(signaled, holder.Pid)
 		}
 	}
@@ -432,8 +437,4 @@ func folderMounterEvictMountHolders(
 	}
 
 	return len(signaled), false, holders
-}
-
-func errorsIsEsrch(err error) bool {
-	return err == unix.ESRCH
 }

@@ -63,6 +63,15 @@ func ptyHostServerGetOrCreate(
 		return nil, false, errors.New("invalid handle")
 	}
 
+	validatedWorkDir := ""
+	trimmedWorkDir := strings.TrimSpace(requestedWorkDir)
+	if trimmedWorkDir != "" {
+		info, statErr := os.Stat(trimmedWorkDir)
+		if statErr == nil && info.IsDir() {
+			validatedWorkDir = trimmedWorkDir
+		}
+	}
+
 	srv.Mu.Lock()
 	existing, ok := srv.Sessions[handle]
 	if ok {
@@ -77,12 +86,9 @@ func ptyHostServerGetOrCreate(
 	}
 
 	workDir := srv.DefaultWorkDir
-	if requestedWorkDir != "" {
-		info, statErr := os.Stat(requestedWorkDir)
-		if statErr == nil && info.IsDir() {
-			workDir = requestedWorkDir
-		}
-	} else if sourceHandle != "" {
+	if validatedWorkDir != "" {
+		workDir = validatedWorkDir
+	} else if trimmedWorkDir == "" && sourceHandle != "" {
 		sourceSession, hasSource := srv.Sessions[sourceHandle]
 		if hasSource {
 			sourceSession.Mu.Lock()
@@ -326,10 +332,9 @@ func PtyHostServeMuxStream(
 			}
 
 		case orc.TerminalOpEvacuate:
-			evacuated := ptyHostServerEvacuatePath(srv, msg.WorkDir, msg.Force)
+			ptyHostServerEvacuatePath(srv, msg.WorkDir, msg.Force)
 			_ = writeFrame(orc.TerminalControlFrame(frame.ChannelId, orc.TerminalControl{
-				Op:   orc.TerminalOpEvacuateAck,
-				Cols: evacuated,
+				Op: orc.TerminalOpEvacuateAck,
 			}))
 		}
 	}
@@ -587,7 +592,8 @@ func ptyHostPathUnderTarget(cwd string, target string) bool {
 	if cwd == "" || target == "" {
 		return false
 	}
-	cleanCwd := filepath.Clean(cwd)
+	trimmedCwd := strings.TrimSuffix(strings.TrimSpace(cwd), " (deleted)")
+	cleanCwd := filepath.Clean(trimmedCwd)
 	cleanTarget := filepath.Clean(target)
 	return cleanCwd == cleanTarget || strings.HasPrefix(cleanCwd, cleanTarget+"/")
 }
@@ -606,10 +612,10 @@ func ptyHostEvacuateDestination(session *PtyHostSession, target string) string {
 	return "/"
 }
 
-func ptyHostServerEvacuatePath(srv *PtyHostServer, targetPath string, force bool) int {
+func ptyHostServerEvacuatePath(srv *PtyHostServer, targetPath string, force bool) {
 	cleanTarget := filepath.Clean(strings.TrimSpace(targetPath))
 	if cleanTarget == "" || cleanTarget == "." || cleanTarget == "/" {
-		return 0
+		return
 	}
 
 	srv.Mu.Lock()
@@ -648,7 +654,7 @@ func ptyHostServerEvacuatePath(srv *PtyHostServer, targetPath string, force bool
 	}
 
 	if len(evacuated) == 0 {
-		return 0
+		return
 	}
 
 	deadline := time.Now().Add(ptyHostEvacuateWaitTimeout)
@@ -666,15 +672,6 @@ func ptyHostServerEvacuatePath(srv *PtyHostServer, targetPath string, force bool
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-
-	movedCount := 0
-	for _, session := range evacuated {
-		info := PtyHostInspectProcess(session)
-		if !ptyHostPathUnderTarget(info.Cwd, cleanTarget) {
-			movedCount++
-		}
-	}
-	return movedCount
 }
 
 func ptyHostEvacuateCli(args []string) {

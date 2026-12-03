@@ -4,6 +4,7 @@ const (
 	FolderMounterStorageRoot         = "/mnt/storage"
 	FolderMounterStorageReadOnlyRoot = "/mnt/storage-ro"
 	FolderMounterMountsRoot          = "/mnt/folder-mounts"
+	FolderMounterContainerMountRoot  = "/mnt/ucloud"
 	FolderMounterStageRoot           = "/run/ucloud-folder-mounter-stage"
 	FolderMounterCgroupRoot          = "/host/sys/fs/cgroup"
 	FolderMounterReadyFile           = "/tmp/folder-mounter-ready"

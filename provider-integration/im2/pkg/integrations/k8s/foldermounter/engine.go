@@ -171,12 +171,35 @@ func folderMounterAcquireLock() (*os.File, error) {
 	return file, nil
 }
 
+func folderMounterErrorResponse(evicted int, format string, args ...any) FolderMounterResponse {
+	return FolderMounterResponse{
+		Ok:           false,
+		Error:        fmt.Sprintf(format, args...),
+		EvictedCount: evicted,
+	}
+}
+
+func folderMounterPruneStaleDirs(podDir string, desiredByName map[string]FolderMounterMountSpec) {
+	entries, readErr := os.ReadDir(podDir)
+	if readErr != nil {
+		return
+	}
+	for _, dirEntry := range entries {
+		name := dirEntry.Name()
+		if _, wanted := desiredByName[name]; wanted {
+			continue
+		}
+		stalePath := filepath.Join(podDir, name)
+		hasMount, checkErr := folderMounterHasMountsUnder(stalePath)
+		if checkErr == nil && !hasMount {
+			_ = os.Remove(stalePath)
+		}
+	}
+}
+
 func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 	if !folderMounterValidateMountId(request.MountId) {
-		return FolderMounterResponse{
-			Ok:    false,
-			Error: fmt.Sprintf("invalid mount id %q", request.MountId),
-		}
+		return folderMounterErrorResponse(0, "invalid mount id %q", request.MountId)
 	}
 
 	desiredByName := make(map[string]FolderMounterMountSpec, len(request.Mounts))
@@ -190,16 +213,10 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 	verifiedReadOnlyRoot := false
 	for _, spec := range request.Mounts {
 		if !folderMounterValidateMountName(spec.Name) {
-			return FolderMounterResponse{
-				Ok:    false,
-				Error: fmt.Sprintf("invalid mount name %q", spec.Name),
-			}
+			return folderMounterErrorResponse(0, "invalid mount name %q", spec.Name)
 		}
 		if _, duplicate := desiredByName[spec.Name]; duplicate {
-			return FolderMounterResponse{
-				Ok:    false,
-				Error: fmt.Sprintf("duplicate mount name %q", spec.Name),
-			}
+			return folderMounterErrorResponse(0, "duplicate mount name %q", spec.Name)
 		}
 
 		storageRoot := FolderMounterStorageRoot
@@ -207,10 +224,7 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 			if !verifiedReadOnlyRoot {
 				roRootErr := folderMounterVerifyReadOnlyStorageRoot()
 				if roRootErr != nil {
-					return FolderMounterResponse{
-						Ok:    false,
-						Error: fmt.Sprintf("verify read-only storage root: %v", roRootErr),
-					}
+					return folderMounterErrorResponse(0, "verify read-only storage root: %v", roRootErr)
 				}
 				verifiedReadOnlyRoot = true
 			}
@@ -219,10 +233,7 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 
 		sourceFd, err := folderMounterOpenSourceDirFd(storageRoot, spec.AllowedRootSubPath, spec.SubPath)
 		if err != nil {
-			return FolderMounterResponse{
-				Ok:    false,
-				Error: fmt.Sprintf("resolve source for %q: %v", spec.Name, err),
-			}
+			return folderMounterErrorResponse(0, "resolve source for %q: %v", spec.Name, err)
 		}
 		desiredByName[spec.Name] = spec
 		resolvedSourceFds[spec.Name] = sourceFd
@@ -231,18 +242,12 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 	podDir := filepath.Join(FolderMounterMountsRoot, request.MountId)
 	err := os.MkdirAll(podDir, 0755)
 	if err != nil {
-		return FolderMounterResponse{
-			Ok:    false,
-			Error: fmt.Sprintf("create pod mount dir: %v", err),
-		}
+		return folderMounterErrorResponse(0, "create pod mount dir: %v", err)
 	}
 
 	mountEntries, err := folderMounterReadMountInfo()
 	if err != nil {
-		return FolderMounterResponse{
-			Ok:    false,
-			Error: fmt.Sprintf("read mountinfo: %v", err),
-		}
+		return folderMounterErrorResponse(0, "read mountinfo: %v", err)
 	}
 
 	activeByPath := make(map[string]folderMounterMountEntry)
@@ -255,8 +260,21 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 
 	persisted := folderMounterLoadState(request.MountId)
 	nextState := folderMounterPersistedState{
-		Mounts: make(map[string]FolderMounterMountSpec, len(desiredByName)),
+		Mounts: make(map[string]FolderMounterMountSpec, len(persisted.Mounts)+len(desiredByName)),
 	}
+	for name, spec := range persisted.Mounts {
+		if _, stillActive := activeByPath[filepath.Join(podDir, name)]; stillActive {
+			nextState.Mounts[name] = spec
+		}
+	}
+
+	stateDirty := false
+	savedState := false
+	defer func() {
+		if stateDirty && !savedState {
+			_ = folderMounterSaveState(request.MountId, nextState)
+		}
+	}()
 
 	busyMode := request.BusyMode
 	if busyMode == "" {
@@ -285,42 +303,26 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 		evicted, busyMount, requiresKill, unmountErr := folderMounterUnmountEnforced(mountPoint, name, request, busyMode)
 		totalEvicted += evicted
 		if unmountErr != nil {
-			return FolderMounterResponse{
-				Ok:           false,
-				Error:        fmt.Sprintf("unmount %s: %v", mountPoint, unmountErr),
-				EvictedCount: totalEvicted,
-			}
+			return folderMounterErrorResponse(totalEvicted, "unmount %s: %v", mountPoint, unmountErr)
 		}
 		if busyMount != nil {
 			busyMounts = append(busyMounts, *busyMount)
 			if requiresKill {
 				anyRequiresPodKill = true
 			}
-			if busyMode == FolderMounterBusyReject {
-				if prevSpec, hadPrev := persisted.Mounts[name]; hadPrev {
-					nextState.Mounts[name] = prevSpec
-				}
+			if busyMode != FolderMounterBusyReject {
+				delete(nextState.Mounts, name)
+				stateDirty = true
 			}
 			continue
 		}
+		delete(nextState.Mounts, name)
+		stateDirty = true
 		_ = os.Remove(mountPoint)
 		removed = append(removed, name)
 	}
 
-	entries, readErr := os.ReadDir(podDir)
-	if readErr == nil {
-		for _, dirEntry := range entries {
-			name := dirEntry.Name()
-			if _, wanted := desiredByName[name]; wanted {
-				continue
-			}
-			stalePath := filepath.Join(podDir, name)
-			hasMount, checkErr := folderMounterHasMountsUnder(stalePath)
-			if checkErr == nil && !hasMount {
-				_ = os.Remove(stalePath)
-			}
-		}
-	}
+	folderMounterPruneStaleDirs(podDir, desiredByName)
 
 	var mounted []string
 	desiredNames := make([]string, 0, len(desiredByName))
@@ -354,66 +356,53 @@ func folderMounterSync(request FolderMounterRequest) FolderMounterResponse {
 					continue
 				}
 				if strictErr != nil {
-					return FolderMounterResponse{
-						Ok:           false,
-						Error:        fmt.Sprintf("unmount upgraded target %s: %v", targetPath, strictErr),
-						EvictedCount: totalEvicted,
-					}
+					return folderMounterErrorResponse(totalEvicted, "unmount upgraded target %s: %v", targetPath, strictErr)
 				}
+				delete(nextState.Mounts, name)
+				stateDirty = true
 			} else {
 				evicted, busyMount, requiresKill, unmountErr := folderMounterUnmountEnforced(targetPath, name, request, busyMode)
 				totalEvicted += evicted
 				if unmountErr != nil {
-					return FolderMounterResponse{
-						Ok:           false,
-						Error:        fmt.Sprintf("unmount replaced target %s: %v", targetPath, unmountErr),
-						EvictedCount: totalEvicted,
-					}
+					return folderMounterErrorResponse(totalEvicted, "unmount replaced target %s: %v", targetPath, unmountErr)
 				}
 				if busyMount != nil {
 					busyMounts = append(busyMounts, *busyMount)
 					if requiresKill {
 						anyRequiresPodKill = true
 					}
-					if hadPrev {
-						nextState.Mounts[name] = prevSpec
+					if busyMode != FolderMounterBusyReject {
+						delete(nextState.Mounts, name)
+						stateDirty = true
 					}
 					continue
 				}
+				delete(nextState.Mounts, name)
+				stateDirty = true
 			}
 		}
 
 		targetFd, targetFdErr := folderMounterOpenTargetDirFd(podDir, name)
 		if targetFdErr != nil {
-			return FolderMounterResponse{
-				Ok:           false,
-				Error:        fmt.Sprintf("prepare target dir %s: %v", targetPath, targetFdErr),
-				EvictedCount: totalEvicted,
-			}
+			return folderMounterErrorResponse(totalEvicted, "prepare target dir %s: %v", targetPath, targetFdErr)
 		}
 
 		bindErr := folderMounterBindMount(sourceFd, targetFd, targetPath, spec.ReadOnly)
 		_ = unix.Close(targetFd)
 		if bindErr != nil {
-			return FolderMounterResponse{
-				Ok:           false,
-				Error:        fmt.Sprintf("bind mount %s: %v", name, bindErr),
-				EvictedCount: totalEvicted,
-			}
+			return folderMounterErrorResponse(totalEvicted, "bind mount %s: %v", name, bindErr)
 		}
 
 		nextState.Mounts[name] = spec
+		stateDirty = true
 		mounted = append(mounted, name)
 	}
 
 	saveErr := folderMounterSaveState(request.MountId, nextState)
 	if saveErr != nil {
-		return FolderMounterResponse{
-			Ok:           false,
-			Error:        fmt.Sprintf("save mount state: %v", saveErr),
-			EvictedCount: totalEvicted,
-		}
+		return folderMounterErrorResponse(totalEvicted, "save mount state: %v", saveErr)
 	}
+	savedState = true
 
 	if len(busyMounts) > 0 {
 		return FolderMounterResponse{
@@ -492,7 +481,7 @@ func folderMounterGc(request FolderMounterRequest) FolderMounterResponse {
 		}
 
 		info, statErr := entry.Info()
-		if statErr == nil && info.ModTime().After(cutoff) {
+		if statErr != nil || info.ModTime().After(cutoff) {
 			continue
 		}
 
@@ -538,8 +527,9 @@ func folderMounterCleanupMountId(mountId string) error {
 }
 
 func folderMounterBindMount(sourceFd int, targetFd int, target string, readOnly bool) error {
-	treeFd, openErr := unix.OpenTree(sourceFd, "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
-	if openErr == nil {
+	attachedByNewApi := false
+	treeFd, modernErr := unix.OpenTree(sourceFd, "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
+	if modernErr == nil {
 		defer func() {
 			_ = unix.Close(treeFd)
 		}()
@@ -552,37 +542,69 @@ func folderMounterBindMount(sourceFd int, targetFd int, target string, readOnly 
 			Attr_set: attrSet,
 		}
 
-		setattrErr := unix.MountSetattr(treeFd, "", unix.AT_EMPTY_PATH, &attr)
-		if setattrErr == nil {
-			moveErr := unix.MoveMount(treeFd, "", targetFd, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
-			if moveErr == nil {
-				verifyErr := folderMounterVerifyMountFlags(target, readOnly)
-				if verifyErr != nil {
-					_ = unix.Unmount(target, unix.MNT_DETACH)
-					return verifyErr
-				}
-				return nil
+		modernErr = unix.MountSetattr(treeFd, "", unix.AT_EMPTY_PATH, &attr)
+		if modernErr == nil {
+			modernErr = unix.MoveMount(treeFd, "", targetFd, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
+			if modernErr == nil {
+				attachedByNewApi = true
 			}
-			isUnsupported := errors.Is(moveErr, unix.ENOSYS) || errors.Is(moveErr, unix.EINVAL) || errors.Is(moveErr, unix.EOPNOTSUPP)
-			if !isUnsupported {
-				return moveErr
-			}
-		} else {
-			isUnsupported := errors.Is(setattrErr, unix.ENOSYS) || errors.Is(setattrErr, unix.EINVAL) || errors.Is(setattrErr, unix.EOPNOTSUPP)
-			if !isUnsupported {
-				return setattrErr
-			}
-		}
-	} else {
-		isUnsupported := errors.Is(openErr, unix.ENOSYS) || errors.Is(openErr, unix.EINVAL) || errors.Is(openErr, unix.EOPNOTSUPP)
-		if !isUnsupported {
-			return openErr
 		}
 	}
 
-	stageErr := folderMounterBindMountViaStage(sourceFd, targetFd, readOnly)
-	if stageErr != nil {
-		return stageErr
+	if !attachedByNewApi {
+		modernApiUnsupported := errors.Is(modernErr, unix.ENOSYS) || errors.Is(modernErr, unix.EINVAL) || errors.Is(modernErr, unix.EOPNOTSUPP)
+		if !modernApiUnsupported {
+			return modernErr
+		}
+
+		stageRootErr := folderMounterEnsureStageRoot()
+		if stageRootErr != nil {
+			return stageRootErr
+		}
+
+		stageDir, mkdirErr := os.MkdirTemp(FolderMounterStageRoot, "stage-")
+		if mkdirErr != nil {
+			return fmt.Errorf("create stage dir: %w", mkdirErr)
+		}
+		moved := false
+		defer func() {
+			if !moved {
+				_ = unix.Unmount(stageDir, unix.MNT_DETACH)
+			}
+			_ = os.Remove(stageDir)
+		}()
+
+		sourceFdPath := fmt.Sprintf("/proc/self/fd/%d", sourceFd)
+		bindErr := unix.Mount(sourceFdPath, stageDir, "", unix.MS_BIND, "")
+		if bindErr != nil {
+			return bindErr
+		}
+
+		privErr := unix.Mount("", stageDir, "", unix.MS_PRIVATE, "")
+		if privErr != nil {
+			return fmt.Errorf("make staged mount private: %w", privErr)
+		}
+
+		remountFlags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NOSUID | unix.MS_NODEV)
+		if readOnly {
+			remountFlags |= unix.MS_RDONLY
+		}
+		remountErr := unix.Mount("", stageDir, "", remountFlags, "")
+		if remountErr != nil {
+			return remountErr
+		}
+
+		preMoveVerifyErr := folderMounterVerifyMountFlags(stageDir, readOnly)
+		if preMoveVerifyErr != nil {
+			return preMoveVerifyErr
+		}
+
+		targetFdPath := fmt.Sprintf("/proc/self/fd/%d", targetFd)
+		moveErr := unix.Mount(stageDir, targetFdPath, "", unix.MS_MOVE, "")
+		if moveErr != nil {
+			return moveErr
+		}
+		moved = true
 	}
 
 	verifyErr := folderMounterVerifyMountFlags(target, readOnly)
@@ -590,54 +612,6 @@ func folderMounterBindMount(sourceFd int, targetFd int, target string, readOnly 
 		_ = unix.Unmount(target, unix.MNT_DETACH)
 		return verifyErr
 	}
-	return nil
-}
-
-func folderMounterBindMountViaStage(sourceFd int, targetFd int, readOnly bool) error {
-	stageRootErr := folderMounterEnsureStageRoot()
-	if stageRootErr != nil {
-		return stageRootErr
-	}
-
-	stageDir, mkdirErr := os.MkdirTemp(FolderMounterStageRoot, "stage-")
-	if mkdirErr != nil {
-		return fmt.Errorf("create stage dir: %w", mkdirErr)
-	}
-	moved := false
-	defer func() {
-		if !moved {
-			_ = unix.Unmount(stageDir, unix.MNT_DETACH)
-		}
-		_ = os.Remove(stageDir)
-	}()
-
-	sourceFdPath := fmt.Sprintf("/proc/self/fd/%d", sourceFd)
-	bindErr := unix.Mount(sourceFdPath, stageDir, "", unix.MS_BIND, "")
-	if bindErr != nil {
-		return bindErr
-	}
-
-	privErr := unix.Mount("", stageDir, "", unix.MS_PRIVATE, "")
-	if privErr != nil {
-		return fmt.Errorf("make staged mount private: %w", privErr)
-	}
-
-	remountErr := folderMounterRemountFlags(stageDir, readOnly)
-	if remountErr != nil {
-		return remountErr
-	}
-
-	preMoveVerifyErr := folderMounterVerifyMountFlags(stageDir, readOnly)
-	if preMoveVerifyErr != nil {
-		return preMoveVerifyErr
-	}
-
-	targetFdPath := fmt.Sprintf("/proc/self/fd/%d", targetFd)
-	moveErr := unix.Mount(stageDir, targetFdPath, "", unix.MS_MOVE, "")
-	if moveErr != nil {
-		return moveErr
-	}
-	moved = true
 	return nil
 }
 
@@ -651,6 +625,10 @@ func folderMounterEnsureStageRoot() error {
 	if err != nil {
 		return err
 	}
+	if found && entry.FsType == "tmpfs" && !entry.Shared {
+		return nil
+	}
+
 	if !found || entry.FsType != "tmpfs" {
 		mountErr := unix.Mount(
 			"tmpfs",
@@ -733,14 +711,6 @@ func folderMounterFindMountEntry(mountPoint string) (folderMounterMountEntry, bo
 		}
 	}
 	return matched, found, nil
-}
-
-func folderMounterRemountFlags(target string, readOnly bool) error {
-	flags := uintptr(unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NOSUID | unix.MS_NODEV)
-	if readOnly {
-		flags |= unix.MS_RDONLY
-	}
-	return unix.Mount("", target, "", flags, "")
 }
 
 func folderMounterUnmountSubtreeWithFlags(rootPath string, flags int) error {
