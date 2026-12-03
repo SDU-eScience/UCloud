@@ -30,8 +30,6 @@ type FolderRowItem =
     | {kind: "mounted"; key: string; mount: FileResource; dynamic: boolean}
     | {kind: "attach"; key: "attach"};
 
-type StatusBanner = {kind: "info" | "error"; text: string};
-
 function normalizeUCloudPath(path: string): string {
     const trimmed = removeTrailingSlash(path.trim());
     if (!trimmed) return "/";
@@ -181,12 +179,13 @@ export function TerminalFoldersModal({
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [busy, setBusy] = useState(false);
     const [copiedKey, setCopiedKey] = useState<{key: string; text: string} | null>(null);
-    const [statusBanner, setStatusBanner] = useState<StatusBanner | null>(null);
+    const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [pickingFolder, setPickingFolder] = useState(false);
 
     const sheetRef = useRef<HTMLDivElement | null>(null);
     const rowRefs = useRef(new Map<string, HTMLDivElement>());
     const pendingGRef = useRef<number>(0);
+    const loadRequestIdRef = useRef<number>(0);
 
     const focusSheet = useCallback(() => {
         window.requestAnimationFrame(() => sheetRef.current?.focus());
@@ -194,8 +193,9 @@ export function TerminalFoldersModal({
 
     const loadJob = useCallback(async () => {
         if (!jobId) return;
+        const requestId = ++loadRequestIdRef.current;
         setLoading(true);
-        setStatusBanner(null);
+        setErrorMessage(null);
         try {
             const retrieved = await callAPI(JobsApi.retrieve({
                 id: jobId,
@@ -204,27 +204,32 @@ export function TerminalFoldersModal({
                 includeSupport: true,
                 includeProduct: true,
             }));
+            if (loadRequestIdRef.current !== requestId) return;
             setJob(retrieved);
         } catch (error) {
+            if (loadRequestIdRef.current !== requestId) return;
             setJob(null);
-            setStatusBanner({
-                kind: "error",
-                text: errorMessageOrDefault(error, "Could not load folders for this session."),
-            });
+            setErrorMessage(errorMessageOrDefault(error, "Could not load folders for this session."));
         } finally {
-            setLoading(false);
+            if (loadRequestIdRef.current === requestId) {
+                setLoading(false);
+            }
         }
     }, [jobId]);
 
     useEffect(() => {
+        loadRequestIdRef.current++;
         setJob(null);
     }, [jobId]);
 
     useEffect(() => {
-        if (!open) return;
+        if (!open) {
+            loadRequestIdRef.current++;
+            return;
+        }
         setSelectedIndex(0);
         setCopiedKey(null);
-        setStatusBanner(null);
+        setErrorMessage(null);
         setPickingFolder(false);
         pendingGRef.current = 0;
         focusSheet();
@@ -240,12 +245,6 @@ export function TerminalFoldersModal({
         const timer = window.setTimeout(() => setCopiedKey(null), 1600);
         return () => window.clearTimeout(timer);
     }, [copiedKey]);
-
-    useEffect(() => {
-        if (!statusBanner || statusBanner.kind === "error") return;
-        const timer = window.setTimeout(() => setStatusBanner(null), 3200);
-        return () => window.clearTimeout(timer);
-    }, [statusBanner]);
 
     const dynamicMounts = useMemo(() => extractFolders(job, true), [job]);
     const launchMounts = useMemo(() => extractFolders(job, false), [job]);
@@ -352,7 +351,7 @@ export function TerminalFoldersModal({
         if (!jobId || busy) return;
         const normalized = normalizeUCloudPath(ucloudPath);
         setBusy(true);
-        setStatusBanner(null);
+        setErrorMessage(null);
         try {
             const attached = await callAPI(JobsApi.attachResource({
                 jobId,
@@ -385,10 +384,7 @@ export function TerminalFoldersModal({
                 await loadJob();
             }
         } catch (error) {
-            setStatusBanner({
-                kind: "error",
-                text: errorMessageOrDefault(error, "Could not attach folder."),
-            });
+            setErrorMessage(errorMessageOrDefault(error, "Could not attach folder."));
         } finally {
             setBusy(false);
             focusSheet();
@@ -399,7 +395,7 @@ export function TerminalFoldersModal({
         if (!jobId || busy) return;
         const normalized = normalizeUCloudPath(mount.path);
         setBusy(true);
-        setStatusBanner(null);
+        setErrorMessage(null);
         try {
             await callAPI(JobsApi.detachResource({
                 jobId,
@@ -422,10 +418,7 @@ export function TerminalFoldersModal({
                 };
             });
         } catch (error) {
-            setStatusBanner({
-                kind: "error",
-                text: errorMessageOrDefault(error, "Could not detach folder."),
-            });
+            setErrorMessage(errorMessageOrDefault(error, "Could not detach folder."));
         } finally {
             setBusy(false);
             focusSheet();
@@ -525,7 +518,7 @@ export function TerminalFoldersModal({
                     event.preventDefault();
                     event.stopPropagation();
                     moveBy(-5);
-                } else if (key === "o" || key === "O") {
+                } else if ((key === "o" || key === "O") && canMutate) {
                     event.preventDefault();
                     event.stopPropagation();
                     openFileSelector();
@@ -578,11 +571,11 @@ export function TerminalFoldersModal({
                 event.preventDefault();
                 event.stopPropagation();
                 copyRowPath(activeRow);
-            } else if ((key === "d" || key === "x" || key === "Delete" || key === "Backspace") && activeRow?.kind === "mounted" && activeRow.dynamic) {
+            } else if ((key === "d" || key === "x" || key === "Delete" || key === "Backspace") && canMutate && activeRow?.kind === "mounted" && activeRow.dynamic) {
                 event.preventDefault();
                 event.stopPropagation();
                 void detachMount(activeRow.mount);
-            } else if (key === "a" || key === "o" || key === "+") {
+            } else if ((key === "a" || key === "o" || key === "+") && canMutate) {
                 event.preventDefault();
                 event.stopPropagation();
                 openFileSelector();
@@ -609,6 +602,7 @@ export function TerminalFoldersModal({
     }, [
         activateSelected,
         activeRow,
+        canMutate,
         copyRowPath,
         detachMount,
         loadJob,
@@ -676,9 +670,9 @@ export function TerminalFoldersModal({
                 <span>{supportStatus.reason}</span>
             </div> : null}
 
-            {statusBanner ? <div className={`sheet-banner ${statusBanner.kind}`} role={statusBanner.kind === "error" ? "alert" : "status"}>
-                <Icon name={statusBanner.kind === "error" ? "heroExclamationTriangle" : "heroInformationCircle"} size={14} />
-                <span>{statusBanner.text}</span>
+            {errorMessage ? <div className="sheet-banner error" role="alert">
+                <Icon name="heroExclamationTriangle" size={14} />
+                <span>{errorMessage}</span>
             </div> : null}
 
             <div className="sheet-body" role="listbox" aria-label="Folders">

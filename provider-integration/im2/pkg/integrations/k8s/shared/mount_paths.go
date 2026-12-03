@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"ucloud.dk/pkg/controller"
+	"ucloud.dk/pkg/integrations/k8s/foldermounter"
 	orc "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
@@ -45,7 +46,7 @@ func ResolveJobMounts(job *orc.Job) ([]ResolvedJobMount, bool) {
 		var config IntegratedSandboxConfig
 		unmarshalErr := json.Unmarshal(iapp.Value.Configuration, &config)
 		if unmarshalErr == nil {
-			mountBaseDir = "/mnt/ucloud"
+			mountBaseDir = foldermounter.FolderMounterContainerMountRoot
 			for _, folder := range config.Folders {
 				driveId, ok := orc.DriveIdFromUCloudPath(folder)
 				if !ok {

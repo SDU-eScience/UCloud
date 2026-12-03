@@ -664,28 +664,58 @@ func terminalSessionAppendTabInDb(
 		clampedRank = 0
 	}
 
-	oldState := terminalSessionDecodeState(existing.State)
-	var tabs []map[string]any
-	_ = json.Unmarshal(oldState.Tabs, &tabs)
-
-	tabId, newTab := terminalSessionBuildTabMap(len(tabs)+1, clampedRank, job.Specification.Replicas, requestedTabTitle, workDir)
-	tabs = append(tabs, newTab)
-	tabsBytes, marshalErr := json.Marshal(tabs)
-	if marshalErr != nil {
-		return terminalSessionRow{}, util.HttpErr(http.StatusInternalServerError, "failed to encode terminal tabs")
-	}
-
-	encodedState, marshalErr := json.Marshal(terminalSessionState{
-		ActiveTabId: tabId,
-		Tabs:        tabsBytes,
-	})
-	if marshalErr != nil {
-		return terminalSessionRow{}, util.HttpErr(http.StatusInternalServerError, "failed to encode terminal session")
-	}
-
 	var updatedRow terminalSessionRow
-	var ok bool
+	var txErr *util.HttpError
 	db.NewTx0(func(tx *db.Transaction) {
+		currentRow, found := db.Get[terminalSessionRow](
+			tx,
+			`
+				select
+					id,
+					job_id,
+					provider_id,
+					created_by,
+					title,
+					revision,
+					state,
+					created_at,
+					updated_at,
+					last_accessed_at
+				from terminal.sessions
+				where id = :id
+				for update
+			`,
+			db.Params{
+				"id": existing.Id,
+			},
+		)
+		if !found {
+			txErr = util.HttpErr(http.StatusNotFound, "terminal session not found")
+			return
+		}
+
+		oldState := terminalSessionDecodeState(currentRow.State)
+		var tabs []map[string]any
+		_ = json.Unmarshal(oldState.Tabs, &tabs)
+
+		tabId, newTab := terminalSessionBuildTabMap(len(tabs)+1, clampedRank, job.Specification.Replicas, requestedTabTitle, workDir)
+		tabs = append(tabs, newTab)
+		tabsBytes, marshalErr := json.Marshal(tabs)
+		if marshalErr != nil {
+			txErr = util.HttpErr(http.StatusInternalServerError, "failed to encode terminal tabs")
+			return
+		}
+
+		encodedState, marshalErr := json.Marshal(terminalSessionState{
+			ActiveTabId: tabId,
+			Tabs:        tabsBytes,
+		})
+		if marshalErr != nil {
+			txErr = util.HttpErr(http.StatusInternalServerError, "failed to encode terminal session")
+			return
+		}
+
+		var ok bool
 		updatedRow, ok = db.Get[terminalSessionRow](
 			tx,
 			`
@@ -695,8 +725,7 @@ func terminalSessionAppendTabInDb(
 					revision = revision + 1,
 					updated_at = now(),
 					last_accessed_at = now()
-				where
-					id = :id
+				where id = :id
 				returning
 					id,
 					job_id,
@@ -710,13 +739,16 @@ func terminalSessionAppendTabInDb(
 					last_accessed_at
 			`,
 			db.Params{
-				"id":    existing.Id,
+				"id":    currentRow.Id,
 				"state": encodedState,
 			},
 		)
+		if !ok {
+			txErr = util.HttpErr(http.StatusNotFound, "terminal session not found")
+		}
 	})
-	if !ok {
-		return terminalSessionRow{}, util.HttpErr(http.StatusNotFound, "terminal session not found")
+	if txErr != nil {
+		return terminalSessionRow{}, txErr
 	}
 	return updatedRow, nil
 }

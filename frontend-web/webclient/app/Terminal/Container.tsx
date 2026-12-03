@@ -71,6 +71,7 @@ import {createTabCloseOperations, startPointerDrag} from "@/Terminal/Shared";
 import {TerminalSettingsModal} from "@/Terminal/SettingsModal";
 import {TerminalFoldersModal} from "@/Terminal/TerminalFoldersModal";
 import {
+    formatKeyComboString,
     matchesKeyCombo,
     resolveTerminalShortcuts,
     useTerminalSettings,
@@ -420,6 +421,14 @@ export const TerminalContainer: React.FunctionComponent = () => {
         return conn;
     }, []);
 
+    const cleanupV2PaneConn = useCallback((paneId: string) => {
+        const conn = v2PaneConnRef.current.get(paneId);
+        if (conn?.resizeTimer !== undefined) {
+            window.clearTimeout(conn.resizeTimer);
+        }
+        v2PaneConnRef.current.delete(paneId);
+    }, []);
+
     const syncSessionPanes = useCallback((sessionId: string) => {
         const ws = v2WsBySessionRef.current.get(sessionId);
         if (!ws || !ws.connected) return;
@@ -512,8 +521,21 @@ export const TerminalContainer: React.FunctionComponent = () => {
                 addTab: true,
                 title: title || undefined,
             }));
-            if (cancelledPendingFolderTabsRef.current.delete(pendingId)) return;
             const targetTab = detail.tabs.find(t => t.id === detail.activeTabId) ?? detail.tabs[detail.tabs.length - 1];
+            if (cancelledPendingFolderTabsRef.current.delete(pendingId)) {
+                if (targetTab) {
+                    const remainingTabs = detail.tabs.filter(t => t.id !== targetTab.id);
+                    const nextActiveTabId = remainingTabs[remainingTabs.length - 1]?.id ?? "";
+                    void callAPI(terminalSessionsApi.save({
+                        sessionId: detail.id,
+                        revision: detail.revision,
+                        title: detail.title,
+                        activeTabId: nextActiveTabId,
+                        tabs: remainingTabs,
+                    })).catch(() => {});
+                }
+                return;
+            }
             const targetPane = targetTab?.panes?.[targetTab.panes.length - 1];
 
             const nextSessions = v2SessionsRef.current.some(s => s.id === detail.id)
@@ -669,6 +691,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                             if (!current) return;
                             const tab = current.tabs.find(t => t.panes.some(p => p.id === event.paneId));
                             if (!tab) return;
+                            cleanupV2PaneConn(event.paneId);
                             removeTerminalProcMetaCache(Client.activeUsername, event.paneId);
                             const updatedTab = removePaneFromTab(tab, event.paneId);
                             const nextTabs = updatedTab ? current.tabs.map(t => t.id === tab.id ? updatedTab : t) : current.tabs.filter(t => t.id !== tab.id);
@@ -704,12 +727,16 @@ export const TerminalContainer: React.FunctionComponent = () => {
         return () => {
             disposed = true;
         };
-    }, [getV2PaneConn, onTerminalWorkspacePage, persistV2Session, syncSessionPanes, terminalV2Enabled, v2ReconnectNonceBySession, v2SessionIdsKey]);
+    }, [cleanupV2PaneConn, getV2PaneConn, onTerminalWorkspacePage, persistV2Session, syncSessionPanes, terminalV2Enabled, v2ReconnectNonceBySession, v2SessionIdsKey]);
 
     useEffect(() => {
         return () => {
             for (const ws of v2WsBySessionRef.current.values()) ws.close();
             v2WsBySessionRef.current.clear();
+            for (const conn of v2PaneConnRef.current.values()) {
+                if (conn.resizeTimer !== undefined) window.clearTimeout(conn.resizeTimer);
+            }
+            v2PaneConnRef.current.clear();
         };
     }, []);
 
@@ -796,37 +823,6 @@ export const TerminalContainer: React.FunctionComponent = () => {
         syncSessionPanes,
         terminalV2Enabled,
     ]);
-
-    useEffect(() => {
-        if (onTerminalWorkspacePage) return;
-
-        const listener = (e: KeyboardEvent) => {
-            if (document.querySelector("[data-terminal-workspace]") !== null) return;
-            if (!e.ctrlKey && !e.metaKey) return;
-
-            if (isNewTerminalShortcut(e)) {
-                e.preventDefault();
-                e.stopPropagation();
-                void createNewTerminal();
-                return;
-            }
-
-            if (e.code === "Backquote" && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                e.stopPropagation();
-                if (totalTabsCount === 0) {
-                    void createNewTerminal();
-                } else {
-                    if (!state.open) dispatch(terminalOpen());
-                    focusActiveTerminal();
-                }
-                return;
-            }
-        };
-
-        window.addEventListener("keydown", listener, true);
-        return () => window.removeEventListener("keydown", listener, true);
-    }, [createNewTerminal, dispatch, focusActiveTerminal, onTerminalWorkspacePage, state.open, totalTabsCount]);
 
     const onDragStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
         if (!state.open || event.button !== 0) return;
@@ -923,7 +919,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
             const ws = v2WsBySessionRef.current.get(sessionId);
             for (const paneId of paneIds) {
                 ws?.shutdownPane(paneId);
-                v2PaneConnRef.current.delete(paneId);
+                cleanupV2PaneConn(paneId);
                 removeTerminalProcMetaCache(Client.activeUsername, paneId);
             }
             const paneIdSet = new Set(paneIds);
@@ -948,7 +944,65 @@ export const TerminalContainer: React.FunctionComponent = () => {
         for (const idx of legacyIndicesToClose) {
             dispatch(terminalCloseTab({tabIdx: idx}));
         }
-    }, [dispatch, legacyTabs, persistV2Session, v2PaneEntries, v2PendingFolderTabs]);
+    }, [cleanupV2PaneConn, dispatch, legacyTabs, persistV2Session, v2PaneEntries, v2PendingFolderTabs]);
+
+    useEffect(() => {
+        if (onTerminalWorkspacePage) return;
+
+        const listener = (e: KeyboardEvent) => {
+            if (document.querySelector("[data-terminal-workspace]") !== null) return;
+            if (settingsOpen || foldersOpen) return;
+
+            const drawerHasFocus = Boolean(terminalRoot.current && document.activeElement && terminalRoot.current.contains(document.activeElement));
+            if (state.open && effectiveActiveDrawerId && drawerHasFocus) {
+                const matchesClose = resolvedShortcuts.closePane.some(combo => matchesKeyCombo(e, combo)) ||
+                    resolvedShortcuts.closeTab.some(combo => matchesKeyCombo(e, combo));
+                if (matchesClose) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) closeDrawerIds([effectiveActiveDrawerId]);
+                    return;
+                }
+            }
+
+            if (!e.ctrlKey && !e.metaKey) return;
+
+            if (isNewTerminalShortcut(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                void createNewTerminal();
+                return;
+            }
+
+            if (e.code === "Backquote" && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (totalTabsCount === 0) {
+                    void createNewTerminal();
+                } else {
+                    if (!state.open) dispatch(terminalOpen());
+                    focusActiveTerminal();
+                }
+                return;
+            }
+        };
+
+        window.addEventListener("keydown", listener, true);
+        return () => window.removeEventListener("keydown", listener, true);
+    }, [
+        closeDrawerIds,
+        createNewTerminal,
+        dispatch,
+        effectiveActiveDrawerId,
+        focusActiveTerminal,
+        foldersOpen,
+        onTerminalWorkspacePage,
+        resolvedShortcuts.closePane,
+        resolvedShortcuts.closeTab,
+        settingsOpen,
+        state.open,
+        totalTabsCount,
+    ]);
 
     const activateDrawerId = useCallback((drawerId: string) => {
         setActiveDrawerId(drawerId);
@@ -1023,8 +1077,16 @@ export const TerminalContainer: React.FunctionComponent = () => {
             setSearchDrawerId(effectiveActiveDrawerId);
             return true;
         }
+        const matchesClose = resolvedShortcuts.closePane.some(combo => matchesKeyCombo(event, combo)) ||
+            resolvedShortcuts.closeTab.some(combo => matchesKeyCombo(event, combo));
+        if (matchesClose && effectiveActiveDrawerId) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) closeDrawerIds([effectiveActiveDrawerId]);
+            return true;
+        }
         return false;
-    }, [effectiveActiveDrawerId, resolvedShortcuts.search]);
+    }, [closeDrawerIds, effectiveActiveDrawerId, resolvedShortcuts.closePane, resolvedShortcuts.closeTab, resolvedShortcuts.search]);
 
     const handleV2RegisterHandle = useCallback((paneId: string, handle: TerminalEngineHandle | null) => {
         if (handle) v2HandlesRef.current.set(paneId, handle);
@@ -1081,7 +1143,13 @@ export const TerminalContainer: React.FunctionComponent = () => {
 
     const tabStripItems = useMemo<TabStripItem[]>(() => {
         const items: TabStripItem[] = [];
-        const closeShortcut = createKeyboardShortcut("W", ["ctrl", "alt"]);
+        const closeShortcut = formatKeyComboString(
+            resolvedShortcuts.closePane[0] ??
+            resolvedShortcuts.closePane[1] ??
+            resolvedShortcuts.closeTab[0] ??
+            resolvedShortcuts.closeTab[1]
+        );
+        const activeCloseTooltip = closeShortcut ? `Close tab (${closeShortcut})` : "Close tab";
 
         for (const entry of v2PaneEntries) {
             const {drawerId, session, tab, pane, paneIndex, paneCount} = entry;
@@ -1106,7 +1174,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                     {hasActivity ? <span className="drawer-activity-dot" /> : null}
                 </span>,
                 closeLabel: `Close ${primaryTitle}`,
-                closeTooltip: drawerId === effectiveActiveDrawerId ? `Close tab (${closeShortcut})` : "Close tab",
+                closeTooltip: drawerId === effectiveActiveDrawerId ? activeCloseTooltip : "Close tab",
             });
         }
 
@@ -1137,7 +1205,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                     {statusClass ? <span className={`drawer-status-dot ${statusClass}`} /> : null}
                 </span>,
                 closeLabel: `Close ${tab.title}`,
-                closeTooltip: drawerId === effectiveActiveDrawerId ? `Close tab (${closeShortcut})` : "Close tab",
+                closeTooltip: drawerId === effectiveActiveDrawerId ? activeCloseTooltip : "Close tab",
             });
         }
 
@@ -1163,6 +1231,8 @@ export const TerminalContainer: React.FunctionComponent = () => {
         effectiveActiveDrawerId,
         legacyConnById,
         legacyTabs,
+        resolvedShortcuts.closePane,
+        resolvedShortcuts.closeTab,
         v2ActivityByPane,
         v2ConnStateBySession,
         v2OscTitleByPane,

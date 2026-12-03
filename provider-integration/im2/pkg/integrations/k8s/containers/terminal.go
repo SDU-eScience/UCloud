@@ -73,25 +73,9 @@ func handleShellNoRetry(session *controller.ShellSession, cols int, rows int, is
 			return false
 		}
 
-		targetFolder = filepath.Clean("/" + strings.TrimLeft(session.Folder, "/"))
+		targetFolder = folderMounterCleanPath(session.Folder)
 		owner := orc.ResourceOwner{CreatedBy: session.UCloudUsername}
-		foldersToAdd := []string{targetFolder}
-
-		existingConfig := controller.IAppRetrieveConfiguration(integratedTerminalAppName, owner)
-		if existingConfig.Present {
-			var parsed integratedSandboxConfig
-			unmarshalErr := json.Unmarshal(existingConfig.Value.Configuration, &parsed)
-			if unmarshalErr == nil {
-				for _, existing := range parsed.Folders {
-					cleanExisting := filepath.Clean("/" + strings.TrimLeft(existing, "/"))
-					isCovered := targetFolder == cleanExisting || strings.HasPrefix(targetFolder, cleanExisting+"/")
-					if isCovered {
-						foldersToAdd = nil
-						break
-					}
-				}
-			}
-		}
+		foldersToAdd := containersFoldersToAddForFolderShell(owner, targetFolder)
 
 		var err *util.HttpError
 		sandbox, err = shared.TerminalOpen(owner, foldersToAdd)
@@ -387,6 +371,24 @@ func containersOpenTerminalFallback(sandbox *shared.TerminalSandbox) (*controlle
 	}, nil
 }
 
+func containersFoldersToAddForFolderShell(owner orc.ResourceOwner, targetFolder string) []string {
+	existingConfig := controller.IAppRetrieveConfiguration(integratedTerminalAppName, owner)
+	if existingConfig.Present {
+		var parsed integratedSandboxConfig
+		unmarshalErr := json.Unmarshal(existingConfig.Value.Configuration, &parsed)
+		if unmarshalErr == nil {
+			for _, existing := range parsed.Folders {
+				cleanExisting := folderMounterCleanPath(existing)
+				isCovered := targetFolder == cleanExisting || strings.HasPrefix(targetFolder, cleanExisting+"/")
+				if isCovered {
+					return nil
+				}
+			}
+		}
+	}
+	return []string{targetFolder}
+}
+
 func containersOpenFolderTerminal(
 	ctx context.Context,
 	owner orc.ResourceOwner,
@@ -399,24 +401,8 @@ func containersOpenFolderTerminal(
 		return orc.TerminalSessionProviderOpenFolderResponse{}, util.UserHttpError("Folder shells are not supported for sensitive projects.")
 	}
 
-	targetFolder := filepath.Clean("/" + strings.TrimLeft(folder, "/"))
-	foldersToAdd := []string{targetFolder}
-
-	existingConfig := controller.IAppRetrieveConfiguration(integratedTerminalAppName, owner)
-	if existingConfig.Present {
-		var parsed integratedSandboxConfig
-		unmarshalErr := json.Unmarshal(existingConfig.Value.Configuration, &parsed)
-		if unmarshalErr == nil {
-			for _, existing := range parsed.Folders {
-				cleanExisting := filepath.Clean("/" + strings.TrimLeft(existing, "/"))
-				isCovered := targetFolder == cleanExisting || strings.HasPrefix(targetFolder, cleanExisting+"/")
-				if isCovered {
-					foldersToAdd = nil
-					break
-				}
-			}
-		}
-	}
+	targetFolder := folderMounterCleanPath(folder)
+	foldersToAdd := containersFoldersToAddForFolderShell(owner, targetFolder)
 
 	sandbox, err := shared.TerminalOpen(owner, foldersToAdd)
 	if err != nil {
@@ -467,7 +453,7 @@ func containersOpenFolderTerminal(
 	if useDynamicFolderMounts {
 		resolution := folderMounterResolveDesiredMounts(sandbox.Owner, sandbox.Folders)
 		folderMounterSyncFolderShellJobResources(sandbox.JobId, resolution.Mounts)
-		resolvedPath, ok := folderMounterResolveContainerPathForFolder(sandbox.Owner, sandbox.Folders, targetFolder)
+		resolvedPath, ok := folderMounterMatchContainerPath(resolution.Mounts, targetFolder)
 		if ok {
 			workDir = resolvedPath
 		}
@@ -532,7 +518,7 @@ func containersWaitForIntegratedTerminalReady(ctx context.Context, job *orc.Job)
 			kctx, kcancel := context.WithTimeout(ctx, 3*time.Second)
 			pod, getErr := K8sClient.CoreV1().Pods(Namespace).Get(kctx, podName, meta.GetOptions{})
 			kcancel()
-			if getErr == nil && pod.Status.Phase == "Running" {
+			if getErr == nil && pod.Status.Phase == core.PodRunning {
 				currentIapp := controller.IAppRetrieveByJobId(job.Id)
 				handler, handlerOk := IApps[integratedTerminalAppName]
 				containerReady := false

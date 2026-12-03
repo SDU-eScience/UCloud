@@ -2,9 +2,6 @@ package containers
 
 import (
 	"encoding/json"
-	"fmt"
-	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -201,49 +198,10 @@ func itermPrepareDynamicMounts(
 	}
 
 	resolution := folderMounterResolveDesiredMounts(job.Owner, config.Folders)
-	mountId := fmt.Sprintf("%s-%s", podName, util.RandomToken(8))
-	specs := folderMounterSpecsFromResolved(resolution.Mounts)
-
-	_, syncErr := folderMounterSync(nodeName, mountId, specs)
-	if syncErr != nil {
-		return "", nil, syncErr
+	mountId, prepErr := folderMounterPreparePodMounts(podName, nodeName, pod, userContainer, resolution.Mounts, resolution.MountedDrivesRo)
+	if prepErr != nil {
+		return "", nil, prepErr
 	}
-
-	hostPathType := core.HostPathDirectoryOrCreate
-	hostToContainer := core.MountPropagationHostToContainer
-	volumeName := "ucloud-folder-mounts"
-	pod.Spec.Volumes = append(pod.Spec.Volumes, core.Volume{
-		Name: volumeName,
-		VolumeSource: core.VolumeSource{
-			HostPath: &core.HostPathVolumeSource{
-				Path: filepath.Join(folderMounterBaseDir(), mountId),
-				Type: &hostPathType,
-			},
-		},
-	})
-	userContainer.VolumeMounts = append(userContainer.VolumeMounts, core.VolumeMount{
-		Name:             volumeName,
-		MountPath:        FolderShellMountRoot,
-		ReadOnly:         true,
-		MountPropagation: &hostToContainer,
-	})
-
-	driveIds := make([]string, 0, len(resolution.MountedDrivesRo))
-	for driveId := range resolution.MountedDrivesRo {
-		driveIds = append(driveIds, driveId)
-	}
-	slices.Sort(driveIds)
-	driveRo := make([]bool, len(driveIds))
-	for i, driveId := range driveIds {
-		driveRo[i] = resolution.MountedDrivesRo[driveId]
-	}
-
-	driveIdsBytes, _ := json.Marshal(driveIds)
-	driveRoBytes, _ := json.Marshal(driveRo)
-	pod.Annotations[FolderMounterAnnotationMountId] = mountId
-	pod.Annotations[shared.AnnotationMountedDriveIds] = string(driveIdsBytes)
-	pod.Annotations[shared.AnnotationMountedDriveAsReadOnly] = string(driveRoBytes)
-
 	return mountId, resolution.Mounts, nil
 }
 
@@ -283,16 +241,6 @@ func itermBeforeMonitor(pods []*core.Pod, jobs map[string]*orc.Job, allActiveIAp
 			continue
 		}
 
-		folderMounterPodMutex.Lock()
-		alreadyReconciling := folderMounterReconcilingPod[pod.Name]
-		if !alreadyReconciling {
-			folderMounterReconcilingPod[pod.Name] = true
-		}
-		folderMounterPodMutex.Unlock()
-		if alreadyReconciling {
-			continue
-		}
-
 		podCopy := pod.DeepCopy()
 		jobCopy := *job
 		iappCopy := iappConfig
@@ -301,13 +249,7 @@ func itermBeforeMonitor(pods []*core.Pod, jobs map[string]*orc.Job, allActiveIAp
 			validFolders = append(validFolders, mount.UCloudPath)
 		}
 
-		go func() {
-			defer func() {
-				folderMounterPodMutex.Lock()
-				delete(folderMounterReconcilingPod, podCopy.Name)
-				folderMounterPodMutex.Unlock()
-			}()
-
+		folderMounterStartPodReconcile(podCopy.Name, func() {
 			if hasInvalid {
 				_, setErr := shared.TerminalSetFolders(iappCopy.Owner, util.OptValue(iappCopy.ETag), validFolders)
 				if setErr != nil {
@@ -320,7 +262,7 @@ func itermBeforeMonitor(pods []*core.Pod, jobs map[string]*orc.Job, allActiveIAp
 			if reconcileErr != nil {
 				log.Warn("Failed to reconcile live folder shell mounts for job %s: %v", jobCopy.Id, reconcileErr)
 			}
-		}()
+		})
 	}
 }
 

@@ -60,6 +60,12 @@ type folderMounterResolution struct {
 	MountedDrivesRo map[string]bool
 }
 
+type folderMounterResolveInput struct {
+	Path           string
+	RequestedRo    bool
+	PreferredMount string
+}
+
 type folderMounterTrackedMount struct {
 	UCloudPath string
 	ReadOnly   bool
@@ -128,6 +134,26 @@ func folderMounterBuildDaemonSet() *appsv1.DaemonSet {
 		FolderMounterAnnotationSpecVersion:  FolderMounterSpecVersion,
 	}
 
+	var affinity *core.Affinity
+	if !util.DevelopmentModeEnabled() {
+		affinity = &core.Affinity{
+			NodeAffinity: &core.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &core.NodeSelector{
+					NodeSelectorTerms: []core.NodeSelectorTerm{
+						{
+							MatchExpressions: []core.NodeSelectorRequirement{
+								{
+									Key:      "ucloud.dk/machine",
+									Operator: core.NodeSelectorOpExists,
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
 	return &appsv1.DaemonSet{
 		ObjectMeta: meta.ObjectMeta{
 			Name:      FolderMounterDaemonSetName,
@@ -156,22 +182,7 @@ func folderMounterBuildDaemonSet() *appsv1.DaemonSet {
 					HostPID:                      true,
 					AutomountServiceAccountToken: util.Pointer(false),
 					EnableServiceLinks:           util.Pointer(false),
-					Affinity: &core.Affinity{
-						NodeAffinity: &core.NodeAffinity{
-							RequiredDuringSchedulingIgnoredDuringExecution: &core.NodeSelector{
-								NodeSelectorTerms: []core.NodeSelectorTerm{
-									{
-										MatchExpressions: []core.NodeSelectorRequirement{
-											{
-												Key:      "ucloud.dk/machine",
-												Operator: core.NodeSelectorOpExists,
-											},
-										},
-									},
-								},
-							},
-						},
-					},
+					Affinity:                     affinity,
 					Volumes: []core.Volume{
 						{
 							Name: "ucloud-filesystem",
@@ -335,9 +346,11 @@ func folderMounterEnsureDaemonSet() error {
 		}
 	}
 
+	affinityMismatch := (existing.Spec.Template.Spec.Affinity == nil) != (desired.Spec.Template.Spec.Affinity == nil)
 	needsUpdate := existingSha != shared.ExecutableUcloudSha256 ||
 		existingSpecVer != FolderMounterSpecVersion ||
-		existingBaseDir != folderMounterBaseDir()
+		existingBaseDir != folderMounterBaseDir() ||
+		affinityMismatch
 
 	if !needsUpdate {
 		return nil
@@ -475,39 +488,33 @@ func folderMounterPodContainerId(pod *core.Pod) string {
 	return ""
 }
 
-func folderMounterSync(nodeName string, mountId string, mounts []foldermounter.FolderMounterMountSpec) (foldermounter.FolderMounterResponse, *util.HttpError) {
-	pod, ok := folderMounterFindReadyPodOnNode(nodeName)
-	if !ok {
-		return foldermounter.FolderMounterResponse{}, util.ServerHttpError("folder-mounter is not ready on node %s", nodeName)
-	}
-
-	return folderMounterExec(pod, foldermounter.FolderMounterRequest{
-		Op:       foldermounter.FolderMounterOpSync,
-		MountId:  mountId,
-		BusyMode: foldermounter.FolderMounterBusyEvict,
-		Mounts:   mounts,
-	})
+func folderMounterCleanPath(raw string) string {
+	return filepath.Clean("/" + strings.TrimLeft(strings.TrimSpace(raw), "/"))
 }
 
-func folderMounterSyncPod(
+func folderMounterSyncOnNode(
+	nodeName string,
 	targetPod *core.Pod,
 	mountId string,
 	mounts []foldermounter.FolderMounterMountSpec,
 	busyMode string,
 ) (foldermounter.FolderMounterResponse, *util.HttpError) {
-	mounterPod, ok := folderMounterFindReadyPodOnNode(targetPod.Spec.NodeName)
+	mounterPod, ok := folderMounterFindReadyPodOnNode(nodeName)
 	if !ok {
-		return foldermounter.FolderMounterResponse{}, util.ServerHttpError("folder-mounter is not ready on node %s", targetPod.Spec.NodeName)
+		return foldermounter.FolderMounterResponse{}, util.ServerHttpError("folder-mounter is not ready on node %s", nodeName)
 	}
 
-	return folderMounterExec(mounterPod, foldermounter.FolderMounterRequest{
-		Op:          foldermounter.FolderMounterOpSync,
-		MountId:     mountId,
-		PodUid:      string(targetPod.UID),
-		ContainerId: folderMounterPodContainerId(targetPod),
-		BusyMode:    busyMode,
-		Mounts:      mounts,
-	})
+	req := foldermounter.FolderMounterRequest{
+		Op:       foldermounter.FolderMounterOpSync,
+		MountId:  mountId,
+		BusyMode: busyMode,
+		Mounts:   mounts,
+	}
+	if targetPod != nil {
+		req.PodUid = string(targetPod.UID)
+		req.ContainerId = folderMounterPodContainerId(targetPod)
+	}
+	return folderMounterExec(mounterPod, req)
 }
 
 func folderMounterBusyMountNamesForEvacuation(busyMounts []foldermounter.FolderMounterBusyMount) []string {
@@ -582,13 +589,12 @@ func containersEvacuateIdlePtyShells(targetPod *core.Pod, mountNames []string, f
 }
 
 func folderMounterSyncPodWithEvacuation(
-	job *orc.Job,
 	targetPod *core.Pod,
 	mountId string,
 	mounts []foldermounter.FolderMounterMountSpec,
 	busyMode string,
 ) (foldermounter.FolderMounterResponse, *util.HttpError) {
-	resp, err := folderMounterSyncPod(targetPod, mountId, mounts, foldermounter.FolderMounterBusyReject)
+	resp, err := folderMounterSyncOnNode(targetPod.Spec.NodeName, targetPod, mountId, mounts, foldermounter.FolderMounterBusyReject)
 	if err == nil || !resp.Busy {
 		return resp, err
 	}
@@ -597,13 +603,13 @@ func folderMounterSyncPodWithEvacuation(
 	if len(evacuateNames) > 0 {
 		force := busyMode == foldermounter.FolderMounterBusyEvict
 		containersEvacuateIdlePtyShells(targetPod, evacuateNames, force)
-		return folderMounterSyncPod(targetPod, mountId, mounts, busyMode)
+		return folderMounterSyncOnNode(targetPod.Spec.NodeName, targetPod, mountId, mounts, busyMode)
 	}
 
 	if busyMode == foldermounter.FolderMounterBusyReject {
 		return resp, err
 	}
-	return folderMounterSyncPod(targetPod, mountId, mounts, busyMode)
+	return folderMounterSyncOnNode(targetPod.Spec.NodeName, targetPod, mountId, mounts, busyMode)
 }
 
 func folderMounterFormatBusyError(resp foldermounter.FolderMounterResponse) *util.HttpError {
@@ -705,25 +711,19 @@ func folderMounterRunGc() {
 	}
 	folderMounterPodMutex.Unlock()
 
-	seenNodes := map[string]struct{}{}
+	readyPodByNode := map[string]*core.Pod{}
 	for _, pod := range shared.BatchBackgroundPods.List() {
-		if pod.Labels[FolderMounterPodLabel] != "true" || !folderMounterPodIsReady(pod) {
+		if pod.Labels[FolderMounterPodLabel] != "true" || !folderMounterPodIsReady(pod) || pod.Spec.NodeName == "" {
 			continue
 		}
-		nodeName := pod.Spec.NodeName
-		if nodeName == "" {
-			continue
+		existing, hasExisting := readyPodByNode[pod.Spec.NodeName]
+		isCurrentSha := pod.Annotations[FolderMounterAnnotationBinarySha256] == shared.ExecutableUcloudSha256
+		if !hasExisting || (isCurrentSha && existing.Annotations[FolderMounterAnnotationBinarySha256] != shared.ExecutableUcloudSha256) {
+			readyPodByNode[pod.Spec.NodeName] = pod
 		}
-		if _, already := seenNodes[nodeName]; already {
-			continue
-		}
-		seenNodes[nodeName] = struct{}{}
+	}
 
-		readyPod, ok := folderMounterFindReadyPodOnNode(nodeName)
-		if !ok {
-			continue
-		}
-
+	for nodeName, readyPod := range readyPodByNode {
 		resp, err := folderMounterExec(readyPod, foldermounter.FolderMounterRequest{
 			Op:             foldermounter.FolderMounterOpGc,
 			ActiveMountIds: activeByNode[nodeName],
@@ -749,126 +749,113 @@ func folderMounterSanitizeMountName(raw string, fallback string) string {
 	return cleaned
 }
 
-func folderMounterResolveDesiredMounts(owner orc.ResourceOwner, folders []string) folderMounterResolution {
-	type candidate struct {
-		BaseName           string
-		AllowedRootSubPath string
-		SubPath            string
-		ReadOnly           bool
-		UCloudPath         string
-		DriveId            string
+func folderMounterBaseNameForFolder(cleanFolder string, drive *orc.Drive, driveId string) string {
+	components := util.Components(cleanFolder)
+	if len(components) == 0 {
+		return folderMounterSanitizeMountName("", "folder")
 	}
+	baseName := components[len(components)-1]
+	if len(components) == 1 && drive != nil {
+		baseName = strings.ReplaceAll(drive.Specification.Title, "Member Files: ", "")
+	}
+	return folderMounterSanitizeMountName(baseName, driveId)
+}
 
+func folderMounterResolveMounts(owner orc.ResourceOwner, inputs []folderMounterResolveInput) folderMounterResolution {
 	storagePrefix := filepath.Clean(ServiceConfig.FileSystem.MountPoint) + "/"
-	byBaseName := map[string][]candidate{}
 	mountedDrivesRo := map[string]bool{}
+	mounts := make([]folderMounterResolvedMount, 0, len(inputs))
 	var invalidFolders []string
+	seenNames := map[string]struct{}{}
+	seenPaths := map[string]struct{}{}
 
-	seenCleanPaths := map[string]struct{}{}
-	for _, rawFolder := range folders {
-		cleanFolder := filepath.Clean("/" + strings.TrimLeft(rawFolder, "/"))
-		if _, dup := seenCleanPaths[cleanFolder]; dup {
+	for _, input := range inputs {
+		cleanFolder := folderMounterCleanPath(input.Path)
+		if _, dup := seenPaths[cleanFolder]; dup {
 			continue
 		}
-		seenCleanPaths[cleanFolder] = struct{}{}
+		seenPaths[cleanFolder] = struct{}{}
 
 		components := util.Components(cleanFolder)
 		if len(components) == 0 {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
 
 		driveId := components[0]
 		drive, ok := controller.DriveRetrieve(driveId)
 		if !ok {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
-
 		if filesystem.UCloudPathIsSensitive(cleanFolder) {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
-
 		if controller.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
 
 		canWrite := controller.DriveCanUse(owner, driveId, false)
 		canRead := canWrite || controller.DriveCanUse(owner, driveId, true)
 		if !canRead {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
-		readOnly := !canWrite
+		readOnly := input.RequestedRo || !canWrite
 
 		driveRootInternal, driveRootOk, _ := filesystem.UCloudToInternal("/" + driveId)
 		folderInternal, folderOk, _ := filesystem.UCloudToInternal(cleanFolder)
 		if !driveRootOk || !folderOk {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
 
 		allowedRootSubPath, rootPrefixOk := strings.CutPrefix(driveRootInternal, storagePrefix)
 		subPath, subPrefixOk := strings.CutPrefix(folderInternal, storagePrefix)
 		if !rootPrefixOk || !subPrefixOk || allowedRootSubPath == "" || subPath == "" {
-			invalidFolders = append(invalidFolders, rawFolder)
+			invalidFolders = append(invalidFolders, input.Path)
 			continue
 		}
 
-		baseName := components[len(components)-1]
-		if len(components) == 1 {
-			baseName = strings.ReplaceAll(drive.Specification.Title, "Member Files: ", "")
+		mountName := ""
+		if strings.TrimSpace(input.PreferredMount) != "" {
+			candidateName := strings.TrimPrefix(filepath.Clean(input.PreferredMount), FolderShellMountRoot+"/")
+			if candidateName != "" && !strings.Contains(candidateName, "/") {
+				mountName = folderMounterSanitizeMountName(candidateName, driveId)
+			}
 		}
-		baseName = folderMounterSanitizeMountName(baseName, driveId)
+		if mountName == "" {
+			mountName = folderMounterBaseNameForFolder(cleanFolder, drive, driveId)
+		}
+
+		if _, collision := seenNames[mountName]; collision {
+			base := mountName
+			for suffix := 1; ; suffix++ {
+				candidateName := fmt.Sprintf("%s-%d", base, suffix)
+				if _, exists := seenNames[candidateName]; !exists {
+					mountName = candidateName
+					break
+				}
+			}
+		}
+		seenNames[mountName] = struct{}{}
 
 		existingRo, hasDrive := mountedDrivesRo[driveId]
 		if !hasDrive || existingRo {
 			mountedDrivesRo[driveId] = readOnly
 		}
 
-		byBaseName[baseName] = append(byBaseName[baseName], candidate{
-			BaseName:           baseName,
+		mounts = append(mounts, folderMounterResolvedMount{
+			Name:               mountName,
 			AllowedRootSubPath: allowedRootSubPath,
 			SubPath:            subPath,
 			ReadOnly:           readOnly,
 			UCloudPath:         cleanFolder,
 			DriveId:            driveId,
+			ContainerPath:      filepath.Join(FolderShellMountRoot, mountName),
 		})
-	}
-
-	var mounts []folderMounterResolvedMount
-	for baseName, group := range byBaseName {
-		if len(group) == 1 {
-			item := group[0]
-			mounts = append(mounts, folderMounterResolvedMount{
-				Name:               baseName,
-				AllowedRootSubPath: item.AllowedRootSubPath,
-				SubPath:            item.SubPath,
-				ReadOnly:           item.ReadOnly,
-				UCloudPath:         item.UCloudPath,
-				DriveId:            item.DriveId,
-				ContainerPath:      filepath.Join(FolderShellMountRoot, baseName),
-			})
-			continue
-		}
-
-		slices.SortFunc(group, func(a candidate, b candidate) int {
-			return strings.Compare(a.SubPath, b.SubPath)
-		})
-		for idx, item := range group {
-			resolvedName := fmt.Sprintf("%s-%d", baseName, idx)
-			mounts = append(mounts, folderMounterResolvedMount{
-				Name:               resolvedName,
-				AllowedRootSubPath: item.AllowedRootSubPath,
-				SubPath:            item.SubPath,
-				ReadOnly:           item.ReadOnly,
-				UCloudPath:         item.UCloudPath,
-				DriveId:            item.DriveId,
-				ContainerPath:      filepath.Join(FolderShellMountRoot, resolvedName),
-			})
-		}
 	}
 
 	slices.SortFunc(mounts, func(a folderMounterResolvedMount, b folderMounterResolvedMount) int {
@@ -882,13 +869,33 @@ func folderMounterResolveDesiredMounts(owner orc.ResourceOwner, folders []string
 	}
 }
 
-func folderMounterResolveContainerPathForFolder(owner orc.ResourceOwner, folders []string, targetFolder string) (string, bool) {
-	cleanTarget := filepath.Clean("/" + strings.TrimLeft(targetFolder, "/"))
-	resolved := folderMounterResolveDesiredMounts(owner, folders)
+func folderMounterResolveDesiredMounts(owner orc.ResourceOwner, folders []string) folderMounterResolution {
+	inputs := make([]folderMounterResolveInput, 0, len(folders))
+	for _, folder := range folders {
+		inputs = append(inputs, folderMounterResolveInput{
+			Path: folder,
+		})
+	}
+	return folderMounterResolveMounts(owner, inputs)
+}
 
+func folderMounterResolveJobDynamicMounts(job *orc.Job, resources []orc.AppParameterValue) folderMounterResolution {
+	inputs := make([]folderMounterResolveInput, 0, len(resources))
+	for _, resource := range resources {
+		inputs = append(inputs, folderMounterResolveInput{
+			Path:           resource.Path,
+			RequestedRo:    resource.ReadOnly,
+			PreferredMount: resource.MountPath,
+		})
+	}
+	return folderMounterResolveMounts(job.Owner, inputs)
+}
+
+func folderMounterMatchContainerPath(mounts []folderMounterResolvedMount, targetFolder string) (string, bool) {
+	cleanTarget := folderMounterCleanPath(targetFolder)
 	bestMatchLen := -1
 	bestPath := ""
-	for _, mount := range resolved.Mounts {
+	for _, mount := range mounts {
 		if cleanTarget == mount.UCloudPath {
 			return mount.ContainerPath, true
 		}
@@ -899,11 +906,15 @@ func folderMounterResolveContainerPathForFolder(owner orc.ResourceOwner, folders
 			bestPath = filepath.Join(mount.ContainerPath, rel)
 		}
 	}
-
 	if bestPath != "" {
 		return bestPath, true
 	}
 	return "", false
+}
+
+func folderMounterResolveContainerPathForFolder(owner orc.ResourceOwner, folders []string, targetFolder string) (string, bool) {
+	resolved := folderMounterResolveDesiredMounts(owner, folders)
+	return folderMounterMatchContainerPath(resolved.Mounts, targetFolder)
 }
 
 func folderMounterSpecsFromResolved(mounts []folderMounterResolvedMount) []foldermounter.FolderMounterMountSpec {
@@ -917,6 +928,25 @@ func folderMounterSpecsFromResolved(mounts []folderMounterResolvedMount) []folde
 		})
 	}
 	return specs
+}
+
+func folderMounterRecordMountActivity(
+	actor rpc.Actor,
+	jobId string,
+	podName string,
+	nodeName string,
+	path string,
+	readOnly bool,
+) {
+	filesystem.ActivityRecord(actor, filesystem.ActivityEvent{
+		Kind:      filesystem.ActivityMount,
+		Operation: filesystem.ActivityOperationMount,
+		Targets:   []filesystem.ActivityTarget{{UCloudPath: path}},
+		ReadOnly:  readOnly,
+		JobId:     util.OptValue(jobId),
+		Pod:       util.OptValue(podName),
+		Node:      util.OptValue(nodeName),
+	})
 }
 
 func folderMounterRecordActivityDelta(
@@ -943,38 +973,18 @@ func folderMounterRecordActivityDelta(
 	for path, current := range nextByPath {
 		prev, existed := previous[path]
 		if !existed || prev.ReadOnly != current.ReadOnly {
-			filesystem.ActivityRecord(actor, filesystem.ActivityEvent{
-				Kind:      filesystem.ActivityMount,
-				Operation: filesystem.ActivityOperationMount,
-				Targets:   []filesystem.ActivityTarget{{UCloudPath: path}},
-				ReadOnly:  current.ReadOnly,
-				JobId:     util.OptValue(job.Id),
-				Pod:       util.OptValue(podName),
-				Node:      util.OptValue(nodeName),
-			})
+			folderMounterRecordMountActivity(actor, job.Id, podName, nodeName, path, current.ReadOnly)
 		}
 	}
 
 	for path, prev := range previous {
 		if _, stillMounted := nextByPath[path]; !stillMounted && !prev.ReadOnly {
-			filesystem.ActivityRecord(actor, filesystem.ActivityEvent{
-				Kind:      filesystem.ActivityMount,
-				Operation: filesystem.ActivityOperationMount,
-				Targets:   []filesystem.ActivityTarget{{UCloudPath: path}},
-				ReadOnly:  false,
-				JobId:     util.OptValue(job.Id),
-				Pod:       util.OptValue(podName),
-				Node:      util.OptValue(nodeName),
-			})
+			folderMounterRecordMountActivity(actor, job.Id, podName, nodeName, path, false)
 		}
 	}
 }
 
-func folderMounterPatchPodAnnotations(
-	podName string,
-	etag string,
-	mountedDrivesRo map[string]bool,
-) *util.HttpError {
+func folderMounterEncodeDriveAnnotations(mountedDrivesRo map[string]bool) (string, string) {
 	driveIds := make([]string, 0, len(mountedDrivesRo))
 	for driveId := range mountedDrivesRo {
 		driveIds = append(driveIds, driveId)
@@ -988,10 +998,18 @@ func folderMounterPatchPodAnnotations(
 
 	driveIdsBytes, _ := json.Marshal(driveIds)
 	driveRoBytes, _ := json.Marshal(driveReadOnly)
+	return string(driveIdsBytes), string(driveRoBytes)
+}
 
+func folderMounterPatchPodAnnotations(
+	podName string,
+	etag string,
+	mountedDrivesRo map[string]bool,
+) *util.HttpError {
+	driveIdsJson, driveRoJson := folderMounterEncodeDriveAnnotations(mountedDrivesRo)
 	annotations := map[string]string{
-		shared.AnnotationMountedDriveIds:        string(driveIdsBytes),
-		shared.AnnotationMountedDriveAsReadOnly: string(driveRoBytes),
+		shared.AnnotationMountedDriveIds:        driveIdsJson,
+		shared.AnnotationMountedDriveAsReadOnly: driveRoJson,
 	}
 	if etag != "" {
 		annotations[IAppAnnotationEtag] = etag
@@ -1023,6 +1041,37 @@ func folderMounterPatchPodAnnotations(
 	return nil
 }
 
+func folderMounterApplyPodReconcile(
+	job *orc.Job,
+	pod *core.Pod,
+	mountId string,
+	etag string,
+	mounts []folderMounterResolvedMount,
+	drivesRo map[string]bool,
+	isIApp bool,
+) (bool, *util.HttpError) {
+	specs := folderMounterSpecsFromResolved(mounts)
+	resp, syncErr := folderMounterSyncPodWithEvacuation(pod, mountId, specs, foldermounter.FolderMounterBusyEvict)
+	if resp.EvictedCount > 0 {
+		log.Info("Evicted %d process(es) holding revoked/downgraded folder mounts on job %s pod %s", resp.EvictedCount, job.Id, pod.Name)
+	}
+	if resp.RequiresPodKill {
+		log.Warn("Could not strictly unmount revoked/downgraded folder mounts on job %s pod %s; terminating pod", job.Id, pod.Name)
+		folderMounterKillPodForRevocation(job.Id, pod, isIApp)
+		return true, nil
+	}
+	if syncErr != nil {
+		return false, syncErr
+	}
+
+	folderMounterRecordActivityDelta(job, pod.Name, pod.Spec.NodeName, mountId, mounts)
+	patchErr := folderMounterPatchPodAnnotations(pod.Name, etag, drivesRo)
+	if patchErr != nil {
+		return false, patchErr
+	}
+	return false, nil
+}
+
 func folderMounterReconcilePod(job *orc.Job, etag string, configuration json.RawMessage, pod *core.Pod) *util.HttpError {
 	if pod == nil || pod.DeletionTimestamp != nil || pod.Spec.NodeName == "" {
 		return nil
@@ -1039,32 +1088,39 @@ func folderMounterReconcilePod(job *orc.Job, etag string, configuration json.Raw
 		return util.HttpErrorFromErr(unmarshalErr)
 	}
 
-	resolution := folderMounterResolveDesiredMounts(job.Owner, config.Folders)
-	specs := folderMounterSpecsFromResolved(resolution.Mounts)
+	folderMounterJobOpMutex.Lock()
+	defer folderMounterJobOpMutex.Unlock()
 
-	resp, syncErr := folderMounterSyncPodWithEvacuation(job, pod, mountId, specs, foldermounter.FolderMounterBusyEvict)
-	if resp.EvictedCount > 0 {
-		log.Info("Evicted %d process(es) holding revoked/downgraded folder mounts on folder shell job %s pod %s", resp.EvictedCount, job.Id, pod.Name)
-	}
-	if resp.RequiresPodKill {
-		log.Warn("Could not strictly unmount revoked/downgraded folder mounts on folder shell job %s pod %s; restarting pod", job.Id, pod.Name)
-		folderMounterKillPodForRevocation(job.Id, pod, true)
-		return nil
-	}
+	resolution := folderMounterResolveDesiredMounts(job.Owner, config.Folders)
+	killed, syncErr := folderMounterApplyPodReconcile(job, pod, mountId, etag, resolution.Mounts, resolution.MountedDrivesRo, true)
 	if syncErr != nil {
 		return syncErr
 	}
+	if !killed {
+		folderMounterSyncFolderShellJobResourcesLocked(job.Id, resolution.Mounts)
+	}
+	return nil
+}
 
-	folderMounterRecordActivityDelta(job, pod.Name, pod.Spec.NodeName, mountId, resolution.Mounts)
-
-	patchErr := folderMounterPatchPodAnnotations(pod.Name, etag, resolution.MountedDrivesRo)
-	if patchErr != nil {
-		return patchErr
+func folderMounterStartPodReconcile(podName string, work func()) {
+	folderMounterPodMutex.Lock()
+	alreadyReconciling := folderMounterReconcilingPod[podName]
+	if !alreadyReconciling {
+		folderMounterReconcilingPod[podName] = true
+	}
+	folderMounterPodMutex.Unlock()
+	if alreadyReconciling {
+		return
 	}
 
-	folderMounterSyncFolderShellJobResources(job.Id, resolution.Mounts)
-
-	return nil
+	go func() {
+		defer func() {
+			folderMounterPodMutex.Lock()
+			delete(folderMounterReconcilingPod, podName)
+			folderMounterPodMutex.Unlock()
+		}()
+		work()
+	}()
 }
 
 func folderMounterSchedulePodCleanup(pod *core.Pod) {
@@ -1105,26 +1161,24 @@ func folderMounterAnnotationsMatchDrives(pod *core.Pod, mountedDrivesRo map[stri
 	var currentRo []bool
 	idsRaw := pod.Annotations[shared.AnnotationMountedDriveIds]
 	roRaw := pod.Annotations[shared.AnnotationMountedDriveAsReadOnly]
-
 	if idsRaw != "" {
-		err := json.Unmarshal([]byte(idsRaw), &currentIds)
-		if err != nil {
+		if err := json.Unmarshal([]byte(idsRaw), &currentIds); err != nil {
 			return false
 		}
 	}
 	if roRaw != "" {
-		err := json.Unmarshal([]byte(roRaw), &currentRo)
-		if err != nil {
+		if err := json.Unmarshal([]byte(roRaw), &currentRo); err != nil {
 			return false
 		}
 	}
+
 	if len(currentIds) != len(currentRo) || len(currentIds) != len(mountedDrivesRo) {
 		return false
 	}
 
-	for i, driveId := range currentIds {
-		desiredRo, exists := mountedDrivesRo[driveId]
-		if !exists || desiredRo != currentRo[i] {
+	for i, id := range currentIds {
+		expectedRo, ok := mountedDrivesRo[id]
+		if !ok || expectedRo != currentRo[i] {
 			return false
 		}
 	}
@@ -1135,19 +1189,15 @@ func FolderMounterIsDynamicResource(value orc.AppParameterValue) bool {
 	if value.Type != orc.AppParameterValueTypeFile {
 		return false
 	}
-	trimmed := strings.TrimSpace(value.MountPath)
-	if trimmed == "" {
-		return false
-	}
-	cleaned := filepath.Clean(trimmed)
+	cleaned := filepath.Clean(strings.TrimSpace(value.MountPath))
 	return strings.HasPrefix(cleaned, FolderShellMountRoot+"/")
 }
 
 func FolderMounterDynamicResources(job *orc.Job) []orc.AppParameterValue {
-	var result []orc.AppParameterValue
 	if job == nil {
-		return result
+		return nil
 	}
+	var result []orc.AppParameterValue
 	for _, value := range job.Specification.Resources {
 		if FolderMounterIsDynamicResource(value) {
 			result = append(result, value)
@@ -1195,19 +1245,8 @@ func FolderMounterJobCanHotUnmount(job *orc.Job) bool {
 	if killRequired {
 		return false
 	}
-	pods := folderMounterCollectRunningJobPods(job)
-	if len(pods) == 0 {
-		return false
-	}
-	for _, pod := range pods {
-		if pod.DeletionTimestamp != nil || pod.Annotations[FolderMounterAnnotationMountId] == "" {
-			return false
-		}
-		if !FolderMounterIsAvailableOnNode(pod.Spec.NodeName) {
-			return false
-		}
-	}
-	return true
+	_, err := folderMounterValidateAndCollectJobPods(job)
+	return err == nil
 }
 
 func folderMounterCollectRunningJobPods(job *orc.Job) []*core.Pod {
@@ -1228,114 +1267,20 @@ func folderMounterCollectRunningJobPods(job *orc.Job) []*core.Pod {
 	return pods
 }
 
-func folderMounterResolveJobDynamicMounts(job *orc.Job, resources []orc.AppParameterValue) folderMounterResolution {
-	storagePrefix := filepath.Clean(ServiceConfig.FileSystem.MountPoint) + "/"
-	mountedDrivesRo := map[string]bool{}
-	mounts := make([]folderMounterResolvedMount, 0, len(resources))
-	var invalidFolders []string
-	seenNames := map[string]struct{}{}
-	seenPaths := map[string]struct{}{}
-
-	for _, resource := range resources {
-		cleanFolder := filepath.Clean("/" + strings.TrimLeft(resource.Path, "/"))
-		if _, dup := seenPaths[cleanFolder]; dup {
-			continue
-		}
-		seenPaths[cleanFolder] = struct{}{}
-
-		components := util.Components(cleanFolder)
-		if len(components) == 0 {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-
-		driveId := components[0]
-		drive, ok := controller.DriveRetrieve(driveId)
-		if !ok {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-
-		if filesystem.UCloudPathIsSensitive(cleanFolder) {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-
-		if controller.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-
-		canWrite := controller.DriveCanUse(job.Owner, driveId, false)
-		canRead := canWrite || controller.DriveCanUse(job.Owner, driveId, true)
-		if !canRead {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-		readOnly := resource.ReadOnly || !canWrite
-
-		driveRootInternal, driveRootOk, _ := filesystem.UCloudToInternal("/" + driveId)
-		folderInternal, folderOk, _ := filesystem.UCloudToInternal(cleanFolder)
-		if !driveRootOk || !folderOk {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-
-		allowedRootSubPath, rootPrefixOk := strings.CutPrefix(driveRootInternal, storagePrefix)
-		subPath, subPrefixOk := strings.CutPrefix(folderInternal, storagePrefix)
-		if !rootPrefixOk || !subPrefixOk || allowedRootSubPath == "" || subPath == "" {
-			invalidFolders = append(invalidFolders, resource.Path)
-			continue
-		}
-
-		mountName := strings.TrimPrefix(filepath.Clean(resource.MountPath), FolderShellMountRoot+"/")
-		if mountName == "" || strings.Contains(mountName, "/") {
-			baseName := components[len(components)-1]
-			if len(components) == 1 {
-				baseName = strings.ReplaceAll(drive.Specification.Title, "Member Files: ", "")
-			}
-			mountName = folderMounterSanitizeMountName(baseName, driveId)
-		} else {
-			mountName = folderMounterSanitizeMountName(mountName, driveId)
-		}
-
-		if _, collision := seenNames[mountName]; collision {
-			base := mountName
-			for suffix := 1; ; suffix++ {
-				candidateName := fmt.Sprintf("%s-%d", base, suffix)
-				if _, exists := seenNames[candidateName]; !exists {
-					mountName = candidateName
-					break
-				}
-			}
-		}
-		seenNames[mountName] = struct{}{}
-
-		existingRo, hasDrive := mountedDrivesRo[driveId]
-		if !hasDrive || existingRo {
-			mountedDrivesRo[driveId] = readOnly
-		}
-
-		mounts = append(mounts, folderMounterResolvedMount{
-			Name:               mountName,
-			AllowedRootSubPath: allowedRootSubPath,
-			SubPath:            subPath,
-			ReadOnly:           readOnly,
-			UCloudPath:         cleanFolder,
-			DriveId:            driveId,
-			ContainerPath:      filepath.Join(FolderShellMountRoot, mountName),
-		})
+func folderMounterValidateAndCollectJobPods(job *orc.Job) ([]*core.Pod, *util.HttpError) {
+	pods := folderMounterCollectRunningJobPods(job)
+	if len(pods) == 0 {
+		return nil, util.UserHttpError("Job has no running pods.")
 	}
-
-	slices.SortFunc(mounts, func(a folderMounterResolvedMount, b folderMounterResolvedMount) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-
-	return folderMounterResolution{
-		Mounts:          mounts,
-		InvalidFolders:  invalidFolders,
-		MountedDrivesRo: mountedDrivesRo,
+	for _, pod := range pods {
+		if pod.Annotations[FolderMounterAnnotationMountId] == "" {
+			return nil, util.UserHttpError("This job was started without dynamic folder mounting support.")
+		}
+		if !FolderMounterIsAvailableOnNode(pod.Spec.NodeName) {
+			return nil, util.UserHttpError("Folder mounter service is unavailable on node %s.", pod.Spec.NodeName)
+		}
 	}
+	return pods, nil
 }
 
 func folderMounterChooseStableMountPath(existing []orc.AppParameterValue, ucloudPath string) string {
@@ -1350,26 +1295,23 @@ func folderMounterChooseStableMountPath(existing []orc.AppParameterValue, ucloud
 		}
 	}
 
-	cleanFolder := filepath.Clean("/" + strings.TrimLeft(ucloudPath, "/"))
+	cleanFolder := folderMounterCleanPath(ucloudPath)
 	components := util.Components(cleanFolder)
-	baseName := "folder"
-	fallback := "folder"
+	var drive *orc.Drive
+	driveId := "folder"
 	if len(components) > 0 {
-		fallback = components[0]
-		baseName = components[len(components)-1]
+		driveId = components[0]
 		if len(components) == 1 {
-			drive, ok := controller.DriveRetrieve(components[0])
-			if ok {
-				baseName = strings.ReplaceAll(drive.Specification.Title, "Member Files: ", "")
+			if retrieved, ok := controller.DriveRetrieve(driveId); ok {
+				drive = retrieved
 			}
 		}
 	}
-	baseName = folderMounterSanitizeMountName(baseName, fallback)
+	baseName := folderMounterBaseNameForFolder(cleanFolder, drive, driveId)
 
 	if _, taken := usedNames[baseName]; !taken {
 		return filepath.Join(FolderShellMountRoot, baseName)
 	}
-
 	for suffix := 1; ; suffix++ {
 		candidateName := fmt.Sprintf("%s-%d", baseName, suffix)
 		if _, taken := usedNames[candidateName]; !taken {
@@ -1411,21 +1353,20 @@ func folderMounterComputeCombinedDrivesRo(job *orc.Job, dynamicDrivesRo map[stri
 	return combined
 }
 
-func folderMounterPrepareJobMounts(
-	job *orc.Job,
+func folderMounterPreparePodMounts(
 	podName string,
 	nodeName string,
 	pod *core.Pod,
 	userContainer *core.Container,
-) (string, []folderMounterResolvedMount, *util.HttpError) {
-	dynamicResources := FolderMounterDynamicResources(job)
-	resolution := folderMounterResolveJobDynamicMounts(job, dynamicResources)
+	mounts []folderMounterResolvedMount,
+	drivesRo map[string]bool,
+) (string, *util.HttpError) {
 	mountId := fmt.Sprintf("%s-%s", podName, util.RandomToken(8))
-	specs := folderMounterSpecsFromResolved(resolution.Mounts)
+	specs := folderMounterSpecsFromResolved(mounts)
 
-	_, syncErr := folderMounterSync(nodeName, mountId, specs)
+	_, syncErr := folderMounterSyncOnNode(nodeName, nil, mountId, specs, foldermounter.FolderMounterBusyEvict)
 	if syncErr != nil {
-		return "", nil, syncErr
+		return "", syncErr
 	}
 
 	hostPathType := core.HostPathDirectoryOrCreate
@@ -1447,23 +1388,28 @@ func folderMounterPrepareJobMounts(
 		MountPropagation: &hostToContainer,
 	})
 
-	combinedDrivesRo := folderMounterComputeCombinedDrivesRo(job, resolution.MountedDrivesRo)
-	driveIds := make([]string, 0, len(combinedDrivesRo))
-	for driveId := range combinedDrivesRo {
-		driveIds = append(driveIds, driveId)
-	}
-	slices.Sort(driveIds)
-	driveRo := make([]bool, len(driveIds))
-	for i, driveId := range driveIds {
-		driveRo[i] = combinedDrivesRo[driveId]
-	}
-
-	driveIdsBytes, _ := json.Marshal(driveIds)
-	driveRoBytes, _ := json.Marshal(driveRo)
+	driveIdsJson, driveRoJson := folderMounterEncodeDriveAnnotations(drivesRo)
 	pod.Annotations[FolderMounterAnnotationMountId] = mountId
-	pod.Annotations[shared.AnnotationMountedDriveIds] = string(driveIdsBytes)
-	pod.Annotations[shared.AnnotationMountedDriveAsReadOnly] = string(driveRoBytes)
+	pod.Annotations[shared.AnnotationMountedDriveIds] = driveIdsJson
+	pod.Annotations[shared.AnnotationMountedDriveAsReadOnly] = driveRoJson
 
+	return mountId, nil
+}
+
+func folderMounterPrepareJobMounts(
+	job *orc.Job,
+	podName string,
+	nodeName string,
+	pod *core.Pod,
+	userContainer *core.Container,
+) (string, []folderMounterResolvedMount, *util.HttpError) {
+	dynamicResources := FolderMounterDynamicResources(job)
+	resolution := folderMounterResolveJobDynamicMounts(job, dynamicResources)
+	combinedDrivesRo := folderMounterComputeCombinedDrivesRo(job, resolution.MountedDrivesRo)
+	mountId, err := folderMounterPreparePodMounts(podName, nodeName, pod, userContainer, resolution.Mounts, combinedDrivesRo)
+	if err != nil {
+		return "", nil, err
+	}
 	return mountId, resolution.Mounts, nil
 }
 
@@ -1486,59 +1432,83 @@ func folderMounterAppliedMatches(mountId string, mounts []folderMounterResolvedM
 	return true
 }
 
-func folderMounterSyncRegularJobResources(
-	jobId string,
+func folderMounterPersistJobResourcesLocked(currentJob *orc.Job, desired []orc.AppParameterValue) {
+	same := len(currentJob.Specification.Resources) == len(desired)
+	if same {
+		for i := range desired {
+			if !currentJob.Specification.Resources[i].Equal(desired[i]) {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return
+	}
+
+	updatedJob := *currentJob
+	updatedJob.Specification.Resources = desired
+	controller.JobTrackNew(updatedJob)
+	_ = controller.JobTrackRawUpdates([]orc.ResourceUpdateAndId[orc.JobUpdate]{
+		{
+			Id: updatedJob.Id,
+			Update: orc.JobUpdate{
+				ResourceList: util.OptValue(desired),
+			},
+		},
+	})
+}
+
+func folderMounterSyncRegularJobResourcesLocked(
+	currentJob *orc.Job,
 	invalidPaths []string,
 	mounts []folderMounterResolvedMount,
 ) {
 	invalidSet := make(map[string]struct{}, len(invalidPaths))
 	for _, p := range invalidPaths {
-		invalidSet[filepath.Clean("/"+strings.TrimLeft(p, "/"))] = struct{}{}
+		invalidSet[folderMounterCleanPath(p)] = struct{}{}
 	}
 	roByPath := make(map[string]bool, len(mounts))
 	for _, mount := range mounts {
 		roByPath[mount.UCloudPath] = mount.ReadOnly
 	}
 
-	folderMounterJobOpMutex.Lock()
-	defer folderMounterJobOpMutex.Unlock()
-
-	currentJob, exists := controller.JobRetrieve(jobId)
-	if !exists {
-		return
-	}
-
 	filtered := make([]orc.AppParameterValue, 0, len(currentJob.Specification.Resources))
-	changed := false
 	for _, value := range currentJob.Specification.Resources {
 		if FolderMounterIsDynamicResource(value) {
-			cleanPath := filepath.Clean("/" + strings.TrimLeft(value.Path, "/"))
+			cleanPath := folderMounterCleanPath(value.Path)
 			if _, drop := invalidSet[cleanPath]; drop {
-				changed = true
 				continue
 			}
-			if desiredRo, found := roByPath[cleanPath]; found && value.ReadOnly != desiredRo {
+			if desiredRo, found := roByPath[cleanPath]; found {
 				value.ReadOnly = desiredRo
-				changed = true
 			}
 		}
 		filtered = append(filtered, value)
 	}
-	if !changed {
+	folderMounterPersistJobResourcesLocked(currentJob, filtered)
+}
+
+func folderMounterSyncFolderShellJobResourcesLocked(jobId string, mounts []folderMounterResolvedMount) {
+	currentJob, ok := controller.JobRetrieve(jobId)
+	if !ok {
 		return
 	}
+	desired := make([]orc.AppParameterValue, 0, len(mounts))
+	for _, mount := range mounts {
+		desired = append(desired, orc.AppParameterValueFileWithMountPath(
+			mount.UCloudPath,
+			mount.ReadOnly,
+			mount.ContainerPath,
+		))
+	}
+	folderMounterPersistJobResourcesLocked(currentJob, desired)
+}
 
-	updatedJob := *currentJob
-	updatedJob.Specification.Resources = filtered
-	controller.JobTrackNew(updatedJob)
-	_ = controller.JobTrackRawUpdates([]orc.ResourceUpdateAndId[orc.JobUpdate]{
-		{
-			Id: updatedJob.Id,
-			Update: orc.JobUpdate{
-				ResourceList: util.OptValue(filtered),
-			},
-		},
-	})
+func folderMounterSyncFolderShellJobResources(jobId string, mounts []folderMounterResolvedMount) {
+	folderMounterJobOpMutex.Lock()
+	defer folderMounterJobOpMutex.Unlock()
+	folderMounterSyncFolderShellJobResourcesLocked(jobId, mounts)
 }
 
 func folderMounterMonitorJobPods(
@@ -1580,7 +1550,7 @@ func folderMounterMonitorJobPods(
 		}
 		resourceRoMismatch := false
 		for _, value := range dynamicResources {
-			cleanPath := filepath.Clean("/" + strings.TrimLeft(value.Path, "/"))
+			cleanPath := folderMounterCleanPath(value.Path)
 			if desiredRo, found := resolvedRoByPath[cleanPath]; found && value.ReadOnly != desiredRo {
 				resourceRoMismatch = true
 				break
@@ -1594,95 +1564,79 @@ func folderMounterMonitorJobPods(
 			continue
 		}
 
-		folderMounterPodMutex.Lock()
-		alreadyReconciling := folderMounterReconcilingPod[pod.Name]
-		if !alreadyReconciling {
-			folderMounterReconcilingPod[pod.Name] = true
-		}
-		folderMounterPodMutex.Unlock()
-		if alreadyReconciling {
-			continue
-		}
+		podName := pod.Name
+		jobId := job.Id
+		folderMounterStartPodReconcile(podName, func() {
+			folderMounterJobOpMutex.Lock()
+			defer folderMounterJobOpMutex.Unlock()
 
-		podCopy := pod.DeepCopy()
-		jobCopy := *job
-		resolutionCopy := resolution
-		combinedCopy := combinedDrivesRo
-		shouldUpdateJobResources := hasInvalid || resourceRoMismatch
-
-		go func() {
-			defer func() {
-				folderMounterPodMutex.Lock()
-				delete(folderMounterReconcilingPod, podCopy.Name)
-				folderMounterPodMutex.Unlock()
-			}()
-
-			specs := folderMounterSpecsFromResolved(resolutionCopy.Mounts)
-			resp, syncErr := folderMounterSyncPodWithEvacuation(&jobCopy, podCopy, mountId, specs, foldermounter.FolderMounterBusyEvict)
-			if resp.EvictedCount > 0 {
-				log.Info("Evicted %d process(es) holding revoked/downgraded folder mounts on job %s pod %s", resp.EvictedCount, jobCopy.Id, podCopy.Name)
-			}
-			if resp.RequiresPodKill {
-				log.Warn("Could not strictly unmount revoked/downgraded folder mounts on job %s pod %s; terminating pod", jobCopy.Id, podCopy.Name)
-				folderMounterKillPodForRevocation(jobCopy.Id, podCopy, false)
+			latestJob, exists := controller.JobRetrieve(jobId)
+			if !exists || latestJob.Status.State.IsFinal() {
 				return
 			}
+			latestPod, podExists := shared.JobPods.Retrieve(podName)
+			if !podExists || latestPod.DeletionTimestamp != nil || latestPod.Annotations[FolderMounterAnnotationMountId] != mountId {
+				return
+			}
+
+			latestDynamic := FolderMounterDynamicResources(latestJob)
+			latestResolution := folderMounterResolveJobDynamicMounts(latestJob, latestDynamic)
+			latestCombined := folderMounterComputeCombinedDrivesRo(latestJob, latestResolution.MountedDrivesRo)
+
+			killed, syncErr := folderMounterApplyPodReconcile(latestJob, latestPod, mountId, "", latestResolution.Mounts, latestCombined, false)
 			if syncErr != nil {
-				log.Warn("Failed to reconcile dynamic folder mounts for job %s pod %s: %v", jobCopy.Id, podCopy.Name, syncErr)
+				log.Warn("Failed to reconcile dynamic folder mounts for job %s pod %s: %v", latestJob.Id, latestPod.Name, syncErr)
 				return
 			}
-
-			folderMounterRecordActivityDelta(&jobCopy, podCopy.Name, podCopy.Spec.NodeName, mountId, resolutionCopy.Mounts)
-			patchErr := folderMounterPatchPodAnnotations(podCopy.Name, "", combinedCopy)
-			if patchErr != nil {
-				log.Warn("Failed to patch pod annotations after dynamic folder reconcile for job %s pod %s: %v", jobCopy.Id, podCopy.Name, patchErr)
+			if !killed {
+				folderMounterSyncRegularJobResourcesLocked(latestJob, latestResolution.InvalidFolders, latestResolution.Mounts)
 			}
-			if shouldUpdateJobResources {
-				folderMounterSyncRegularJobResources(jobCopy.Id, resolutionCopy.InvalidFolders, resolutionCopy.Mounts)
-			}
-		}()
+		})
 	}
 }
 
-func folderMounterSyncFolderShellJobResources(jobId string, mounts []folderMounterResolvedMount) {
-	currentJob, ok := controller.JobRetrieve(jobId)
-	if !ok {
-		return
-	}
+func folderMounterSyncJobPodsWithRollback(
+	job *orc.Job,
+	pods []*core.Pod,
+	prevResolution folderMounterResolution,
+	nextResolution folderMounterResolution,
+	evacuateOnBusy bool,
+) *util.HttpError {
+	prevSpecs := folderMounterSpecsFromResolved(prevResolution.Mounts)
+	nextSpecs := folderMounterSpecsFromResolved(nextResolution.Mounts)
 
-	desired := make([]orc.AppParameterValue, 0, len(mounts))
-	for _, mount := range mounts {
-		desired = append(desired, orc.AppParameterValueFileWithMountPath(
-			mount.UCloudPath,
-			mount.ReadOnly,
-			mount.ContainerPath,
-		))
-	}
-
-	same := len(currentJob.Specification.Resources) == len(desired)
-	if same {
-		for i := range desired {
-			if !currentJob.Specification.Resources[i].Equal(desired[i]) {
-				same = false
-				break
+	syncedPods := make([]*core.Pod, 0, len(pods))
+	for _, pod := range pods {
+		mountId := pod.Annotations[FolderMounterAnnotationMountId]
+		var resp foldermounter.FolderMounterResponse
+		var syncErr *util.HttpError
+		if evacuateOnBusy {
+			resp, syncErr = folderMounterSyncPodWithEvacuation(pod, mountId, nextSpecs, foldermounter.FolderMounterBusyReject)
+		} else {
+			resp, syncErr = folderMounterSyncOnNode(pod.Spec.NodeName, pod, mountId, nextSpecs, foldermounter.FolderMounterBusyReject)
+		}
+		if resp.Busy || syncErr != nil {
+			for _, synced := range syncedPods {
+				_, _ = folderMounterSyncOnNode(synced.Spec.NodeName, synced, synced.Annotations[FolderMounterAnnotationMountId], prevSpecs, foldermounter.FolderMounterBusyReject)
 			}
+			if resp.Busy {
+				return folderMounterFormatBusyError(resp)
+			}
+			return syncErr
+		}
+		syncedPods = append(syncedPods, pod)
+	}
+
+	combinedDrivesRo := folderMounterComputeCombinedDrivesRo(job, nextResolution.MountedDrivesRo)
+	for _, pod := range syncedPods {
+		mountId := pod.Annotations[FolderMounterAnnotationMountId]
+		folderMounterRecordActivityDelta(job, pod.Name, pod.Spec.NodeName, mountId, nextResolution.Mounts)
+		patchErr := folderMounterPatchPodAnnotations(pod.Name, "", combinedDrivesRo)
+		if patchErr != nil {
+			log.Warn("Failed to patch pod annotations after folder mount update on job %s pod %s: %v", job.Id, pod.Name, patchErr)
 		}
 	}
-	if same {
-		return
-	}
-
-	updatedJob := *currentJob
-	updatedJob.Specification.Resources = desired
-	controller.JobTrackNew(updatedJob)
-	_ = controller.JobTrackRawUpdates([]orc.ResourceUpdateAndId[orc.JobUpdate]{
-		{
-			Id: updatedJob.Id,
-			Update: orc.JobUpdate{
-				ResourceList: util.OptValue(desired),
-			},
-		},
-	})
+	return nil
 }
 
 func containersAttachResource(
@@ -1696,7 +1650,7 @@ func containersAttachResource(
 		return orc.AppParameterValue{}, util.UserHttpError("Job not found.")
 	}
 
-	cleanFolder := filepath.Clean("/" + strings.TrimLeft(strings.TrimSpace(resource.Path), "/"))
+	cleanFolder := folderMounterCleanPath(resource.Path)
 	if cleanFolder == "/" || cleanFolder == "." {
 		return orc.AppParameterValue{}, util.UserHttpError("Invalid folder path.")
 	}
@@ -1720,19 +1674,16 @@ func containersAttachResource(
 		}
 
 		resolution := folderMounterResolveDesiredMounts(job.Owner, sandbox.Folders)
-		folderMounterSyncFolderShellJobResources(job.Id, resolution.Mounts)
-
 		for _, mount := range resolution.Mounts {
 			if mount.UCloudPath == cleanFolder {
 				return orc.AppParameterValueFileWithMountPath(cleanFolder, mount.ReadOnly, mount.ContainerPath), nil
 			}
 		}
-
-		resolvedPath, ok := folderMounterResolveContainerPathForFolder(sandbox.Owner, sandbox.Folders, cleanFolder)
-		if ok {
+		resolvedPath, matched := folderMounterMatchContainerPath(resolution.Mounts, cleanFolder)
+		if matched {
 			return orc.AppParameterValueFileWithMountPath(cleanFolder, resource.ReadOnly, resolvedPath), nil
 		}
-		return orc.AppParameterValueFileWithMountPath(cleanFolder, resource.ReadOnly, FolderShellMountRoot), nil
+		return orc.AppParameterValue{}, util.UserHttpError("Unable to mount folder.")
 	}
 
 	folderMounterJobOpMutex.Lock()
@@ -1745,7 +1696,6 @@ func containersAttachResource(
 	if currentJob.Status.State != orc.JobStateRunning {
 		return orc.AppParameterValue{}, util.UserHttpError("Folders can only be attached to running container jobs.")
 	}
-
 	if shared.IsSensitiveProject(currentJob.Owner.Project.Value) || FolderMounterJobHasSensitiveMount(currentJob) {
 		return orc.AppParameterValue{}, util.UserHttpError("Dynamic folder mounting is not supported for sensitive projects.")
 	}
@@ -1754,12 +1704,12 @@ func containersAttachResource(
 	if !driveOk {
 		return orc.AppParameterValue{}, util.UserHttpError("Invalid folder path.")
 	}
-	drive, driveFound := controller.DriveRetrieve(driveId)
-	if !driveFound {
+	drive, driveExists := controller.DriveRetrieve(driveId)
+	if !driveExists {
 		return orc.AppParameterValue{}, util.UserHttpError("Drive not found.")
 	}
 	if controller.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
-		return orc.AppParameterValue{}, util.UserHttpError("Drive is locked due to insufficient quota and cannot be mounted.")
+		return orc.AppParameterValue{}, util.UserHttpError("Drive is currently locked.")
 	}
 
 	canWrite := controller.DriveCanUse(currentJob.Owner, driveId, false)
@@ -1771,22 +1721,14 @@ func containersAttachResource(
 
 	existingDynamic := FolderMounterDynamicResources(currentJob)
 	for _, existing := range existingDynamic {
-		if filepath.Clean("/"+strings.TrimLeft(existing.Path, "/")) == cleanFolder {
+		if folderMounterCleanPath(existing.Path) == cleanFolder {
 			return orc.AppParameterValue{}, util.UserHttpError("Folder is already attached.")
 		}
 	}
 
-	pods := folderMounterCollectRunningJobPods(currentJob)
-	if len(pods) == 0 {
-		return orc.AppParameterValue{}, util.UserHttpError("Job has no running pods.")
-	}
-	for _, pod := range pods {
-		if pod.Annotations[FolderMounterAnnotationMountId] == "" {
-			return orc.AppParameterValue{}, util.UserHttpError("This job was started without dynamic folder mounting support.")
-		}
-		if !FolderMounterIsAvailableOnNode(pod.Spec.NodeName) {
-			return orc.AppParameterValue{}, util.UserHttpError("Folder mounter service is unavailable on node %s.", pod.Spec.NodeName)
-		}
+	pods, podsErr := folderMounterValidateAndCollectJobPods(currentJob)
+	if podsErr != nil {
+		return orc.AppParameterValue{}, podsErr
 	}
 
 	mountPath := folderMounterChooseStableMountPath(existingDynamic, cleanFolder)
@@ -1796,37 +1738,15 @@ func containersAttachResource(
 	prevResolution := folderMounterResolveJobDynamicMounts(currentJob, existingDynamic)
 	nextResolution := folderMounterResolveJobDynamicMounts(currentJob, nextDynamic)
 	for _, invalid := range nextResolution.InvalidFolders {
-		if filepath.Clean("/"+strings.TrimLeft(invalid, "/")) == cleanFolder {
+		if folderMounterCleanPath(invalid) == cleanFolder {
 			return orc.AppParameterValue{}, util.UserHttpError("Unable to mount folder.")
 		}
 	}
 
-	prevSpecs := folderMounterSpecsFromResolved(prevResolution.Mounts)
-	nextSpecs := folderMounterSpecsFromResolved(nextResolution.Mounts)
-
-	syncedPods := make([]*core.Pod, 0, len(pods))
-	for _, pod := range pods {
-		mountId := pod.Annotations[FolderMounterAnnotationMountId]
-		_, syncErr := folderMounterSyncPod(pod, mountId, nextSpecs, foldermounter.FolderMounterBusyReject)
-		if syncErr != nil {
-			for _, synced := range syncedPods {
-				_, _ = folderMounterSyncPod(synced, synced.Annotations[FolderMounterAnnotationMountId], prevSpecs, foldermounter.FolderMounterBusyReject)
-			}
-			return orc.AppParameterValue{}, syncErr
-		}
-		syncedPods = append(syncedPods, pod)
+	syncErr := folderMounterSyncJobPodsWithRollback(currentJob, pods, prevResolution, nextResolution, false)
+	if syncErr != nil {
+		return orc.AppParameterValue{}, syncErr
 	}
-
-	combinedDrivesRo := folderMounterComputeCombinedDrivesRo(currentJob, nextResolution.MountedDrivesRo)
-	for _, pod := range syncedPods {
-		mountId := pod.Annotations[FolderMounterAnnotationMountId]
-		folderMounterRecordActivityDelta(currentJob, pod.Name, pod.Spec.NodeName, mountId, nextResolution.Mounts)
-		patchErr := folderMounterPatchPodAnnotations(pod.Name, "", combinedDrivesRo)
-		if patchErr != nil {
-			log.Warn("Failed to patch pod annotations after attaching folder on job %s pod %s: %v", currentJob.Id, pod.Name, patchErr)
-		}
-	}
-
 	return newResource, nil
 }
 
@@ -1841,7 +1761,7 @@ func containersDetachResource(
 		return util.UserHttpError("Job not found.")
 	}
 
-	cleanFolder := filepath.Clean("/" + strings.TrimLeft(strings.TrimSpace(resource.Path), "/"))
+	cleanFolder := folderMounterCleanPath(resource.Path)
 	if cleanFolder == "/" || cleanFolder == "." {
 		return util.UserHttpError("Invalid folder path.")
 	}
@@ -1863,15 +1783,16 @@ func containersDetachResource(
 		}
 		nextFolders := make([]string, 0, len(config.Folders))
 		for _, existing := range config.Folders {
-			if filepath.Clean("/"+strings.TrimLeft(existing, "/")) == cleanFolder {
+			if folderMounterCleanPath(existing) == cleanFolder {
 				continue
 			}
 			nextFolders = append(nextFolders, existing)
 		}
+
 		mountId := pod.Annotations[FolderMounterAnnotationMountId]
-		nextResolution := folderMounterResolveDesiredMounts(job.Owner, nextFolders)
-		nextSpecs := folderMounterSpecsFromResolved(nextResolution.Mounts)
-		resp, syncErr := folderMounterSyncPodWithEvacuation(job, pod, mountId, nextSpecs, foldermounter.FolderMounterBusyReject)
+		prevSpecs := folderMounterSpecsFromResolved(folderMounterResolveDesiredMounts(job.Owner, config.Folders).Mounts)
+		nextSpecs := folderMounterSpecsFromResolved(folderMounterResolveDesiredMounts(job.Owner, nextFolders).Mounts)
+		resp, syncErr := folderMounterSyncPodWithEvacuation(pod, mountId, nextSpecs, foldermounter.FolderMounterBusyReject)
 		if resp.Busy {
 			return folderMounterFormatBusyError(resp)
 		}
@@ -1879,13 +1800,11 @@ func containersDetachResource(
 			return syncErr
 		}
 
-		sandbox, err := shared.TerminalRemoveFolder(iapp.Value.Owner, util.OptNone[string](), cleanFolder)
-		if err != nil {
-			return err
+		_, removeErr := shared.TerminalRemoveFolder(iapp.Value.Owner, util.OptNone[string](), cleanFolder)
+		if removeErr != nil {
+			_, _ = folderMounterSyncOnNode(pod.Spec.NodeName, pod, mountId, prevSpecs, foldermounter.FolderMounterBusyReject)
+			return removeErr
 		}
-
-		resolution := folderMounterResolveDesiredMounts(job.Owner, sandbox.Folders)
-		folderMounterSyncFolderShellJobResources(job.Id, resolution.Mounts)
 		return nil
 	}
 
@@ -1905,7 +1824,7 @@ func containersDetachResource(
 	removed := false
 
 	for _, value := range existingDynamic {
-		candidate := filepath.Clean("/" + strings.TrimLeft(value.Path, "/"))
+		candidate := folderMounterCleanPath(value.Path)
 		sameMountPath := strings.TrimSpace(resource.MountPath) == "" || filepath.Clean(value.MountPath) == filepath.Clean(resource.MountPath)
 		if candidate == cleanFolder && sameMountPath {
 			removed = true
@@ -1918,49 +1837,12 @@ func containersDetachResource(
 		return util.UserHttpError("Only dynamically attached folders can be detached from a running container job.")
 	}
 
-	pods := folderMounterCollectRunningJobPods(currentJob)
-	if len(pods) == 0 {
-		return util.UserHttpError("Job has no running pods.")
-	}
-	for _, pod := range pods {
-		if pod.Annotations[FolderMounterAnnotationMountId] == "" {
-			return util.UserHttpError("This job was started without dynamic folder mounting support.")
-		}
-		if !FolderMounterIsAvailableOnNode(pod.Spec.NodeName) {
-			return util.UserHttpError("Folder mounter service is unavailable on node %s.", pod.Spec.NodeName)
-		}
+	pods, podsErr := folderMounterValidateAndCollectJobPods(currentJob)
+	if podsErr != nil {
+		return podsErr
 	}
 
 	prevResolution := folderMounterResolveJobDynamicMounts(currentJob, existingDynamic)
 	nextResolution := folderMounterResolveJobDynamicMounts(currentJob, nextDynamic)
-	prevSpecs := folderMounterSpecsFromResolved(prevResolution.Mounts)
-	nextSpecs := folderMounterSpecsFromResolved(nextResolution.Mounts)
-
-	syncedPods := make([]*core.Pod, 0, len(pods))
-	for _, pod := range pods {
-		mountId := pod.Annotations[FolderMounterAnnotationMountId]
-		resp, syncErr := folderMounterSyncPodWithEvacuation(currentJob, pod, mountId, nextSpecs, foldermounter.FolderMounterBusyReject)
-		if resp.Busy || syncErr != nil {
-			for _, synced := range syncedPods {
-				_, _ = folderMounterSyncPod(synced, synced.Annotations[FolderMounterAnnotationMountId], prevSpecs, foldermounter.FolderMounterBusyReject)
-			}
-			if resp.Busy {
-				return folderMounterFormatBusyError(resp)
-			}
-			return syncErr
-		}
-		syncedPods = append(syncedPods, pod)
-	}
-
-	combinedDrivesRo := folderMounterComputeCombinedDrivesRo(currentJob, nextResolution.MountedDrivesRo)
-	for _, pod := range syncedPods {
-		mountId := pod.Annotations[FolderMounterAnnotationMountId]
-		folderMounterRecordActivityDelta(currentJob, pod.Name, pod.Spec.NodeName, mountId, nextResolution.Mounts)
-		patchErr := folderMounterPatchPodAnnotations(pod.Name, "", combinedDrivesRo)
-		if patchErr != nil {
-			log.Warn("Failed to patch pod annotations after detaching folder on job %s pod %s: %v", currentJob.Id, pod.Name, patchErr)
-		}
-	}
-
-	return nil
+	return folderMounterSyncJobPodsWithRollback(currentJob, pods, prevResolution, nextResolution, true)
 }
