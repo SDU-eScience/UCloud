@@ -849,13 +849,13 @@ export const VmAccessResourceManagerDialog: React.FunctionComponent<{
     selectTitle?: string;
     attached: compute.AppParameterValue[];
     emptyMessage: string;
-    renderSelector?: (
+    renderSelector: (
         onSelect: (resource: compute.AppParameterValue, title: string) => void,
         headerControls?: ResourceBrowseHeaderControls,
     ) => React.ReactNode;
-    onAttach? : (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
-    onRemove? : (resource: compute.AppParameterValue) => Promise<void>;
-    labelForResource: (resource: compute.AppParameterValue) => string;
+    onAttach: (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
+    onRemove: (resource: compute.AppParameterValue) => Promise<void>;
+    labelForResource: (resource: compute.AppParameterValue) => React.ReactNode;
     inlineCreationLabel?: string;
     inlineChoices?: (resource: compute.AppParameterValue) => Promise<string[]>;
 }> = ({title, selectTitle, attached, emptyMessage, renderSelector, onAttach, onRemove, labelForResource, inlineCreationLabel, inlineChoices}) => {
@@ -890,7 +890,7 @@ export const VmAccessResourceManagerDialog: React.FunctionComponent<{
         e?.preventDefault();
         if (!inlineCreationIsValid) return;
         if (inlineResourceBeingCreated) {
-            onAttach?.(inlineResourceBeingCreated, inlineCreationValue);
+            onAttach(inlineResourceBeingCreated, inlineCreationValue);
         }
         closeInlineCreation();
     }, [inlineResourceBeingCreated, inlineCreationValue, inlineCreationIsValid, closeInlineCreation]);
@@ -909,7 +909,7 @@ export const VmAccessResourceManagerDialog: React.FunctionComponent<{
             if (inlineChoices) inlineChoices(resource).then(setChoices)
                 .catch(e => displayErrorMessageOrDefault(e, "Failed to load reserved IPs"));
         } else {
-            onAttach?.(resource);
+            onAttach(resource);
         }
     }, [onAttach, inlineCreationLabel, inlineChoices]);
 
@@ -923,7 +923,7 @@ export const VmAccessResourceManagerDialog: React.FunctionComponent<{
     }, []);
 
     const onRemoveResource = useCallback((resource: compute.AppParameterValue) => {
-        onRemove?.(resource);
+        onRemove(resource);
     }, [onRemove]);
 
     if (isSelecting) {
@@ -951,12 +951,12 @@ export const VmAccessResourceManagerDialog: React.FunctionComponent<{
     const isEmpty = inlineResourceBeingCreated === null && attached.length === 0;
 
     return <AccessManagerDialog
-            header={<>
-                <Heading.h3>{title}</Heading.h3>
-                {onAttach ? <div className={VmAccessManagerControls}>
-                    <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
-                </div> : null}
-            </>}
+        header={<>
+            <Heading.h3>{title}</Heading.h3>
+            <div className={VmAccessManagerControls}>
+                <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
+            </div>
+        </>}
     >
         {isEmpty ? (
             <Box color="textSecondary">{emptyMessage}</Box>
@@ -1000,11 +1000,11 @@ export const VmAccessResourceManagerDialog: React.FunctionComponent<{
                 {attached.map((resource, idx) => (
                     <Flex key={`${vmAccessResourceKey(resource)}-${idx}`} gap={"8px"}>
                         <Box flexGrow={1}>{labelForResource(resource)}</Box>
-                        {onRemove ? <IconButton
+                        <IconButton
                             tooltip={"Remove resource"}
                             onClick={() => onRemoveResource(resource)}
                             icon={"heroMinus"}
-                        /> : null}
+                        />
                     </Flex>
                 ))}
             </div>
@@ -1057,7 +1057,7 @@ function vmAccessResourceKey(resource: compute.AppParameterValue): string {
     return resource.type;
 }
 
-export function vmAccessResourceLabel(
+function vmAccessResourceLabel(
     resource: compute.AppParameterValue,
     publicLinksById: Record<string, PublicLink>,
     privateNetworksById: Record<string, PrivateNetwork>,

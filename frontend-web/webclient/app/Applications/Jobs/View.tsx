@@ -45,15 +45,15 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {Access, isVmNetworkValue, JobHeader, ParsedSshAccess, SystemInformation, VirtualMachineStatus, vmAccessResourceLabel, VmAccessResourceManagerDialog, VmContentGrid, VmDetailRowWithAction, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
+import {Access, isVmNetworkValue, JobHeader, ParsedSshAccess, SystemInformation, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
-import {IconButton} from "@/ui-components/IconButton";
 import {useJobVizProperties} from "./JobViz/StreamProcessor";
 import ReactModal from "react-modal";
 import { CardClass } from "@/ui-components/Card";
-import { largeModalStyle } from "@/Utilities/ModalUtilities";
+import {slimModalStyle} from "@/Utilities/ModalUtilities";
+import Table, { TableCell, TableHeader, TableHeaderCell, TableRow } from "@/ui-components/Table";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -745,46 +745,56 @@ const RunningContent: React.FunctionComponent<{
         <ReactModal
             isOpen={accessDialog != null}
             ariaHideApp={false}
-            style={largeModalStyle}
+            style={slimModalStyle}
             shouldCloseOnEsc
             shouldCloseOnOverlayClick
             onRequestClose={() => setAccessDialog(null)}
             className={CardClass}
         >
             {accessDialog !== "peers" ? null :
-                <VmAccessResourceManagerDialog
-                    title="View connected jobs"
-                    attached={peers}
-                    emptyMessage="No connected jobs are currently attached to this job."
-                    labelForResource={(resource: compute.AppParameterValueNS.Peer) => {
-                        console.log(resource);
-                        return "foo"
-                    }}
-                />
+                <Table>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
+                            <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
+                        </TableRow>
+                    </TableHeader>
+                    <tbody>
+                        {peers.map(it =>
+                            <TableRow key={it.jobId}>
+                                <TableCell textAlign="left" width={"120px"}>
+                                    <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
+                                        {it.jobId}
+                                        {" "}
+                                        <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
+                                    </Link>
+                                </TableCell>
+
+                                <TableCell textAlign="left">
+                                    <code><Truncate width={1}>{it.hostname}</Truncate></code>
+                                </TableCell>
+                            </TableRow>
+                        )}
+                    </tbody>
+                </Table>
             }
-            {accessDialog !== "ingress" ? null :
-                <VmAccessResourceManagerDialog
-                    title="View public links"
-                    attached={ingresses}
-                    emptyMessage="No public links are currently attached to this job."
-                    labelForResource={(resource: compute.AppParameterValueNS.Ingress) => {
-                        console.log(resource);
-                        return "foo"
-                    }}
-                />
-            }
-            {accessDialog !== "networks" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage connected networks"
-                    selectTitle="Select network"
-                    attached={privateNetworks}
-                    emptyMessage="No networks are currently attached to this job."
-                    labelForResource={(resource: VmNetworkValue) => {
-                        console.log(resource)
-                        return "reousrce"
-                    }}
-                />
-            }
+            {accessDialog !== "ingress" ? null : <>
+                This job is publicly available through:
+                <ul style={{paddingLeft: "2em"}}>
+                    {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
+                </ul>
+            </>}
+            {accessDialog !== "networks" ? null : <>
+                This job is publicly available through:
+                <ul style={{paddingLeft: "2em"}}>
+                    {privateNetworks.map(resource => {
+                        const name = resource.id;
+                        return <div>
+                            {resource.ips?.length ? <>{name} ({resource.ips.map(ip => <code>{ip}</code>)})</> : name}
+                        </div>
+                    })}
+                </ul>
+            </>}
         </ReactModal>
 
         <TabbedCard
@@ -815,30 +825,16 @@ const RunningContent: React.FunctionComponent<{
                     </div>
                 </div>
             </TabbedCardTab>
-            </TabbedCard>
-            <Access
-                readonly
-                sshAccess={sshAccess}
-                ingresses={ingresses}
-                peers={peers} // TODO(Jonas): supportPeers ? peers : undefined, maybe
-                privateNetworks={privateNetworks}
-                setAccessDialog={result => setAccessDialog(result as "ingress" | "networks" | "peers" | null)}
-            />
+        </TabbedCard>
 
-            {/* !sshAccess ? null :
-                <TabbedCardTab icon={"heroKey"} name={"SSH"}>
-                    {sshAccess.success ? null : <Warning>
-                        SSH was not configured successfully!
-                    </Warning>}
-                    {!sshAccess.message ? null : <>{sshAccess.message}</>}
-                    {!sshAccess.command ? null : <>
-                        {sshUrl != null ?
-                            <a href={sshUrl}><CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet></a> :
-                            <CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet>
-                        }
-                    </>}
-                </TabbedCardTab>
-            */}
+        <Access
+            readonly
+            sshAccess={sshAccess}
+            ingresses={ingresses}
+            peers={peers}
+            privateNetworks={privateNetworks}
+            setAccessDialog={result => setAccessDialog(result as "ingress" | "networks" | "peers" | null)}
+        />
 
         <JobFolders
             jobId={job.id}
