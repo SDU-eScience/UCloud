@@ -31,8 +31,10 @@ const (
 	TerminalOpResize   = "resize"
 	TerminalOpDetach   = "detach"
 	TerminalOpKill     = "kill"
-	TerminalOpMeta     = "meta"
-	TerminalOpStatus   = "status"
+	TerminalOpMeta        = "meta"
+	TerminalOpStatus      = "status"
+	TerminalOpEvacuate    = "evacuate"
+	TerminalOpEvacuateAck = "evacuateAck"
 
 	TerminalStatusExited   = "exited"
 	TerminalStatusError    = "error"
@@ -59,6 +61,8 @@ type TerminalControl struct {
 	LastOffset    uint64 `json:"lastOffset,omitempty"`
 	Handle        string `json:"handle,omitempty"`
 	SourceHandle  string `json:"sourceHandle,omitempty"`
+	WorkDir       string `json:"workDir,omitempty"`
+	Force         bool   `json:"force,omitempty"`
 	Fallback      bool   `json:"fallback,omitempty"`
 	BaseOffset    uint64 `json:"baseOffset,omitempty"`
 	ResetRequired bool   `json:"resetRequired,omitempty"`

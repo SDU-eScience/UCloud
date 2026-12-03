@@ -38,6 +38,7 @@ type PtyHostSession struct {
 	RingHead     int
 	RingFull     bool
 	TotalBytes   uint64
+	LastInputAt  time.Time
 	Exited       bool
 	ExitCode     int
 }
@@ -255,6 +256,17 @@ func PtyHostDetach(session *PtyHostSession, sink *PtyHostSink) {
 }
 
 func PtyHostWrite(session *PtyHostSession, data []byte) error {
+	if session == nil || session.Ptmx == nil || len(data) == 0 {
+		return nil
+	}
+	session.Mu.Lock()
+	session.LastInputAt = time.Now()
+	session.Mu.Unlock()
+	_, err := session.Ptmx.Write(data)
+	return err
+}
+
+func PtyHostWriteSystem(session *PtyHostSession, data []byte) error {
 	if session == nil || session.Ptmx == nil || len(data) == 0 {
 		return nil
 	}
