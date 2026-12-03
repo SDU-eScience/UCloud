@@ -848,8 +848,8 @@ const RunningContent: React.FunctionComponent<{
             readonly
             sshAccess={sshAccess}
             ingresses={ingresses}
-            // peers={supportsPeers ? peers : undefined}
             privateNetworks={privateNetworks}
+            publicIps={publicIps}
             setAccessDialog={result => setAccessDialog(result as "ingress" | "networks" | "peers" | null)}
         />
 
