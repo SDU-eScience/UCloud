@@ -781,9 +781,9 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                             onClick={confirmRestart}
                         />
                     )}
-                    ingresses={ingresses}
-                    publicIps={publicIps}
-                    privateNetworks={privateNetworks}
+                    ingresses={accessIngresses}
+                    publicIps={accessPublicIps}
+                    privateNetworks={accessPrivateNetworks}
                     setAccessDialog={result => setAccessDialog(result as null |"ingress" |"network" | "networks")}
                 />
 
