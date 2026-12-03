@@ -48,6 +48,7 @@ import {sendFailureNotification} from "@/Notifications";
 import {dialogStore} from "@/Dialog/DialogStore";
 import {retrieveNetworkReservations} from "@/Applications/PrivateNetwork/Reservations";
 import {IconName} from "@/ui-components/Icon";
+import CodeSnippet from "@/ui-components/CodeSnippet";
 
 interface InterfaceTarget {
     rank: number;
@@ -926,36 +927,37 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
     }, [onRemove]);
 
     if (isSelecting) {
-        return <div className={VmAccessManagerDialogBody}>
-            <div className={VmAccessManagerHeader}>
-                <Heading.h3>
-                    <Flex gap={"8px"} alignItems={"center"}>
-                        <IconButton tooltip={"Back"} onClick={onBackToManage} icon={"heroArrowLeft"} />
-                        {selectTitle}
-                    </Flex>
-                </Heading.h3>
-                <div className={VmAccessManagerControls}>
-                    {selectorRefresh == null ? null : (
-                        <RefreshButton loading={false} refresh={selectorRefresh} />
-                    )}
-                    <div ref={setSelectorProjectSwitcherTarget} />
-                </div>
-            </div>
-
+        return <AccessManagerDialog
+            header={
+                <>
+                    <Heading.h3>
+                        <Flex gap={"8px"} alignItems={"center"}>
+                            <IconButton tooltip={"Back"} onClick={onBackToManage} icon={"heroArrowLeft"} />
+                            {selectTitle}
+                        </Flex>
+                    </Heading.h3>
+                    <div className={VmAccessManagerControls}>
+                        {selectorRefresh == null ? null : (
+                            <RefreshButton loading={false} refresh={selectorRefresh} />
+                        )}
+                        <div ref={setSelectorProjectSwitcherTarget} />
+                    </div>
+                </>}
+        >
             <div>{renderSelector(onSelectFromBrowse, selectorHeaderControls)}</div>
-        </div>;
+        </AccessManagerDialog>;
     }
 
     const isEmpty = inlineResourceBeingCreated === null && attached.length === 0;
 
-    return <div className={VmAccessManagerDialogBody}>
-        <div className={VmAccessManagerHeader}>
-            <Heading.h3>{title}</Heading.h3>
-            <div className={VmAccessManagerControls}>
-                <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
-            </div>
-        </div>
-
+    return <AccessManagerDialog
+            header={<>
+                <Heading.h3>{title}</Heading.h3>
+                <div className={VmAccessManagerControls}>
+                    <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
+                </div>
+            </>}
+    >
         {isEmpty ? (
             <Box color="textSecondary">{emptyMessage}</Box>
         ) : (
@@ -1007,7 +1009,7 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
                 ))}
             </div>
         )}
-    </div>;
+    </AccessManagerDialog>;
 };
 
 function VmDeleteDialog({job, onConfirm}: {job: Job; onConfirm: () => Promise<void>}): React.ReactNode {
@@ -1489,23 +1491,26 @@ export function Access({
                     {sshAccess ? <>
                         <dt>SSH access</dt>
                         <dd className={VmDetailRowWithAction}>
-                            <code
-                                style={{cursor: "pointer"}}
-                                onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
-                                title={sshAccess.command ?? undefined}
-                            >
-                                {sshAccess.command}
-                            </code>
+                            {sshAccess.url ?
+                                <a href={sshAccess.url} style={{ cursor: "pointer" }}>
+                                    <code>{sshAccess.command}</code>
+                                </a>
+                            :
+                                <code
+                                    style={{ cursor: "pointer" }}
+                                    onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
+                                    title={sshAccess.command ?? undefined}
+                                >
+                                    {sshAccess.command}
+                                </code>
+                            }
                             <IconButton
                                 tooltip={"Copy to clipboard"}
                                 onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
                                 icon={"heroDocumentDuplicate"}
                             />
                         </dd>
-                        {sshAccess.message ? <>
-                            <dt></dt>
-                            <dd>{sshAccess.message}</dd>
-                        </> : null}
+                        {sshAccess.message ? <><dt></dt><dd>{sshAccess.message}</dd></> : null}
                     </> : null}
                     {peers ? <>
                         <dt>Connected jobs</dt>
@@ -1555,4 +1560,14 @@ export interface ParsedSshAccess {
     success: boolean;
     command: string | null;
     message: string | null;
+    url?: string | null;
+}
+
+function AccessManagerDialog({ header, children }: React.PropsWithChildren<{header: React.ReactNode;}>) {
+    return <div className={VmAccessManagerDialogBody}>
+        <div className={VmAccessManagerHeader}>
+            {header}
+        </div>
+        {children}
+    </div>
 }

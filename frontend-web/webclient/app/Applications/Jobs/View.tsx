@@ -51,6 +51,7 @@ import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
 import {IconButton} from "@/ui-components/IconButton";
 import {useJobVizProperties} from "./JobViz/StreamProcessor";
+import ReactModal from "react-modal";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -734,9 +735,23 @@ const RunningContent: React.FunctionComponent<{
     }
 
     const sshUrl = React.useMemo(() => transformToSSHUrl(sshAccess?.command), [sshAccess?.command]);
+    if (sshAccess) {
+        sshAccess.url = sshUrl
+    }
 
     return <>
-        <TabbedCard>
+        <TabbedCard
+            rightControls={(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
+                {/* TODO(Jonas): Change to dropdown like for terminals? */}
+                <dt style={{marginRight: "-26px"}}>Extend allocation (hours)</dt>
+                <dd>
+                    <Flex gap="8px">
+                        <Button onClick={() => extendJob(1)}>+1</Button>
+                        <Button onClick={() => extendJob(8)}>+8</Button>
+                        <Button onClick={() => extendJob(24)}>+24</Button>
+                    </Flex>
+                </dd>
+            </>}>
             <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
                 <div className={VmTabBody}>
                     <div className={VmDetails}>
@@ -750,18 +765,6 @@ const RunningContent: React.FunctionComponent<{
                                 <dt>Time remaining: </dt><dd><TimeLeft expiresAt={expiresAt ?? -1} /></dd>
                             </>
                         }
-
-                        {(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
-                            {/* TODO(Jonas): Add to right controls instead */}
-                            <dt style={{ paddingTop: "6px" }}>Extend allocation (hours)</dt>
-                            <dd>
-                                <Flex gap="8px">
-                                    <Button onClick={() => extendJob(1)}>+1</Button>
-                                    <Button onClick={() => extendJob(8)}>+8</Button>
-                                    <Button onClick={() => extendJob(24)}>+24</Button>
-                                </Flex>
-                            </dd>
-                        </>}
                     </div>
                 </div>
             </TabbedCardTab>
