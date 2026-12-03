@@ -15,6 +15,10 @@ func SetActiveWorkspace(projectId string) {
 	rpc.DefaultClient.ProjectId = util.OptStringIfNotEmpty(projectId)
 }
 
+func SetProvider(provider string) {
+	rpc.DefaultClient.CoreForProvider = util.OptStringIfNotEmpty(provider)
+}
+
 // SetOrUseDefaultWorkspace set active if name is set else use the stored one
 func SetOrUseDefaultWorkspace(cfg *Config, wsName string) (string, error) {
 	if wsName == "" {
@@ -52,11 +56,8 @@ func FindWorkspaceByName(name string) (*Workspace, error) {
 func RetrieveWorkspaces() (map[string]fndapi.Project, error) {
 	result, httpErr := fndapi.ProjectBrowse.Invoke(fndapi.ProjectBrowseRequest{})
 	if httpErr != nil {
-		return map[string]fndapi.Project{}, handleHttpErr(httpErr)
+		return map[string]fndapi.Project{}, HandleHttpErr(httpErr)
 	}
-	//if httpErr.AsError() != nil {
-	//	return map[string]fndapi.Project{}, fmt.Errorf("failed to list workspaces: %s", httpErr.Why)
-	//}
 	workspaces := make(map[string]fndapi.Project)
 	for _, workspace := range result.Items {
 		repoName := RepositoryProjectName(workspace.Specification.Title)

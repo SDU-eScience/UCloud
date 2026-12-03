@@ -32,7 +32,6 @@ var WorkspaceCommands = map[string]CommandFunc{
 	"use":    func() Command { return &WorkspaceUseCommand{} },
 	"get":    func() Command { return &WorkspaceGetCommand{} },
 	"rename": func() Command { return &WorkspaceRenameCommand{} },
-	//"create": func() Command { return &WorkspaceCreateCommand{} },
 }
 
 func (c WorkspaceCreateCommand) Execute() error {

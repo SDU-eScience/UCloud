@@ -403,3 +403,21 @@ func TestAppVMGetProbe(t *testing.T) {
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
+
+func TestVMAttachProbe(t *testing.T) {
+	input := []string{"vm", "attach", "3971", "--public-link", "app-testinglink.dev.cloud.sdu.dk", "--port", "1234", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestPublicLinkListProbe(t *testing.T) {
+	input := []string{"public-link", "list", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}

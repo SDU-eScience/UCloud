@@ -27,7 +27,10 @@ func LoginDirectlyIntoDev() {
 	}
 }
 
-func handleHttpErr(httpErr *util.HttpError) error {
+func HandleHttpErr(httpErr *util.HttpError) error {
+	if httpErr == nil {
+		return nil
+	}
 	switch httpErr.StatusCode {
 	case 403:
 		return fmt.Errorf("Please re-connect by using: ucloud connect")
