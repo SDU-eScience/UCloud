@@ -9,7 +9,7 @@ import (
 
 type ComputeProductsCommand struct {
 	Provider  string `flag:"provider" usage:"Provider name"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 	Verbose   bool   `flag:"verbose" usage:"Show verbose output"`
 }
 

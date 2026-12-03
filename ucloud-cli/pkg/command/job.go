@@ -40,7 +40,7 @@ type JobGetCommand struct {
 }
 
 type JobListCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to list jobs for"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list jobs for"`
 	State     string `flag:"state" usage:"Job state"`
 	App       string `flag:"app" usage:"Application name"`
 	Provider  string `flag:"provider" usage:"Provider name"`
@@ -53,7 +53,7 @@ type JobCreateCommand struct {
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
 	Folder     string            `flag:"folder" usage:"Folder path to mount, e.g. /19/mysubdrive/"`
 	PublicLink string            `flag:"public-link" usage:"Public link"`
-	Workspace  string            `flag:"workspace" usage:"Workspace to create the job in"`
+	Workspace  string            `flag:"workspace" short:"ws" usage:"Workspace to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
 	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
 
@@ -68,7 +68,7 @@ type JobRenameCommand struct {
 
 type JobSearchCommand struct {
 	JobName   string `positional:"job-name" usage:"Job name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to search jobs in"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
 }
 
 type JobExtendCommand struct {
@@ -86,21 +86,21 @@ type JobTerminateCommand struct {
 
 type JobLogsCommand struct {
 	JobID     string `positional:"job-id" usage:"Job ID"`
-	Workspace string `flag:"workspace" usage:"Workspace to search jobs in"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
 	Provider  string `flag:"provider" usage:"Provider"`
 	Follow    bool   `flag:"follow" usage:"Follow logs"`
 }
 
 type JobMachineTypeCommand struct {
 	Provider  string `flag:"provider" usage:"Provider"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type JobShellCommand struct {
 	JobID     string `positional:"job-id" usage:"Job ID"`
 	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
 	Browser   bool   `flag:"browser" usage:"Browser to use"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 // open primary interface to the job, if one eixst (web or VNC in a browser)

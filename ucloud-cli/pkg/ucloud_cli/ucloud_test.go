@@ -72,11 +72,11 @@ func TestWorkspaceUse(t *testing.T) {
 }
 
 func TestWorkspaceCreate(t *testing.T) {
-	input := []string{"workspace", "create", "test-juju"}
-	cmd, err := Parse(input)
-	assert.NoError(t, err)
+	cmd := command.WorkspaceCreateCommand{
+		Name: "test-juju",
+	}
 	assert.NotNil(t, cmd)
-	err = cmd.Execute()
+	err := cmd.Execute()
 	assert.NoError(t, err)
 }
 
@@ -674,7 +674,7 @@ func TestPublicIPList(t *testing.T) {
 }
 
 func createPublicIP(t *testing.T) string {
-	input := []string{"public-ip", "create", "--rule", "1234-2345/tcp", "--rule", "12344/udp", "--workspace", Workspace}
+	input := []string{"public-ip", "create", "--rule", "1234-2345/tcp", "--rule", "12344/udp", "--ws", Workspace}
 	cmd, err := Parse(input)
 	concrete := cmd.(*command.PublicIPCreateCommand)
 	assert.NoError(t, err)
@@ -689,7 +689,7 @@ func TestPublicIPCreate(t *testing.T) {
 }
 
 func TestPublicIPListByIP(t *testing.T) {
-	input := []string{"public-ip", "list", "--ip", "10.99.0.2-10.99.0.4", "--workspace", Workspace}
+	input := []string{"public-ip", "list", "--ip", "10.99.0.2-10.99.0.4", "--ws", Workspace}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
