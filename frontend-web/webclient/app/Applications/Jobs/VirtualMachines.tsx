@@ -81,7 +81,7 @@ export function isVmNetworkValue(resource: compute.AppParameterValue): resource 
     return resource.type === "private_network" || resource.type === "ucloud_network";
 }
 
-function useResourcesById<T>(
+export function useResourcesById<T>(
     params: AppParameterValue[],
     retrieve: (id: string) => Promise<T>,
     setter: (newValue: Record<string, T>) => void,
@@ -844,17 +844,17 @@ function renderUpdate(update: JobUpdate): string {
     return update.status ?? "Status updated";
 }
 
-const VmAccessResourceManagerDialog: React.FunctionComponent<{
+export const VmAccessResourceManagerDialog: React.FunctionComponent<{
     title: string;
-    selectTitle: string;
+    selectTitle?: string;
     attached: compute.AppParameterValue[];
     emptyMessage: string;
-    renderSelector: (
+    renderSelector?: (
         onSelect: (resource: compute.AppParameterValue, title: string) => void,
         headerControls?: ResourceBrowseHeaderControls,
     ) => React.ReactNode;
-    onAttach: (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
-    onRemove: (resource: compute.AppParameterValue) => Promise<void>;
+    onAttach? : (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
+    onRemove? : (resource: compute.AppParameterValue) => Promise<void>;
     labelForResource: (resource: compute.AppParameterValue) => string;
     inlineCreationLabel?: string;
     inlineChoices?: (resource: compute.AppParameterValue) => Promise<string[]>;
@@ -890,7 +890,7 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
         e?.preventDefault();
         if (!inlineCreationIsValid) return;
         if (inlineResourceBeingCreated) {
-            onAttach(inlineResourceBeingCreated, inlineCreationValue);
+            onAttach?.(inlineResourceBeingCreated, inlineCreationValue);
         }
         closeInlineCreation();
     }, [inlineResourceBeingCreated, inlineCreationValue, inlineCreationIsValid, closeInlineCreation]);
@@ -909,7 +909,7 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
             if (inlineChoices) inlineChoices(resource).then(setChoices)
                 .catch(e => displayErrorMessageOrDefault(e, "Failed to load reserved IPs"));
         } else {
-            onAttach(resource);
+            onAttach?.(resource);
         }
     }, [onAttach, inlineCreationLabel, inlineChoices]);
 
@@ -923,7 +923,7 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
     }, []);
 
     const onRemoveResource = useCallback((resource: compute.AppParameterValue) => {
-        onRemove(resource);
+        onRemove?.(resource);
     }, [onRemove]);
 
     if (isSelecting) {
@@ -944,7 +944,7 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
                     </div>
                 </>}
         >
-            <div>{renderSelector(onSelectFromBrowse, selectorHeaderControls)}</div>
+            <div>{renderSelector?.(onSelectFromBrowse, selectorHeaderControls)}</div>
         </AccessManagerDialog>;
     }
 
@@ -953,9 +953,9 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
     return <AccessManagerDialog
             header={<>
                 <Heading.h3>{title}</Heading.h3>
-                <div className={VmAccessManagerControls}>
+                {onAttach ? <div className={VmAccessManagerControls}>
                     <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
-                </div>
+                </div> : null}
             </>}
     >
         {isEmpty ? (
@@ -1000,11 +1000,11 @@ const VmAccessResourceManagerDialog: React.FunctionComponent<{
                 {attached.map((resource, idx) => (
                     <Flex key={`${vmAccessResourceKey(resource)}-${idx}`} gap={"8px"}>
                         <Box flexGrow={1}>{labelForResource(resource)}</Box>
-                        <IconButton
+                        {onRemove ? <IconButton
                             tooltip={"Remove resource"}
                             onClick={() => onRemoveResource(resource)}
                             icon={"heroMinus"}
-                        />
+                        /> : null}
                     </Flex>
                 ))}
             </div>
@@ -1057,7 +1057,7 @@ function vmAccessResourceKey(resource: compute.AppParameterValue): string {
     return resource.type;
 }
 
-function vmAccessResourceLabel(
+export function vmAccessResourceLabel(
     resource: compute.AppParameterValue,
     publicLinksById: Record<string, PublicLink>,
     privateNetworksById: Record<string, PrivateNetwork>,
@@ -1495,8 +1495,7 @@ export function Access({
                                 <a href={sshAccess.url} style={{ cursor: "pointer" }}>
                                     <code>{sshAccess.command}</code>
                                 </a>
-                            :
-                                <code
+                            :   <code
                                     style={{ cursor: "pointer" }}
                                     onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
                                     title={sshAccess.command ?? undefined}

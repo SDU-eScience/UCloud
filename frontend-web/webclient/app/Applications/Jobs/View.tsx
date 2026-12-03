@@ -45,13 +45,15 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {Access, isVmNetworkValue, JobHeader, ParsedSshAccess, SystemInformation, VirtualMachineStatus, VmContentGrid, VmDetailRowWithAction, VmDetails, VmLayout, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
+import {Access, isVmNetworkValue, JobHeader, ParsedSshAccess, SystemInformation, VirtualMachineStatus, vmAccessResourceLabel, VmAccessResourceManagerDialog, VmContentGrid, VmDetailRowWithAction, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
 import {IconButton} from "@/ui-components/IconButton";
 import {useJobVizProperties} from "./JobViz/StreamProcessor";
 import ReactModal from "react-modal";
+import { CardClass } from "@/ui-components/Card";
+import { largeModalStyle } from "@/Utilities/ModalUtilities";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -700,7 +702,10 @@ const RunningContent: React.FunctionComponent<{
 
     const sshAccess: ParsedSshAccess | null = useMemo(() => {
         const res = parseUpdatesForAccess(job.updates);
-        if (res) return res;
+        if (res) {
+            res.url = transformToSSHUrl(res.command);
+            return res;
+        }
         if (localStorage.getItem("fakeSsh")) {
             return {
                 success: true,
@@ -734,12 +739,54 @@ const RunningContent: React.FunctionComponent<{
         }
     }
 
-    const sshUrl = React.useMemo(() => transformToSSHUrl(sshAccess?.command), [sshAccess?.command]);
-    if (sshAccess) {
-        sshAccess.url = sshUrl
-    }
+    const [accessDialog, setAccessDialog] = useState<"ingress" | "network" | "networks" | "peers" | null>(null);
 
     return <>
+        <ReactModal
+            isOpen={accessDialog != null}
+            ariaHideApp={false}
+            style={largeModalStyle}
+            shouldCloseOnEsc
+            shouldCloseOnOverlayClick
+            onRequestClose={() => setAccessDialog(null)}
+            className={CardClass}
+        >
+            {accessDialog !== "peers" ? null :
+                <VmAccessResourceManagerDialog
+                    title="View connected jobs"
+                    attached={peers}
+                    emptyMessage="No connected jobs are currently attached to this job."
+                    labelForResource={(resource: compute.AppParameterValueNS.Peer) => {
+                        console.log(resource);
+                        return "foo"
+                    }}
+                />
+            }
+            {accessDialog !== "ingress" ? null :
+                <VmAccessResourceManagerDialog
+                    title="View public links"
+                    attached={ingresses}
+                    emptyMessage="No public links are currently attached to this job."
+                    labelForResource={(resource: compute.AppParameterValueNS.Ingress) => {
+                        console.log(resource);
+                        return "foo"
+                    }}
+                />
+            }
+            {accessDialog !== "networks" ? null :
+                <VmAccessResourceManagerDialog
+                    title="Manage connected networks"
+                    selectTitle="Select network"
+                    attached={privateNetworks}
+                    emptyMessage="No networks are currently attached to this job."
+                    labelForResource={(resource: VmNetworkValue) => {
+                        console.log(resource)
+                        return "reousrce"
+                    }}
+                />
+            }
+        </ReactModal>
+
         <TabbedCard
             rightControls={(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
                 {/* TODO(Jonas): Change to dropdown like for terminals? */}
@@ -775,7 +822,7 @@ const RunningContent: React.FunctionComponent<{
                 ingresses={ingresses}
                 peers={peers} // TODO(Jonas): supportPeers ? peers : undefined, maybe
                 privateNetworks={privateNetworks}
-                setAccessDialog={() => console.log("todo")}
+                setAccessDialog={result => setAccessDialog(result as "ingress" | "networks" | "peers" | null)}
             />
 
             {/* !sshAccess ? null :
