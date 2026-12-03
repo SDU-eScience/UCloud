@@ -132,6 +132,7 @@ func initProducts() {
 			support.Docker.Enabled = true
 			support.Docker.ApplicationVariants = ServiceConfig.Registry.Enabled
 			support.Docker.ContainerSnapshots = ServiceConfig.Registry.Enabled
+			support.Docker.DynamicFolderMounts = ServiceConfig.Compute.TaskNamespace != "" && ServiceConfig.FileSystem.ClaimName != ""
 			support.Docker.Web = ServiceConfig.Compute.Web.Enabled
 			support.Docker.Vnc = ServiceConfig.Compute.Web.Enabled
 			support.Docker.Logs = true
@@ -213,6 +214,7 @@ func initProducts() {
 			}
 
 			support.Docker.Enabled = false
+			support.Docker.DynamicFolderMounts = ServiceConfig.Compute.TaskNamespace != "" && ServiceConfig.FileSystem.ClaimName != ""
 			support.VirtualMachine.Enabled = false
 			support.Native.Enabled = false
 
@@ -239,7 +241,7 @@ func initProducts() {
 				Price:                     1,
 				HiddenInGrantApplications: true,
 				Cpu:                       1,
-				MemoryInGigs:              1,
+				MemoryInGigs:              2,
 			}
 
 			Machines = append(Machines, machine)
