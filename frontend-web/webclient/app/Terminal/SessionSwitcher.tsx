@@ -315,7 +315,9 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
         const needle = filter.trim().toLowerCase();
         const byJob = new Map<string, SessionGroup>();
         for (const item of sessions) {
-            const displayGroup = formatJobDisplayName(jobsById.get(item.jobId), groupTitlesById, item.applicationTitle || item.jobTitle);
+            const displayGroup = item.isFolderShell
+                ? item.jobTitle
+                : formatJobDisplayName(jobsById.get(item.jobId), groupTitlesById, item.applicationTitle || item.jobTitle);
             if (needle) {
                 const hay = `${item.title} ${displayGroup} ${item.jobTitle} ${item.jobId} ${shortUUID(item.jobId)} ${item.applicationTitle}`.toLowerCase();
                 if (!hay.includes(needle)) continue;
