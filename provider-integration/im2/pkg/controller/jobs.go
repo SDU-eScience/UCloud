@@ -44,6 +44,8 @@ type JobsService struct {
 	HandleShell              func(session *ShellSession, cols, rows int)
 	OpenTerminalMux          func(ctx context.Context, job *orcapi.Job, rank int) (*TerminalMuxTransport, *util.HttpError)
 	KillTerminalHandles      func(job *orcapi.Job, rank int, handles []string) *util.HttpError
+	OpenFolderTerminal       func(ctx context.Context, owner orcapi.ResourceOwner, folder string) (orcapi.TerminalSessionProviderOpenFolderResponse, *util.HttpError)
+	OnTerminalActivity       func(job *orcapi.Job, kind TerminalActivityKind)
 	OpenWebSession           func(job *orcapi.Job, sessionType orcapi.InteractiveSessionType, rank int, target util.Option[string]) (ConfiguredWebSessionResult, *util.HttpError)
 	InspectWebSession        func(job *orcapi.Job, rank int, suffix string, target cfg.HostInfo, tls bool) WebSessionDiagnostics
 	RequestDynamicParameters func(owner orcapi.ResourceOwner, app *orcapi.Application) []orcapi.ApplicationParameter

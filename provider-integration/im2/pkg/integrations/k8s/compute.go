@@ -48,6 +48,8 @@ func InitCompute() controller.JobsService {
 		HandleShell:              handleShell,
 		OpenTerminalMux:          openTerminalMux,
 		KillTerminalHandles:      killTerminalHandles,
+		OpenFolderTerminal:       openFolderTerminal,
+		OnTerminalActivity:       onTerminalActivity,
 		OpenWebSession:           openWebSession,
 		InspectWebSession:        inspectWebSession,
 		RequestDynamicParameters: requestDynamicParameters,
@@ -504,6 +506,19 @@ func killTerminalHandles(job *orc.Job, rank int, handles []string) *util.HttpErr
 		return nil
 	}
 	return svc.KillTerminalHandles(job, rank, handles)
+}
+
+func openFolderTerminal(ctx context.Context, owner orc.ResourceOwner, folder string) (orc.TerminalSessionProviderOpenFolderResponse, *util.HttpError) {
+	if containerCpu.OpenFolderTerminal == nil {
+		return orc.TerminalSessionProviderOpenFolderResponse{}, util.HttpErr(http.StatusBadRequest, "folder terminal is not supported")
+	}
+	return containerCpu.OpenFolderTerminal(ctx, owner, folder)
+}
+
+func onTerminalActivity(job *orc.Job, kind controller.TerminalActivityKind) {
+	if containerCpu.OnTerminalActivity != nil {
+		containerCpu.OnTerminalActivity(job, kind)
+	}
 }
 
 func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank int, target util.Option[string]) (controller.ConfiguredWebSessionResult, *util.HttpError) {

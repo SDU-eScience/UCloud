@@ -3,15 +3,19 @@ package containers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/remotecommand"
 	"ucloud.dk/pkg/controller"
+	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	"ucloud.dk/shared/pkg/log"
 	orc "ucloud.dk/shared/pkg/orchestrators"
@@ -58,17 +62,42 @@ func handleShellNoRetry(session *controller.ShellSession, cols int, rows int, is
 	jobId := ""
 	rank := 0
 	waitForJob := false
+	targetFolder := ""
+	useDynamicFolderMounts := false
 	lastActivity := &atomic.Int64{}
 	var sandbox *shared.TerminalSandbox
 
 	if session.Folder != "" {
-		driveToMount := util.GetOptionalElement(util.Components(session.Folder), 0).Value
+		if filesystem.UCloudPathIsSensitive(session.Folder) {
+			session.EmitData([]byte("Folder shells are not supported for sensitive projects.\r\n"))
+			return false
+		}
 
+		targetFolder = filepath.Clean("/" + strings.TrimLeft(session.Folder, "/"))
 		owner := orc.ResourceOwner{CreatedBy: session.UCloudUsername}
+		foldersToAdd := []string{targetFolder}
+
+		existingConfig := controller.IAppRetrieveConfiguration(integratedTerminalAppName, owner)
+		if existingConfig.Present {
+			var parsed integratedSandboxConfig
+			unmarshalErr := json.Unmarshal(existingConfig.Value.Configuration, &parsed)
+			if unmarshalErr == nil {
+				for _, existing := range parsed.Folders {
+					cleanExisting := filepath.Clean("/" + strings.TrimLeft(existing, "/"))
+					isCovered := targetFolder == cleanExisting || strings.HasPrefix(targetFolder, cleanExisting+"/")
+					if isCovered {
+						foldersToAdd = nil
+						break
+					}
+				}
+			}
+		}
+
 		var err *util.HttpError
-		sandbox, err = shared.TerminalOpen(owner, []string{"/" + driveToMount})
+		sandbox, err = shared.TerminalOpen(owner, foldersToAdd)
 		if err != nil {
 			log.Info("Failure while configuring integrated terminal: %s", err)
+			session.EmitData([]byte(fmt.Sprintf("Unable to open terminal: %s\r\n", err.Why)))
 			return false
 		}
 
@@ -143,9 +172,11 @@ func handleShellNoRetry(session *controller.ShellSession, cols int, rows int, is
 
 						shouldRun := handlerOk &&
 							iappOk &&
-							iappPodShouldRun(handler, job, iappConfig, pod)
+							iappPodShouldRun(handler, job, iappConfig, pod) &&
+							pod.Annotations[IAppAnnotationEtag] == iappConfig.ETag
 
 						if shouldRun {
+							useDynamicFolderMounts = pod.Annotations[FolderMounterAnnotationMountId] != ""
 							break
 						}
 					}
@@ -191,6 +222,12 @@ func handleShellNoRetry(session *controller.ShellSession, cols int, rows int, is
 	stderrReader, stderrWriter := io.Pipe()
 
 	cmd := sandbox.Command("/bin/bash")
+	if useDynamicFolderMounts && targetFolder != "" {
+		containerDir, ok := folderMounterResolveContainerPathForFolder(sandbox.Owner, sandbox.Folders, targetFolder)
+		if ok {
+			cmd.Dir = containerDir
+		}
+	}
 	cmd.Stdin = stdinReader
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = stderrWriter
@@ -350,7 +387,183 @@ func containersOpenTerminalFallback(sandbox *shared.TerminalSandbox) (*controlle
 	}, nil
 }
 
-func containersOpenTerminalMux(_ context.Context, job *orc.Job, rank int) (*controller.TerminalMuxTransport, *util.HttpError) {
+func containersOpenFolderTerminal(
+	ctx context.Context,
+	owner orc.ResourceOwner,
+	folder string,
+) (orc.TerminalSessionProviderOpenFolderResponse, *util.HttpError) {
+	if !ServiceConfig.Compute.IntegratedTerminal.Enabled {
+		return orc.TerminalSessionProviderOpenFolderResponse{}, util.UserHttpError("Folder shells are not enabled on this provider.")
+	}
+	if filesystem.UCloudPathIsSensitive(folder) {
+		return orc.TerminalSessionProviderOpenFolderResponse{}, util.UserHttpError("Folder shells are not supported for sensitive projects.")
+	}
+
+	targetFolder := filepath.Clean("/" + strings.TrimLeft(folder, "/"))
+	foldersToAdd := []string{targetFolder}
+
+	existingConfig := controller.IAppRetrieveConfiguration(integratedTerminalAppName, owner)
+	if existingConfig.Present {
+		var parsed integratedSandboxConfig
+		unmarshalErr := json.Unmarshal(existingConfig.Value.Configuration, &parsed)
+		if unmarshalErr == nil {
+			for _, existing := range parsed.Folders {
+				cleanExisting := filepath.Clean("/" + strings.TrimLeft(existing, "/"))
+				isCovered := targetFolder == cleanExisting || strings.HasPrefix(targetFolder, cleanExisting+"/")
+				if isCovered {
+					foldersToAdd = nil
+					break
+				}
+			}
+		}
+	}
+
+	sandbox, err := shared.TerminalOpen(owner, foldersToAdd)
+	if err != nil {
+		return orc.TerminalSessionProviderOpenFolderResponse{}, err
+	}
+	_ = shared.TerminalLease(owner, itermInactivityDuration)
+
+	var readyPod *core.Pod
+	podName := idAndRankToPodName(sandbox.JobId, 0)
+	waitDeadline := time.Now().Add(20 * time.Second)
+	for util.IsAlive && ctx.Err() == nil && time.Now().Before(waitDeadline) {
+		job, jobOk := controller.JobRetrieve(sandbox.JobId)
+		if !jobOk || job.Status.State.IsFinal() {
+			break
+		}
+		if job.Status.State == orc.JobStateRunning {
+			kctx, kcancel := context.WithTimeout(ctx, 3*time.Second)
+			pod, getErr := K8sClient.CoreV1().Pods(Namespace).Get(kctx, podName, meta.GetOptions{})
+			kcancel()
+			if getErr == nil {
+				iappConfig := controller.IAppRetrieveByJobId(sandbox.JobId)
+				handler, handlerOk := IApps[integratedTerminalAppName]
+				ready := handlerOk &&
+					iappConfig.Present &&
+					iappPodShouldRun(handler, job, iappConfig.Value, pod) &&
+					pod.Annotations[IAppAnnotationEtag] == iappConfig.Value.ETag
+				if ready {
+					readyPod = pod
+					break
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+
+	if readyPod == nil {
+		cachedPod, ok := shared.JobPods.Retrieve(podName)
+		if ok {
+			readyPod = cachedPod
+		}
+	}
+
+	workDir := ""
+	useDynamicFolderMounts := readyPod != nil && readyPod.Annotations[FolderMounterAnnotationMountId] != ""
+	if useDynamicFolderMounts {
+		resolution := folderMounterResolveDesiredMounts(sandbox.Owner, sandbox.Folders)
+		folderMounterSyncFolderShellJobResources(sandbox.JobId, resolution.Mounts)
+		resolvedPath, ok := folderMounterResolveContainerPathForFolder(sandbox.Owner, sandbox.Folders, targetFolder)
+		if ok {
+			workDir = resolvedPath
+		}
+	} else if readyPod != nil {
+		folderInternal, folderOk, _ := filesystem.UCloudToInternal(targetFolder)
+		storagePrefix := filepath.Clean(ServiceConfig.FileSystem.MountPoint) + "/"
+		targetSubPath, prefixOk := strings.CutPrefix(folderInternal, storagePrefix)
+		if folderOk && prefixOk && targetSubPath != "" {
+			bestLen := -1
+			for _, container := range readyPod.Spec.Containers {
+				if container.Name != ContainerUserJob {
+					continue
+				}
+				for _, mount := range container.VolumeMounts {
+					if mount.Name != "ucloud-filesystem" || mount.SubPath == "" || mount.MountPath == "/work" {
+						continue
+					}
+					if targetSubPath == mount.SubPath {
+						workDir = mount.MountPath
+						bestLen = len(mount.SubPath)
+						break
+					}
+					prefix := mount.SubPath + "/"
+					if strings.HasPrefix(targetSubPath, prefix) && len(mount.SubPath) > bestLen {
+						rel := strings.TrimPrefix(targetSubPath, prefix)
+						workDir = filepath.Join(mount.MountPath, rel)
+						bestLen = len(mount.SubPath)
+					}
+				}
+			}
+		}
+	} else {
+		resolvedPath, ok := folderMounterResolveContainerPathForFolder(sandbox.Owner, sandbox.Folders, targetFolder)
+		if ok {
+			workDir = resolvedPath
+		}
+	}
+
+	return orc.TerminalSessionProviderOpenFolderResponse{
+		JobId:   sandbox.JobId,
+		WorkDir: workDir,
+	}, nil
+}
+
+func containersWaitForIntegratedTerminalReady(ctx context.Context, job *orc.Job) *util.HttpError {
+	iapp := controller.IAppRetrieveByJobId(job.Id)
+	if !iapp.Present || iapp.Value.AppName != integratedTerminalAppName {
+		return nil
+	}
+
+	_ = shared.TerminalLease(iapp.Value.Owner, itermInactivityDuration)
+	podName := idAndRankToPodName(job.Id, 0)
+	deadline := time.Now().Add(60 * time.Second)
+
+	for util.IsAlive && ctx.Err() == nil && time.Now().Before(deadline) {
+		currentJob, jobOk := controller.JobRetrieve(job.Id)
+		if !jobOk || currentJob.Status.State.IsFinal() {
+			return util.UserHttpError("folder shell is no longer available")
+		}
+
+		if currentJob.Status.State == orc.JobStateRunning {
+			kctx, kcancel := context.WithTimeout(ctx, 3*time.Second)
+			pod, getErr := K8sClient.CoreV1().Pods(Namespace).Get(kctx, podName, meta.GetOptions{})
+			kcancel()
+			if getErr == nil && pod.Status.Phase == "Running" {
+				currentIapp := controller.IAppRetrieveByJobId(job.Id)
+				handler, handlerOk := IApps[integratedTerminalAppName]
+				containerReady := false
+				for _, status := range pod.Status.ContainerStatuses {
+					if status.Name == ContainerUserJob && status.Ready {
+						containerReady = true
+						break
+					}
+				}
+				etagSynced := currentIapp.Present && pod.Annotations[IAppAnnotationEtag] == currentIapp.Value.ETag
+				if containerReady && handlerOk && currentIapp.Present && etagSynced && iappPodShouldRun(handler, currentJob, currentIapp.Value, pod) {
+					return nil
+				}
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return util.UserHttpError("terminal connection cancelled")
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+
+	return util.UserHttpError("folder shell did not become ready in time")
+}
+
+func containersOpenTerminalMux(ctx context.Context, job *orc.Job, rank int) (*controller.TerminalMuxTransport, *util.HttpError) {
+	if waitErr := containersWaitForIntegratedTerminalReady(ctx, job); waitErr != nil {
+		return nil, waitErr
+	}
+
 	sandbox, err := shared.TerminalOpenToJob(job.Id, util.OptValue(rank))
 	if err != nil {
 		return nil, err

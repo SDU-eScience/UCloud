@@ -64,6 +64,8 @@ func Init() controller.JobsService {
 		HandleShell:              handleShell,
 		OpenTerminalMux:          containersOpenTerminalMux,
 		KillTerminalHandles:      containersKillTerminalHandles,
+		OpenFolderTerminal:       containersOpenFolderTerminal,
+		OnTerminalActivity:       containersOnTerminalActivity,
 		AttachResource:           containersAttachResource,
 		DetachResource:           containersDetachResource,
 		OpenWebSession:           openWebSession,

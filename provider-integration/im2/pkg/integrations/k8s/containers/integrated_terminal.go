@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	core "k8s.io/api/core/v1"
@@ -13,6 +14,7 @@ import (
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	"ucloud.dk/shared/pkg/log"
 	orc "ucloud.dk/shared/pkg/orchestrators"
+	"ucloud.dk/shared/pkg/rpc"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -23,8 +25,19 @@ var integratedTerminalDimensions = shared.SchedulerDimensions{
 }
 
 const itermInactivityDuration = 30 * time.Minute
+const itermMaxUnattendedBusyDuration = 4 * time.Hour
+const itermLeaseRefreshMinInterval = 10 * time.Second
+const itermCommandDoneActivityMinInterval = 30 * time.Second
 const itermGracePeriodSeconds int64 = 10
 
+type itermActivityTracker struct {
+	LastUserInteraction     time.Time
+	LastLeaseRefresh        time.Time
+	LastCommandDoneActivity time.Time
+}
+
+var itermActivityMu sync.Mutex
+var itermActivityByUser = map[string]*itermActivityTracker{}
 
 var integratedTerminalImage = ""
 
@@ -83,6 +96,77 @@ func itermMutatePod(job *orc.Job, configuration json.RawMessage, pod *core.Pod) 
 	return nil
 }
 
+func containersOnTerminalActivity(job *orc.Job, kind controller.TerminalActivityKind) {
+	if job == nil {
+		return
+	}
+	iapp := controller.IAppRetrieveByJobId(job.Id)
+	if !iapp.Present || iapp.Value.AppName != integratedTerminalAppName {
+		return
+	}
+
+	owner := iapp.Value.Owner
+	now := time.Now()
+	shouldRefreshLease := false
+	shouldRecordCommandDone := false
+
+	itermActivityMu.Lock()
+	tracker, exists := itermActivityByUser[owner.CreatedBy]
+	if !exists {
+		tracker = &itermActivityTracker{
+			LastUserInteraction: now,
+		}
+		itermActivityByUser[owner.CreatedBy] = tracker
+	}
+
+	switch kind {
+	case controller.TerminalActivityInput:
+		tracker.LastUserInteraction = now
+		if now.Sub(tracker.LastLeaseRefresh) >= itermLeaseRefreshMinInterval {
+			tracker.LastLeaseRefresh = now
+			shouldRefreshLease = true
+		}
+
+	case controller.TerminalActivityOutput, controller.TerminalActivityBusy:
+		withinCap := now.Sub(tracker.LastUserInteraction) < itermMaxUnattendedBusyDuration
+		if withinCap && now.Sub(tracker.LastLeaseRefresh) >= itermLeaseRefreshMinInterval {
+			tracker.LastLeaseRefresh = now
+			shouldRefreshLease = true
+		}
+
+	case controller.TerminalActivityCommandDone:
+		if now.Sub(tracker.LastCommandDoneActivity) >= itermCommandDoneActivityMinInterval {
+			tracker.LastCommandDoneActivity = now
+			shouldRecordCommandDone = true
+		}
+	}
+	itermActivityMu.Unlock()
+
+	if shouldRefreshLease {
+		_ = shared.TerminalLease(owner, itermInactivityDuration)
+	}
+
+	if shouldRecordCommandDone {
+		var config integratedSandboxConfig
+		unmarshalErr := json.Unmarshal(iapp.Value.Configuration, &config)
+		if unmarshalErr == nil {
+			resolution := folderMounterResolveDesiredMounts(job.Owner, config.Folders)
+			actor := rpc.Actor{Username: job.Owner.CreatedBy}
+			for _, mount := range resolution.Mounts {
+				if mount.ReadOnly {
+					continue
+				}
+				filesystem.ActivityRecord(actor, filesystem.ActivityEvent{
+					Kind:      filesystem.ActivityMount,
+					Operation: filesystem.ActivityOperationMount,
+					Targets:   []filesystem.ActivityTarget{{UCloudPath: mount.UCloudPath}},
+					ReadOnly:  false,
+					JobId:     util.OptValue(job.Id),
+				})
+			}
+		}
+	}
+}
 
 func itermMutateJobNonPersistent(job *orc.Job, configuration json.RawMessage) {
 	integratedSandboxMutateJobNonPersistent(job, configuration, false)

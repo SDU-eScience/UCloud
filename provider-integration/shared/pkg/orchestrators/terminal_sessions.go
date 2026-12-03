@@ -178,6 +178,7 @@ type TerminalSessionDetail struct {
 	ApplicationName  string          `json:"applicationName"`
 	ApplicationTitle string          `json:"applicationTitle"`
 	ProviderId       string          `json:"providerId"`
+	IsFolderShell    bool            `json:"isFolderShell,omitempty"`
 	Replicas         int             `json:"replicas"`
 	Title            string          `json:"title"`
 	ActiveTabId      string          `json:"activeTabId,omitempty"`
@@ -199,8 +200,10 @@ type TerminalSessionsBrowseResponse struct {
 type TerminalSessionOpenRequest struct {
 	SessionId string `json:"sessionId,omitempty"`
 	JobId     string `json:"jobId,omitempty"`
+	Folder    string `json:"folder,omitempty"`
 	Rank      int    `json:"rank,omitempty"`
 	CreateNew bool   `json:"createNew,omitempty"`
+	AddTab    bool   `json:"addTab,omitempty"`
 	Title     string `json:"title,omitempty"`
 }
 
@@ -249,6 +252,16 @@ type TerminalSessionProviderKillHandlesRequest struct {
 	Handles []TerminalSessionProviderHandleTarget `json:"handles"`
 }
 
+type TerminalSessionProviderOpenFolderRequest struct {
+	Folder   string `json:"folder"`
+	Username string `json:"username"`
+}
+
+type TerminalSessionProviderOpenFolderResponse struct {
+	JobId   string `json:"jobId"`
+	WorkDir string `json:"workDir,omitempty"`
+}
+
 var JobsTerminalSessionsBrowse = rpc.Call[TerminalSessionsBrowseRequest, TerminalSessionsBrowseResponse]{
 	BaseContext: terminalSessionsNamespace,
 	Convention:  rpc.ConventionBrowse,
@@ -288,4 +301,11 @@ var JobsProviderTerminalKillHandles = rpc.Call[TerminalSessionProviderKillHandle
 	Convention:  rpc.ConventionUpdate,
 	Roles:       rpc.RolesPrivileged,
 	Operation:   "killHandles",
+}
+
+var JobsProviderTerminalSessionOpenFolder = rpc.Call[TerminalSessionProviderOpenFolderRequest, TerminalSessionProviderOpenFolderResponse]{
+	BaseContext: terminalSessionsProviderNamespace,
+	Convention:  rpc.ConventionUpdate,
+	Roles:       rpc.RolesPrivileged,
+	Operation:   "openFolder",
 }
