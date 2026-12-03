@@ -18,7 +18,7 @@ export interface PaneRuntimeInfo {
     error: string;
 }
 
-function TerminalSearchBar({
+export function TerminalSearchBar({
     terminal,
     open,
     onClose,
@@ -90,7 +90,7 @@ function TerminalSearchBar({
     };
 
     return <div
-        className="pane-search-bar"
+        className={`${TerminalSearchBarClass} pane-search-bar`}
         style={{"--find-accent": palette.blue, "--find-error": palette.red} as React.CSSProperties}
         onMouseDown={e => e.stopPropagation()}
     >
@@ -180,6 +180,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     onRenamePane,
     onSplitPane,
     onToggleMaximize,
+    onManageFolders,
     onClosePane,
 }: {
     pane: TerminalSessionPane;
@@ -206,6 +207,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     onRenamePane: (paneId: string, title: string) => void;
     onSplitPane: (paneId: string, direction: TerminalSessionSplitDirection, rank?: number) => void;
     onToggleMaximize: (paneId: string) => void;
+    onManageFolders?: () => void;
     onClosePane: (paneId: string) => void;
 }): React.ReactNode {
     const cardRef = useRef<HTMLDivElement | null>(null);
@@ -269,7 +271,7 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
     const hasMultiNode = replicas > 1;
     const maximizeAccent = pickMaximizeAccentColors(activeTheme);
 
-    const hint = (id: "splitRight" | "splitDown" | "toggleMaximize" | "closePane", label: string) => {
+    const hint = (id: "splitRight" | "splitDown" | "toggleMaximize" | "closePane" | "folders", label: string) => {
         const key = formatKeyComboString(resolvedShortcuts[id][0] ?? resolvedShortcuts[id][1]);
         return key ? `${label} (${key})` : label;
     };
@@ -352,6 +354,11 @@ export const TerminalPaneView = React.memo(function TerminalPaneView({
             </div>
 
             <div className="pane-controls" ref={controlsRef}>
+                {onManageFolders ? <TooltipV2 tooltip={hint("folders", "Attach or detach folders")} triggerClassName="pane-icon-trigger">
+                    <button type="button" className="pane-btn" onClick={e => { e.stopPropagation(); onManageFolders(); }}>
+                        <Icon name="heroFolderOpen" size={13} />
+                    </button>
+                </TooltipV2> : null}
                 <TooltipV2 tooltip={hint("splitRight", "Split right")} triggerClassName="pane-icon-trigger">
                     <button type="button" className="pane-btn" onClick={e => { e.stopPropagation(); triggerSplit("horizontal"); }}>
                         <Icon name="heroViewColumns" size={13} />
@@ -661,8 +668,10 @@ const PaneCardClass = injectStyle("terminal-pane-card", k => `
     ${k} .pane-terminal canvas {
         display: block;
     }
+`);
 
-    ${k} .pane-search-bar {
+const TerminalSearchBarClass = injectStyle("terminal-search-bar", k => `
+    ${k} {
         position: absolute;
         top: 8px;
         right: 12px;
