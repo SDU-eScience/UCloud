@@ -53,6 +53,15 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 
 	iappConfig := controller.IAppRetrieveByJobId(job.Id)
 	iappHandler := util.OptNone[ContainerIAppHandler]()
+	useDynamicFolderMounts := false
+	dynamicMountId := ""
+	var dynamicMounts []folderMounterResolvedMount
+	keepDynamicMounts := false
+	defer func() {
+		if dynamicMountId != "" && !keepDynamicMounts {
+			_ = folderMounterCleanup(node, dynamicMountId)
+		}
+	}()
 	if iappConfig.Present {
 		jobCopy := *job
 
@@ -64,9 +73,15 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 		iappHandler.Set(handler)
 		job = &jobCopy
 
-		if handler.MutateJobNonPersistent != nil {
+		useDynamicFolderMounts = iappConfig.Value.AppName == integratedTerminalAppName &&
+			FolderMounterIsAvailableOnNode(node)
+
+		if !useDynamicFolderMounts && handler.MutateJobNonPersistent != nil {
 			handler.MutateJobNonPersistent(job, iappConfig.Value.Configuration)
 		}
+	} else {
+		isSensitive := shared.IsSensitiveProject(job.Owner.Project.Value) || FolderMounterJobHasSensitiveMount(job)
+		useDynamicFolderMounts = !isSensitive && FolderMounterIsAvailableOnNode(node)
 	}
 
 	if err := orc.JobValidateScalarParameters(job.Specification.Parameters); err != nil {
@@ -342,7 +357,12 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 
 	// Mounts
 	// -----------------------------------------------------------------------------------------------------------------
-	internalToPod, activityMounts, ok := prepareMountsOnJobCreate(job, pod, userContainer, jobFolder)
+	mountJob := job
+	if !iappConfig.Present && useDynamicFolderMounts {
+		stripped := FolderMounterStripDynamicResources(job)
+		mountJob = &stripped
+	}
+	internalToPod, activityMounts, ok := prepareMountsOnJobCreate(mountJob, pod, userContainer, jobFolder)
 	if !ok {
 		return util.ServerHttpError("Unable to use these folders together. One or more are sensitive.")
 	}
@@ -524,6 +544,30 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 		}
 	}
 
+	if useDynamicFolderMounts {
+		if iappConfig.Present && iappConfig.Value.AppName == integratedTerminalAppName {
+			dynamicMountId, dynamicMounts, herr = itermPrepareDynamicMounts(
+				job,
+				iappConfig.Value.Configuration,
+				podName,
+				node,
+				pod,
+				userContainer,
+			)
+		} else {
+			dynamicMountId, dynamicMounts, herr = folderMounterPrepareJobMounts(
+				job,
+				podName,
+				node,
+				pod,
+				userContainer,
+			)
+		}
+		if herr != nil {
+			return herr
+		}
+	}
+
 	if herr = stackDeclaredJobMutatePod(job, pod); herr != nil {
 		return herr
 	}
@@ -573,6 +617,7 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 	herr = util.HttpErrorFromErr(k8sErr)
 	var ownerReference meta.OwnerReference
 	if herr == nil {
+		keepDynamicMounts = true
 		ownerReference = meta.OwnerReference{
 			APIVersion: "v1",
 			Kind:       "Pod",
@@ -638,6 +683,12 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 	}
 	if herr == nil {
 		recordMountActivity(job, activityMounts)
+		if useDynamicFolderMounts && dynamicMountId != "" {
+			folderMounterRecordActivityDelta(job, pod.Name, node, dynamicMountId, dynamicMounts)
+			if iappConfig.Present && iappConfig.Value.AppName == integratedTerminalAppName {
+				folderMounterSyncFolderShellJobResources(job.Id, dynamicMounts)
+			}
+		}
 	}
 
 	return herr

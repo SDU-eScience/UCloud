@@ -15,6 +15,15 @@ import (
 	"ucloud.dk/shared/pkg/util"
 )
 
+type TerminalActivityKind int
+
+const (
+	TerminalActivityInput TerminalActivityKind = iota
+	TerminalActivityOutput
+	TerminalActivityBusy
+	TerminalActivityCommandDone
+)
+
 type TerminalMuxTransport struct {
 	ReadFrame       func() (orcapi.TerminalFrame, error)
 	WriteFrame      func(orcapi.TerminalFrame) error
@@ -116,6 +125,24 @@ func initTerminalSessions() {
 				_ = Jobs.KillTerminalHandles(&request.Job, rank, handles)
 			}
 			return util.Empty{}, nil
+		})
+
+		orcapi.JobsProviderTerminalSessionOpenFolder.Handler(func(info rpc.RequestInfo, request orcapi.TerminalSessionProviderOpenFolderRequest) (orcapi.TerminalSessionProviderOpenFolderResponse, *util.HttpError) {
+			if Jobs.OpenFolderTerminal == nil {
+				return orcapi.TerminalSessionProviderOpenFolderResponse{}, util.HttpErr(http.StatusBadRequest, "folder terminal sessions are not supported by this provider")
+			}
+
+			username := request.Username
+			if username == "" {
+				username = info.Actor.Username
+			}
+			owner := orcapi.ResourceOwner{
+				CreatedBy: username,
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			return Jobs.OpenFolderTerminal(ctx, owner, request.Folder)
 		})
 	}
 
@@ -291,6 +318,9 @@ func terminalWsHandleHttp(writer http.ResponseWriter, request *http.Request) {
 			if pane == nil {
 				continue
 			}
+			if Jobs.OnTerminalActivity != nil {
+				Jobs.OnTerminalActivity(&session.Job, TerminalActivityInput)
+			}
 			if pane.Fallback != nil {
 				_, _ = pane.Fallback.FallbackWrite(frame.Payload)
 			} else if pane.Transport != nil {
@@ -419,6 +449,21 @@ func terminalWsPumpRankTransport(
 		if err != nil {
 			return
 		}
+		if Jobs.OnTerminalActivity != nil {
+			if frame.Kind == orcapi.TerminalFrameData {
+				Jobs.OnTerminalActivity(&session.Job, TerminalActivityOutput)
+			} else if frame.Kind == orcapi.TerminalFrameControl {
+				msg, decErr := orcapi.TerminalDecodeControl(frame.Payload)
+				if decErr == nil && msg.Op == orcapi.TerminalOpMeta {
+					if msg.Busy {
+						Jobs.OnTerminalActivity(&session.Job, TerminalActivityBusy)
+					}
+					if msg.CommandDone {
+						Jobs.OnTerminalActivity(&session.Job, TerminalActivityCommandDone)
+					}
+				}
+			}
+		}
 		encoded := orcapi.TerminalEncodeFrame(frame.Kind, frame.ChannelId, frame.Payload)
 		writeErr := terminalWsWriteMessage(session, ws.BinaryMessage, encoded)
 		if writeErr != nil {
@@ -443,6 +488,9 @@ func terminalWsAttachPane(
 	if Jobs.OpenTerminalMux == nil {
 		terminalWsSendError(session, channelId, "persistent terminals are not supported")
 		return
+	}
+	if Jobs.OnTerminalActivity != nil {
+		Jobs.OnTerminalActivity(&session.Job, TerminalActivityInput)
 	}
 
 	rt, fallback, err := terminalWsGetOrOpenRankTransport(sessionCtx, session, attach.Rank)
@@ -491,6 +539,7 @@ func terminalWsAttachPane(
 		LastOffset:   attach.LastOffset,
 		Handle:       attach.Handle,
 		SourceHandle: sourceHandle,
+		WorkDir:      attach.WorkDir,
 	}))
 	if attachErr != nil {
 		terminalWsDetachPane(session, channelId, false)

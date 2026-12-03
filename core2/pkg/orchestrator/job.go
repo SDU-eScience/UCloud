@@ -275,7 +275,7 @@ func initJobs() {
 		return JobsUnsuspendBulk(info.Actor, request)
 	})
 
-	orcapi.JobsAttachResource.Handler(func(info rpc.RequestInfo, request orcapi.JobsAttachResourceRequest) (util.Empty, *util.HttpError) {
+	orcapi.JobsAttachResource.Handler(func(info rpc.RequestInfo, request orcapi.JobsAttachResourceRequest) (orcapi.AppParameterValue, *util.HttpError) {
 		resc, _, _, err := ResourceRetrieveEx[orcapi.Job](
 			info.Actor,
 			jobType,
@@ -285,16 +285,24 @@ func initJobs() {
 		)
 
 		if err != nil {
-			return util.Empty{}, util.HttpErr(http.StatusNotFound, "permission denied or job not found (%v)", request.JobId)
-		}
-
-		support, ok := SupportByProduct[orcapi.JobSupport](jobType, resc.Specification.Product)
-		if !ok {
-			return util.Empty{}, util.HttpErr(http.StatusBadRequest, "bad machine type requested")
+			return orcapi.AppParameterValue{}, util.HttpErr(http.StatusNotFound, "permission denied or job not found (%v)", request.JobId)
 		}
 
 		resource := request.Resource
-		toolBackend := resc.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Value.Description.Backend
+		support, ok := SupportByProduct[orcapi.JobSupport](jobType, resc.Specification.Product)
+		if !ok {
+			return orcapi.AppParameterValue{}, util.HttpErr(http.StatusBadRequest, "bad machine type requested")
+		}
+
+		toolBackend := orcapi.ToolBackendDocker
+		if resc.Status.ResolvedApplication.Present && resc.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Present {
+			toolBackend = resc.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Value.Description.Backend
+		}
+
+		if resource.Type == orcapi.AppParameterValueTypeFile && toolBackend == orcapi.ToolBackendDocker && !support.Support.Docker.DynamicFolderMounts {
+			return orcapi.AppParameterValue{}, util.HttpErr(http.StatusBadRequest, "dynamic folder mounting is not supported on this machine type")
+		}
+
 		validation := &jobValueValidation{
 			JobId:                 util.OptValue(resc.Id),
 			Owner:                 util.OptValue(resc.Owner),
@@ -310,12 +318,12 @@ func initJobs() {
 			validation,
 		)
 		if err != nil {
-			return util.Empty{}, err
+			return orcapi.AppParameterValue{}, err
 		}
 
 		provider := resc.Specification.Product.Provider
 
-		_, err = InvokeProvider(
+		attached, err := InvokeProvider(
 			provider,
 			orcapi.JobsProviderAttachResource,
 			orcapi.JobsProviderAttachResourceRequest{
@@ -329,7 +337,7 @@ func initJobs() {
 			},
 		)
 
-		return util.Empty{}, err
+		return attached, err
 	})
 
 	orcapi.JobsDetachResource.Handler(func(info rpc.RequestInfo, request orcapi.JobsDetachResourceRequest) (util.Empty, *util.HttpError) {
@@ -352,7 +360,15 @@ func initJobs() {
 			return util.Empty{}, util.HttpErr(http.StatusBadRequest, "bad machine type requested")
 		}
 
-		toolBackend := resc.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Value.Description.Backend
+		toolBackend := orcapi.ToolBackendDocker
+		if resc.Status.ResolvedApplication.Present && resc.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Present {
+			toolBackend = resc.Status.ResolvedApplication.Value.Invocation.Tool.Tool.Value.Description.Backend
+		}
+
+		if resource.Type == orcapi.AppParameterValueTypeFile && toolBackend == orcapi.ToolBackendDocker && !support.Support.Docker.DynamicFolderMounts {
+			return util.Empty{}, util.HttpErr(http.StatusBadRequest, "dynamic folder mounting is not supported on this machine type")
+		}
+
 		validation := &jobValueValidation{
 			JobId:                 util.OptValue(resc.Id),
 			Owner:                 util.OptValue(resc.Owner),
@@ -1870,10 +1886,18 @@ func jobValidateValue(
 			return util.HttpErr(http.StatusBadRequest, "bad file requested at '%s'", path)
 		}
 
-		_, resc, _, err := ResourceRetrieveEx[orcapi.Drive](actor, driveType, ResourceParseId(driveId),
+		if validation != nil && validation.ValueIsRemoval {
+			return nil
+		}
+
+		drive, resc, _, err := ResourceRetrieveEx[orcapi.Drive](actor, driveType, ResourceParseId(driveId),
 			orcapi.PermissionRead, orcapi.ResourceFlags{IncludeOthers: true})
 		if err != nil {
 			return util.HttpErr(http.StatusBadRequest, "unknown file or permission denied at '%s'", path)
+		}
+
+		if support.Product.Category.Provider != "" && drive.Specification.Product.Provider != support.Product.Category.Provider {
+			return util.HttpErr(http.StatusBadRequest, "folder must be located on the same provider as this job")
 		}
 
 		value.ReadOnly = value.ReadOnly || !orcapi.PermissionsHas(resc.Permissions.GetOrDefault(orcapi.ResourcePermissions{}).Myself, orcapi.PermissionEdit)

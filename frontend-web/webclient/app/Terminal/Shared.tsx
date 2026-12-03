@@ -63,6 +63,7 @@ export function TerminalModal({
     maxHeight = "calc(100vh - 48px)",
     disableEscape = false,
     zIndex = 101,
+    contentStyle,
     children,
 }: {
     open: boolean;
@@ -73,6 +74,7 @@ export function TerminalModal({
     maxHeight?: string;
     disableEscape?: boolean;
     zIndex?: number;
+    contentStyle?: React.CSSProperties;
     children: React.ReactNode;
 }): React.ReactNode {
     useEffect(() => {
@@ -103,6 +105,7 @@ export function TerminalModal({
             overflow: "hidden",
             display: "flex",
             flexDirection: "column",
+            ...contentStyle,
         },
         overlay: {backgroundColor: "var(--modalShadow)", zIndex},
     };

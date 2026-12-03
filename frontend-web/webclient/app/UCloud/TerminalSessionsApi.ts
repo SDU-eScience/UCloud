@@ -17,6 +17,7 @@ export interface TerminalSessionPane {
     title: string;
     titlePinned: boolean;
     backendHandle: string;
+    workDir?: string;
     createdAt: number;
 }
 
@@ -36,6 +37,7 @@ export interface TerminalSessionDetail {
     applicationName: string;
     applicationTitle: string;
     providerId: string;
+    isFolderShell?: boolean;
     replicas: number;
     title: string;
     activeTabId?: string;
@@ -55,8 +57,10 @@ export interface TerminalSessionsBrowseResponse {
 export interface TerminalSessionOpenRequest {
     sessionId?: string;
     jobId?: string;
+    folder?: string;
     rank?: number;
     createNew?: boolean;
+    addTab?: boolean;
     title?: string;
 }
 

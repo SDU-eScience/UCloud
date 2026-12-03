@@ -1,3 +1,4 @@
+import type {CSSProperties} from "react";
 import {useEffect, useState} from "react";
 import {isLightThemeStored, toggleCssColors} from "@/UtilityFunctions";
 import {addThemeListener} from "@/ui-components/theme";
@@ -144,6 +145,22 @@ export function isHexColorLight(color: string): boolean {
     const rgb = parseHexRgb(color);
     if (!rgb) return false;
     return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255 > 0.56;
+}
+
+export function buildTerminalWorkspaceThemeStyle(palette: TerminalPalette): CSSProperties {
+    const themeIsLight = isHexColorLight(palette.background);
+    return {
+        backgroundColor: palette.background,
+        color: palette.foreground,
+        "--ws-bg": palette.background,
+        "--ws-fg": palette.foreground,
+        "--ws-fg-secondary": `color-mix(in srgb, ${palette.foreground} 66%, ${palette.background})`,
+        "--ws-surface": `color-mix(in srgb, ${palette.foreground} ${themeIsLight ? "4%" : "5%"}, ${palette.background})`,
+        "--ws-border": `color-mix(in srgb, ${palette.foreground} ${themeIsLight ? "24%" : "26%"}, ${palette.background})`,
+        "--ws-border-hover": `color-mix(in srgb, ${palette.foreground} ${themeIsLight ? "40%" : "42%"}, ${palette.background})`,
+        "--ws-hover": `color-mix(in srgb, ${palette.foreground} ${themeIsLight ? "7%" : "9%"}, ${palette.background})`,
+        "--ws-active": `color-mix(in srgb, ${palette.foreground} ${themeIsLight ? "12%" : "15%"}, ${palette.background})`,
+    } as CSSProperties;
 }
 
 export function isRelativeColorLight(color: string): boolean | null {

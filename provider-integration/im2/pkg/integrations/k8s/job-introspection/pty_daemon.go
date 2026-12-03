@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -17,6 +18,8 @@ import (
 
 const ptyHostDaemonIdleTimeout = 60 * time.Second
 const ptyHostMetaPollInterval = 500 * time.Millisecond
+const ptyHostEvacuateRecentInputGrace = 3 * time.Second
+const ptyHostEvacuateWaitTimeout = 600 * time.Millisecond
 
 type PtyHostServer struct {
 	Mu             sync.Mutex
@@ -54,9 +57,19 @@ func ptyHostServerGetOrCreate(
 	cols int,
 	rows int,
 	sourceHandle string,
+	requestedWorkDir string,
 ) (*PtyHostSession, bool, error) {
 	if !orc.TerminalValidateHandle(handle) {
 		return nil, false, errors.New("invalid handle")
+	}
+
+	validatedWorkDir := ""
+	trimmedWorkDir := strings.TrimSpace(requestedWorkDir)
+	if trimmedWorkDir != "" {
+		info, statErr := os.Stat(trimmedWorkDir)
+		if statErr == nil && info.IsDir() {
+			validatedWorkDir = trimmedWorkDir
+		}
 	}
 
 	srv.Mu.Lock()
@@ -73,7 +86,9 @@ func ptyHostServerGetOrCreate(
 	}
 
 	workDir := srv.DefaultWorkDir
-	if sourceHandle != "" {
+	if validatedWorkDir != "" {
+		workDir = validatedWorkDir
+	} else if trimmedWorkDir == "" && sourceHandle != "" {
 		sourceSession, hasSource := srv.Sessions[sourceHandle]
 		if hasSource {
 			sourceSession.Mu.Lock()
@@ -242,6 +257,7 @@ func PtyHostServeMuxStream(
 				max(msg.Cols, 1),
 				max(msg.Rows, 1),
 				msg.SourceHandle,
+				msg.WorkDir,
 			)
 			if startErr != nil {
 				_ = writeFrame(orc.TerminalControlFrame(frame.ChannelId, orc.TerminalControl{
@@ -314,6 +330,12 @@ func PtyHostServeMuxStream(
 			if handle != "" {
 				ptyHostServerKillHandle(srv, handle)
 			}
+
+		case orc.TerminalOpEvacuate:
+			ptyHostServerEvacuatePath(srv, msg.WorkDir, msg.Force)
+			_ = writeFrame(orc.TerminalControlFrame(frame.ChannelId, orc.TerminalControl{
+				Op: orc.TerminalOpEvacuateAck,
+			}))
 		}
 	}
 }
@@ -418,6 +440,8 @@ func ptyHostRunCli(args []string) {
 		if len(args) >= 2 {
 			ptyHostKillHandles(args[1:])
 		}
+	case "evacuate":
+		ptyHostEvacuateCli(args[1:])
 	default:
 		os.Exit(2)
 	}
@@ -561,5 +585,139 @@ func ptyHostKillHandles(handles []string) {
 			Op:     orc.TerminalOpKill,
 			Handle: handle,
 		}))
+	}
+}
+
+func ptyHostPathUnderTarget(cwd string, target string) bool {
+	if cwd == "" || target == "" {
+		return false
+	}
+	trimmedCwd := strings.TrimSuffix(strings.TrimSpace(cwd), " (deleted)")
+	cleanCwd := filepath.Clean(trimmedCwd)
+	cleanTarget := filepath.Clean(target)
+	return cleanCwd == cleanTarget || strings.HasPrefix(cleanCwd, cleanTarget+"/")
+}
+
+func ptyHostEvacuateDestination(session *PtyHostSession, target string) string {
+	candidates := []string{"/work", session.Home, "/"}
+	for _, dir := range candidates {
+		if dir == "" || ptyHostPathUnderTarget(dir, target) {
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			return dir
+		}
+	}
+	return "/"
+}
+
+func ptyHostServerEvacuatePath(srv *PtyHostServer, targetPath string, force bool) {
+	cleanTarget := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleanTarget == "" || cleanTarget == "." || cleanTarget == "/" {
+		return
+	}
+
+	srv.Mu.Lock()
+	sessions := make([]*PtyHostSession, 0, len(srv.Sessions))
+	for _, session := range srv.Sessions {
+		sessions = append(sessions, session)
+	}
+	srv.Mu.Unlock()
+
+	now := time.Now()
+	var evacuated []*PtyHostSession
+	for _, session := range sessions {
+		session.Mu.Lock()
+		isExited := session.Exited
+		lastInput := session.LastInputAt
+		session.Mu.Unlock()
+		if isExited {
+			continue
+		}
+		if !force && !lastInput.IsZero() && now.Sub(lastInput) < ptyHostEvacuateRecentInputGrace {
+			continue
+		}
+
+		info := PtyHostInspectProcess(session)
+		if info.Busy || !ptyHostPathUnderTarget(info.Cwd, cleanTarget) {
+			continue
+		}
+
+		dest := ptyHostEvacuateDestination(session, cleanTarget)
+		quotedDest := "'" + strings.ReplaceAll(dest, "'", "'\\''") + "'"
+		cmd := "\x15 cd " + quotedDest + "\r"
+		writeErr := PtyHostWriteSystem(session, []byte(cmd))
+		if writeErr == nil {
+			evacuated = append(evacuated, session)
+		}
+	}
+
+	if len(evacuated) == 0 {
+		return
+	}
+
+	deadline := time.Now().Add(ptyHostEvacuateWaitTimeout)
+	for time.Now().Before(deadline) {
+		allMoved := true
+		for _, session := range evacuated {
+			info := PtyHostInspectProcess(session)
+			if ptyHostPathUnderTarget(info.Cwd, cleanTarget) {
+				allMoved = false
+				break
+			}
+		}
+		if allMoved {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func ptyHostEvacuateCli(args []string) {
+	force := false
+	var paths []string
+	for _, arg := range args {
+		if arg == "--force" {
+			force = true
+			continue
+		}
+		if strings.TrimSpace(arg) != "" {
+			paths = append(paths, arg)
+		}
+	}
+	if len(paths) == 0 {
+		return
+	}
+
+	sockPath := ptyHostDaemonSocketPath()
+	conn, err := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	for _, targetPath := range paths {
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		writeErr := orc.TerminalWriteStreamFrame(conn, orc.TerminalControlFrame(0, orc.TerminalControl{
+			Op:      orc.TerminalOpEvacuate,
+			WorkDir: targetPath,
+			Force:   force,
+		}))
+		if writeErr != nil {
+			return
+		}
+		frame, readErr := orc.TerminalReadStreamFrame(conn)
+		if readErr != nil {
+			return
+		}
+		if frame.Kind == orc.TerminalFrameControl {
+			msg, decErr := orc.TerminalDecodeControl(frame.Payload)
+			if decErr != nil || msg.Op != orc.TerminalOpEvacuateAck {
+				return
+			}
+		}
 	}
 }

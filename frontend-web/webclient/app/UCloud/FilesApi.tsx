@@ -26,7 +26,7 @@ import {
 } from "@/ui-components";
 import * as React from "react";
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {fileName, resolvePath, getParentPath, readableUnixMode, sizeToString} from "@/Utilities/FileUtilities";
+import {fileName, pathComponents, resolvePath, getParentPath, readableUnixMode, sizeToString} from "@/Utilities/FileUtilities";
 import {
     bulkRequestOf,
     copyToClipboard,
@@ -1022,9 +1022,16 @@ class FilesApi extends ResourceApi<UFile, ProductStorage, UFileSpecification,
                 onClick: (selected, cb) => {
                     const providerId = cb.collection?.status?.resolvedProduct?.category?.provider ?? "";
                     const folder = cb.directory?.id ?? "/";
+                    const parts = pathComponents(folder);
+                    const driveTitle = cb.collection?.specification?.title || parts[0] || "Terminal";
+                    const displayPath = parts.length > 1 ? `${driveTitle}/${parts.slice(1).join("/")}` : driveTitle;
+                    const title = parts.length > 1 ? parts[parts.length - 1] : driveTitle;
 
                     cb.dispatch(terminalOpen());
-                    cb.dispatch(terminalOpenTab({tab: {title: "Terminal", folder, providerId}}));
+                    cb.dispatch(terminalOpenTab({
+                        select: true,
+                        tab: {title, folder, displayPath, providerId},
+                    }));
                 },
                 shortcut: ShortcutKey.O
             },
@@ -1771,9 +1778,16 @@ export function FilePreview({initialFile}: {
         if (!drive) return;
         const providerId = drive.specification.product.provider;
         const folder = initialFile.status.type === "DIRECTORY" ? initialFile.id : getParentPath(initialFile.id);
+        const parts = pathComponents(folder);
+        const driveTitle = drive.specification.title || parts[0] || "Terminal";
+        const displayPath = parts.length > 1 ? `${driveTitle}/${parts.slice(1).join("/")}` : driveTitle;
+        const title = parts.length > 1 ? parts[parts.length - 1] : driveTitle;
 
         dispatch(terminalOpen());
-        dispatch(terminalOpenTab({tab: {title: "Terminal", folder, providerId}}));
+        dispatch(terminalOpenTab({
+            select: true,
+            tab: {title, folder, displayPath, providerId},
+        }));
     }, [drive, initialFile]);
 
     const newFolder = useCallback(async (path: string) => {

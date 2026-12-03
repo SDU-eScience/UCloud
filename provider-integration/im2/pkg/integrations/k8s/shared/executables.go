@@ -2,6 +2,8 @@ package shared
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +17,7 @@ import (
 )
 
 var ProviderHostname = ""
+var ExecutableUcloudSha256 = ""
 
 func InitExecutables() {
 	// Small utility function to put ucmetrics, ucviz and similar into a shared directory which can be mounted by jobs
@@ -26,7 +29,7 @@ func InitExecutables() {
 		log.Fatal("Failed to create UCloud exe dir: %s", err)
 	}
 
-	exeCopy("ucloud", dirPath, true)
+	ExecutableUcloudSha256 = exeCopy("ucloud", dirPath, true)
 	exeCopy("ucmetrics", dirPath, true)
 	exeCopy("ucviz", dirPath, true)
 	exeCopy("vmagent", dirPath, true)
@@ -62,11 +65,11 @@ func InitExecutables() {
 	_ = os.WriteFile(providerHostnamePath, []byte(ProviderHostname), 0644)
 }
 
-func exeCopy(name string, targetDir string, mandatory bool) {
+func exeCopy(name string, targetDir string, mandatory bool) string {
 	sourceFd, err := os.OpenFile(fmt.Sprintf("/usr/bin/%s", name), os.O_RDONLY, 0)
 	if err != nil {
 		if !mandatory {
-			return
+			return ""
 		}
 		log.Fatal("Failed to open file at /usr/bin/%s: %s", name, err)
 	}
@@ -79,7 +82,8 @@ func exeCopy(name string, targetDir string, mandatory bool) {
 		log.Fatal("Failed to open file at %s: %s", tempFile, err)
 	}
 
-	_, err = io.Copy(targetFd, sourceFd)
+	hasher := sha256.New()
+	_, err = io.Copy(io.MultiWriter(targetFd, hasher), sourceFd)
 	util.SilentClose(targetFd)
 	if err != nil {
 		log.Fatal("Failed to copy file at %s: %s", tempFile, err)
@@ -89,6 +93,8 @@ func exeCopy(name string, targetDir string, mandatory bool) {
 	if err != nil {
 		log.Fatal("Failed to replace file at %s: %s", tempFile, err)
 	}
+
+	return hex.EncodeToString(hasher.Sum(nil))
 }
 
 const ExecutablesDir = "ucloud-exe"

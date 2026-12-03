@@ -21,6 +21,8 @@ type ContainerIAppHandler struct {
 
 	ValidateConfiguration        func(job *orc.Job, configuration json.RawMessage) *util.HttpError
 	ConfigurationChanged         func(job *orc.Job, configuration json.RawMessage)
+	SupportsLiveUpdate           func(job *orc.Job, pod *core.Pod) bool
+	UpdateConfigurationLive      func(job *orc.Job, etag string, configuration json.RawMessage, pod *core.Pod) *util.HttpError
 	ResetConfiguration           func(job *orc.Job, configuration json.RawMessage) (json.RawMessage, *util.HttpError)
 	RetrieveDefaultConfiguration func(owner orc.ResourceOwner) json.RawMessage
 	RetrieveLegacyConfiguration  func(owner orc.ResourceOwner) util.Option[json.RawMessage]
@@ -69,6 +71,16 @@ func containerIAppBridge(handler ContainerIAppHandler) ctrl.IntegratedApplicatio
 				if handler.ConfigurationChanged != nil {
 					handler.ConfigurationChanged(job, configuration)
 				}
+				canUpdateLive := pod.Present &&
+					handler.SupportsLiveUpdate != nil &&
+					handler.SupportsLiveUpdate(job, pod.Value) &&
+					handler.UpdateConfigurationLive != nil
+				if canUpdateLive {
+					liveErr := handler.UpdateConfigurationLive(job, etag, configuration, pod.Value)
+					if liveErr != nil {
+						return liveErr
+					}
+				}
 			}
 			return nil
 		},
@@ -91,6 +103,7 @@ func containerIAppBridge(handler ContainerIAppHandler) ctrl.IntegratedApplicatio
 					GracePeriodSeconds: util.Pointer(integratedSandboxTerminationGracePeriodSeconds),
 					PropagationPolicy:  util.Pointer(metav1.DeletePropagationBackground),
 				})
+				folderMounterSchedulePodCleanup(pod.Value)
 			}
 
 			return nil
@@ -136,9 +149,12 @@ func iappFindPod(job *orc.Job) (util.Option[*core.Pod], *util.HttpError) {
 }
 
 func iappPodShouldRun(handler ContainerIAppHandler, job *orc.Job, configuration ctrl.IAppRunningConfiguration, pod *core.Pod) bool {
-	etag := util.OptMapGet(pod.Annotations, IAppAnnotationEtag)
-	if !etag.Present || etag.Value != configuration.ETag {
-		return false
+	supportsLive := handler.SupportsLiveUpdate != nil && handler.SupportsLiveUpdate(job, pod)
+	if !supportsLive {
+		etag := util.OptMapGet(pod.Annotations, IAppAnnotationEtag)
+		if !etag.Present || etag.Value != configuration.ETag {
+			return false
+		}
 	}
 
 	if handler.Version != "" {

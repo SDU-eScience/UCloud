@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -43,12 +44,14 @@ type JobsService struct {
 	HandleShell              func(session *ShellSession, cols, rows int)
 	OpenTerminalMux          func(ctx context.Context, job *orcapi.Job, rank int) (*TerminalMuxTransport, *util.HttpError)
 	KillTerminalHandles      func(job *orcapi.Job, rank int, handles []string) *util.HttpError
+	OpenFolderTerminal       func(ctx context.Context, owner orcapi.ResourceOwner, folder string) (orcapi.TerminalSessionProviderOpenFolderResponse, *util.HttpError)
+	OnTerminalActivity       func(job *orcapi.Job, kind TerminalActivityKind)
 	OpenWebSession           func(job *orcapi.Job, sessionType orcapi.InteractiveSessionType, rank int, target util.Option[string]) (ConfiguredWebSessionResult, *util.HttpError)
 	InspectWebSession        func(job *orcapi.Job, rank int, suffix string, target cfg.HostInfo, tls bool) WebSessionDiagnostics
 	RequestDynamicParameters func(owner orcapi.ResourceOwner, app *orcapi.Application) []orcapi.ApplicationParameter
 	RenderInvocation         func(job *orcapi.Job) (string, *util.HttpError)
 	HandleBuiltInVnc         func(job *orcapi.Job, rank int, conn *ws.Conn)
-	AttachResource           func(job *orcapi.Job, resource orcapi.AppParameterValue) *util.HttpError
+	AttachResource           func(job *orcapi.Job, resource orcapi.AppParameterValue) (orcapi.AppParameterValue, *util.HttpError)
 	DetachResource           func(job *orcapi.Job, resource orcapi.AppParameterValue) *util.HttpError
 
 	PublicIPs         PublicIPService
@@ -831,81 +834,132 @@ func initJobs() {
 			return orcapi.JobsProviderRequestDynamicParametersResponse{Parameters: resp}, nil
 		})
 
-		orcapi.JobsProviderAttachResource.Handler(func(info rpc.RequestInfo, request orcapi.JobsProviderAttachResourceRequest) (util.Empty, *util.HttpError) {
+		orcapi.JobsProviderAttachResource.Handler(func(info rpc.RequestInfo, request orcapi.JobsProviderAttachResourceRequest) (orcapi.AppParameterValue, *util.HttpError) {
 			if !RunsServerCode() {
-				return util.Empty{}, util.HttpErr(http.StatusBadRequest, "operation not supported")
+				return orcapi.AppParameterValue{}, util.HttpErr(http.StatusBadRequest, "operation not supported")
 			}
 
 			fn := Jobs.AttachResource
-
-			err := util.HttpErr(http.StatusBadRequest, "operation not supported")
-			if fn != nil {
-				err = fn(&request.Job, request.Resource)
+			if fn == nil {
+				return orcapi.AppParameterValue{}, util.HttpErr(http.StatusBadRequest, "operation not supported")
 			}
 
-			if err == nil {
-				request.Job.Specification.Resources = append(request.Job.Specification.Resources, request.Resource)
-				PrivateNetworkSyncAssignedIps(&request.Job)
-				JobTrackNew(request.Job)
+			currentJob := request.Job
+			trackedJob, ok := JobRetrieve(request.Job.Id)
+			if ok {
+				currentJob = *trackedJob
+			}
+
+			attached, err := fn(&currentJob, request.Resource)
+			if err != nil {
+				return orcapi.AppParameterValue{}, err
+			}
+
+			afterJob := currentJob
+			reloaded, reloadedOk := JobRetrieve(currentJob.Id)
+			if reloadedOk {
+				afterJob = *reloaded
+			}
+
+			alreadyPresent := false
+			for _, existing := range afterJob.Specification.Resources {
+				if existing.Equal(attached) {
+					alreadyPresent = true
+					break
+				}
+			}
+			if !alreadyPresent {
+				afterJob.Specification.Resources = append(slices.Clone(afterJob.Specification.Resources), attached)
+				PrivateNetworkSyncAssignedIps(&afterJob)
+				JobTrackNew(afterJob)
 				_ = JobTrackRawUpdates([]orcapi.ResourceUpdateAndId[orcapi.JobUpdate]{
 					{
-						Id: request.Job.Id,
+						Id: afterJob.Id,
 						Update: orcapi.JobUpdate{
-							ResourceList: util.OptValue(request.Job.Specification.Resources),
+							ResourceList: util.OptValue(afterJob.Specification.Resources),
 						},
 					},
 				})
 			}
 
-			return util.Empty{}, err
+			return attached, nil
 		})
 
 		orcapi.JobsProviderDetachResource.Handler(func(info rpc.RequestInfo, request orcapi.JobsProviderDetachResourceRequest) (util.Empty, *util.HttpError) {
 			fn := Jobs.DetachResource
-
-			err := util.HttpErr(http.StatusBadRequest, "operation not supported")
-			if fn != nil {
-				err = fn(&request.Job, request.Resource)
+			if fn == nil {
+				return util.Empty{}, util.HttpErr(http.StatusBadRequest, "operation not supported")
 			}
 
-			if err == nil {
-				newResources := []orcapi.AppParameterValue{}
+			currentJob := request.Job
+			trackedJob, ok := JobRetrieve(request.Job.Id)
+			if ok {
+				currentJob = *trackedJob
+			}
 
-				for _, resc := range request.Job.Specification.Resources {
-					if resc.Equal(request.Resource) {
-						continue
+			err := fn(&currentJob, request.Resource)
+			if err != nil {
+				return util.Empty{}, err
+			}
+
+			afterJob := currentJob
+			reloaded, reloadedOk := JobRetrieve(currentJob.Id)
+			if reloadedOk {
+				afterJob = *reloaded
+			}
+
+			newResources := make([]orcapi.AppParameterValue, 0, len(afterJob.Specification.Resources))
+			changed := false
+			for _, resc := range afterJob.Specification.Resources {
+				matches := resc.Equal(request.Resource)
+				if !matches && resc.Type == orcapi.AppParameterValueTypeFile && request.Resource.Type == orcapi.AppParameterValueTypeFile {
+					samePath := filepath.Clean("/"+strings.TrimLeft(resc.Path, "/")) == filepath.Clean("/"+strings.TrimLeft(request.Resource.Path, "/"))
+					reqMountPath := strings.TrimSpace(request.Resource.MountPath)
+					rescMountPath := strings.TrimSpace(resc.MountPath)
+					sameMountPath := false
+					if reqMountPath != "" && rescMountPath != "" {
+						sameMountPath = filepath.Clean(rescMountPath) == filepath.Clean(reqMountPath)
+					} else if reqMountPath == "" {
+						sameMountPath = rescMountPath == "" || strings.HasPrefix(filepath.Clean(rescMountPath), "/mnt/ucloud/")
 					}
-					newResources = append(newResources, resc)
+					matches = samePath && sameMountPath
+				}
+				if matches {
+					changed = true
+					continue
+				}
+				newResources = append(newResources, resc)
+			}
+
+			switch request.Resource.Type {
+			case orcapi.AppParameterValueTypeIngress:
+				link := LinkRetrieve(request.Resource.Id)
+				if link.Id != "" {
+					link.Status.BoundTo = util.RemoveFirst(link.Status.BoundTo, afterJob.Id)
+					LinkTrack(link)
 				}
 
-				switch request.Resource.Type {
-				case orcapi.AppParameterValueTypeIngress:
-					link := LinkRetrieve(request.Resource.Id)
-					if link.Id != "" {
-						link.Status.BoundTo = util.RemoveFirst(link.Status.BoundTo, request.Job.Id)
-						LinkTrack(link)
-					}
-
-				case orcapi.AppParameterValueTypeNetwork:
-					ip, ok := PublicIpRetrieve(request.Resource.Id)
-					if ok {
-						ip.Status.BoundTo = util.RemoveFirst(ip.Status.BoundTo, request.Job.Id)
-						PublicIpTrackNew(*ip)
-					}
-
-				case orcapi.AppParameterValueTypeLicense:
-					license, ok := LicenseRetrieveInstance(request.Resource.Id)
-					if ok {
-						license.Status.BoundTo = util.RemoveFirst(license.Status.BoundTo, request.Job.Id)
-						LicenseTrack(*license)
-					}
+			case orcapi.AppParameterValueTypeNetwork:
+				ip, ok := PublicIpRetrieve(request.Resource.Id)
+				if ok {
+					ip.Status.BoundTo = util.RemoveFirst(ip.Status.BoundTo, afterJob.Id)
+					PublicIpTrackNew(*ip)
 				}
 
-				request.Job.Specification.Resources = newResources
-				JobTrackNew(request.Job)
+			case orcapi.AppParameterValueTypeLicense:
+				license, ok := LicenseRetrieveInstance(request.Resource.Id)
+				if ok {
+					license.Status.BoundTo = util.RemoveFirst(license.Status.BoundTo, afterJob.Id)
+					LicenseTrack(*license)
+				}
+			}
+
+			if changed {
+				afterJob.Specification.Resources = newResources
+				JobTrackNew(afterJob)
 				_ = JobTrackRawUpdates([]orcapi.ResourceUpdateAndId[orcapi.JobUpdate]{
 					{
-						Id: request.Job.Id,
+						Id: afterJob.Id,
 						Update: orcapi.JobUpdate{
 							ResourceList: util.OptValue(newResources),
 						},
@@ -913,7 +967,7 @@ func initJobs() {
 				})
 			}
 
-			return util.Empty{}, err
+			return util.Empty{}, nil
 		})
 
 		orcapi.PublicIpsProviderCreate.Handler(func(info rpc.RequestInfo, request fnd.BulkRequest[orcapi.PublicIp]) (fnd.BulkResponse[fnd.FindByStringId], *util.HttpError) {

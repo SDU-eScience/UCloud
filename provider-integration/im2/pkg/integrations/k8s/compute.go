@@ -48,6 +48,8 @@ func InitCompute() controller.JobsService {
 		HandleShell:              handleShell,
 		OpenTerminalMux:          openTerminalMux,
 		KillTerminalHandles:      killTerminalHandles,
+		OpenFolderTerminal:       openFolderTerminal,
+		OnTerminalActivity:       onTerminalActivity,
 		OpenWebSession:           openWebSession,
 		InspectWebSession:        inspectWebSession,
 		RequestDynamicParameters: requestDynamicParameters,
@@ -115,6 +117,7 @@ var monitoringHealthCounter = atomic.Int64{}
 func InitComputeLater() {
 	controller.IAppReconfigureAll()
 	containers.StartSyncthingPolicyReconciler()
+	containers.FolderMounterStart()
 	initScriptImagesStartMaintenance()
 
 	initJobQueue()
@@ -505,6 +508,19 @@ func killTerminalHandles(job *orc.Job, rank int, handles []string) *util.HttpErr
 	return svc.KillTerminalHandles(job, rank, handles)
 }
 
+func openFolderTerminal(ctx context.Context, owner orc.ResourceOwner, folder string) (orc.TerminalSessionProviderOpenFolderResponse, *util.HttpError) {
+	if containerCpu.OpenFolderTerminal == nil {
+		return orc.TerminalSessionProviderOpenFolderResponse{}, util.HttpErr(http.StatusBadRequest, "folder terminal is not supported")
+	}
+	return containerCpu.OpenFolderTerminal(ctx, owner, folder)
+}
+
+func onTerminalActivity(job *orc.Job, kind controller.TerminalActivityKind) {
+	if containerCpu.OnTerminalActivity != nil {
+		containerCpu.OnTerminalActivity(job, kind)
+	}
+}
+
 func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank int, target util.Option[string]) (controller.ConfiguredWebSessionResult, *util.HttpError) {
 	return backend(job).OpenWebSession(job, sessionType, rank, target)
 }
@@ -549,12 +565,12 @@ func handleBuiltInVnc(job *orc.Job, rank int, conn *ws.Conn) {
 	}
 }
 
-func attachResource(job *orc.Job, resource orc.AppParameterValue) *util.HttpError {
+func attachResource(job *orc.Job, resource orc.AppParameterValue) (orc.AppParameterValue, *util.HttpError) {
 	fn := backend(job).AttachResource
 	if fn != nil {
 		return fn(job, resource)
 	} else {
-		return util.HttpErr(http.StatusBadRequest, "unsupported operation")
+		return orc.AppParameterValue{}, util.HttpErr(http.StatusBadRequest, "unsupported operation")
 	}
 }
 

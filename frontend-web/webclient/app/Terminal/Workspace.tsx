@@ -59,7 +59,7 @@ import {
     updateLayoutSplitRatio,
 } from "@/Terminal/Layout";
 import {TerminalEngineHandle} from "@/Terminal/Engine";
-import {isHexColorLight, useTerminalTheme} from "@/Terminal/Themes";
+import {buildTerminalWorkspaceThemeStyle, useTerminalTheme} from "@/Terminal/Themes";
 import {
     formatKeyComboString,
     matchTerminalShortcutAction,
@@ -71,6 +71,7 @@ import {TerminalSessionSwitcher} from "@/Terminal/SessionSwitcher";
 import {PaneRuntimeInfo, TerminalPaneView} from "@/Terminal/PaneView";
 import {ProcessIcon} from "@/Terminal/ProcessIcons";
 import {SettingsTabId, TerminalSettingsModal} from "@/Terminal/SettingsModal";
+import {TerminalFoldersModal} from "@/Terminal/TerminalFoldersModal";
 import {VerticalTabSidebar} from "@/Terminal/VerticalTabSidebar";
 import {buildTabStripItems, createTabCloseOperations, NodeRankPopover, startPointerDrag} from "@/Terminal/Shared";
 
@@ -199,6 +200,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
     const [connectionNotice, setConnectionNotice] = useState("");
     const [switcherOpen, setSwitcherOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [foldersOpen, setFoldersOpen] = useState(false);
     const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("themes");
     const [maximizedPaneId, setMaximizedPaneId] = useState<string | null>(null);
     const [searchPaneId, setSearchPaneId] = useState<string | null>(null);
@@ -238,10 +240,10 @@ export const TerminalWorkspace: React.FunctionComponent<{
     };
 
     const latestRef = useRef({
-        session, sessions, terminalSettings, maximizedPaneId, procMetaByPane, oscTitleByPane, runtimeByPane, settingsOpen, switcherOpen,
+        session, sessions, terminalSettings, maximizedPaneId, procMetaByPane, oscTitleByPane, runtimeByPane, settingsOpen, foldersOpen, switcherOpen,
     });
     latestRef.current = {
-        session, sessions, terminalSettings, maximizedPaneId, procMetaByPane, oscTitleByPane, runtimeByPane, settingsOpen, switcherOpen,
+        session, sessions, terminalSettings, maximizedPaneId, procMetaByPane, oscTitleByPane, runtimeByPane, settingsOpen, foldersOpen, switcherOpen,
     };
 
     usePage(session ? `${session.title} — Terminals` : "Terminals", SidebarTabId.COMPUTE);
@@ -474,7 +476,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
             const sourceHandle = conn.pendingSourceHandle ?? "";
             conn.pendingSourceHandle = undefined;
             conn.lastSentSize = {cols: handle.cols, rows: handle.rows};
-            ws.attachPane(pane.id, pane.rank, handle.cols, handle.rows, pane.backendHandle, conn.offset, sourceHandle);
+            ws.attachPane(pane.id, pane.rank, handle.cols, handle.rows, pane.backendHandle, conn.offset, sourceHandle, pane.workDir ?? "");
         }
     }, []);
 
@@ -935,7 +937,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
     }, [handleReorderTabs, persistSession, refocusPane, resolvePaneDropTarget, scheduleSync]);
 
     const handleShortcutEvent = useCallback((event: KeyboardEvent): boolean => {
-        if (event.type !== "keydown" || event.defaultPrevented || event.getModifierState("AltGraph") || latestRef.current.settingsOpen) return false;
+        if (event.type !== "keydown" || event.defaultPrevented || event.getModifierState("AltGraph") || latestRef.current.settingsOpen || latestRef.current.foldersOpen) return false;
         const consume = () => { event.preventDefault(); event.stopPropagation(); return true; };
 
         const bindings = resolveTerminalShortcuts(latestRef.current.terminalSettings, isLikelyMac);
@@ -969,6 +971,10 @@ export const TerminalWorkspace: React.FunctionComponent<{
         switch (action) {
             case "sessionSwitcher":
                 if (!event.repeat) setSwitcherOpen(prev => !prev);
+                return consume();
+            case "folders":
+                if (!cur) return false;
+                if (!event.repeat) setFoldersOpen(prev => !prev);
                 return consume();
             case "newTab":
                 if (!event.repeat && cur) void handleCreateTab(cur.id);
@@ -1035,7 +1041,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
         }
     }, [handleClosePane, handleCloseTabs, handleCreateTab, handleFocusPane, handleRenamePane, handleRenameTab, handleSelectTab, handleSplitPane, scheduleSync]);
 
-    useEffect(() => { if (settingsOpen || switcherOpen) setTabJumpHintActive(false); }, [settingsOpen, switcherOpen]);
+    useEffect(() => { if (settingsOpen || foldersOpen || switcherOpen) setTabJumpHintActive(false); }, [settingsOpen, foldersOpen, switcherOpen]);
 
     useEffect(() => {
         const updateJumpHint = (e: KeyboardEvent) => {
@@ -1046,7 +1052,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
             if (e.defaultPrevented) return;
             const target = e.target as HTMLElement | null;
             if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA") && !target.closest(".pane-terminal")) return;
-            if (!latestRef.current.settingsOpen && !latestRef.current.switcherOpen) updateJumpHint(e);
+            if (!latestRef.current.settingsOpen && !latestRef.current.foldersOpen && !latestRef.current.switcherOpen) updateJumpHint(e);
             handleShortcutEvent(e);
         };
         const clear = () => setTabJumpHintActive(false);
@@ -1166,19 +1172,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
         onRefreshSessions={() => { void refreshSessionsList(); }}
     />;
 
-    const themeIsLight = isHexColorLight(activeTheme.background);
-    const workspaceThemeStyle = {
-        backgroundColor: activeTheme.background,
-        color: activeTheme.foreground,
-        "--ws-bg": activeTheme.background,
-        "--ws-fg": activeTheme.foreground,
-        "--ws-fg-secondary": `color-mix(in srgb, ${activeTheme.foreground} 66%, ${activeTheme.background})`,
-        "--ws-surface": `color-mix(in srgb, ${activeTheme.foreground} ${themeIsLight ? "4%" : "5%"}, ${activeTheme.background})`,
-        "--ws-border": `color-mix(in srgb, ${activeTheme.foreground} ${themeIsLight ? "24%" : "26%"}, ${activeTheme.background})`,
-        "--ws-border-hover": `color-mix(in srgb, ${activeTheme.foreground} ${themeIsLight ? "40%" : "42%"}, ${activeTheme.background})`,
-        "--ws-hover": `color-mix(in srgb, ${activeTheme.foreground} ${themeIsLight ? "7%" : "9%"}, ${activeTheme.background})`,
-        "--ws-active": `color-mix(in srgb, ${activeTheme.foreground} ${themeIsLight ? "12%" : "15%"}, ${activeTheme.background})`,
-    } as React.CSSProperties;
+    const workspaceThemeStyle = buildTerminalWorkspaceThemeStyle(activeTheme);
 
     return <div
         className={WorkspaceClass}
@@ -1311,6 +1305,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                                 onRenamePane={handleRenamePane}
                                 onSplitPane={handleSplitPaneCb}
                                 onToggleMaximize={handleToggleMaximize}
+                                onManageFolders={() => setFoldersOpen(true)}
                                 onClosePane={handleClosePaneCb}
                             />
                         </div>;
@@ -1356,6 +1351,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
         </div> : null}
 
         <TerminalSettingsModal open={settingsOpen} initialTab={settingsInitialTab} onClose={() => { setSettingsOpen(false); focusActivePane(); }} />
+        <TerminalFoldersModal open={foldersOpen} session={session} onClose={() => { setFoldersOpen(false); focusActivePane(); }} />
     </div>;
 };
 

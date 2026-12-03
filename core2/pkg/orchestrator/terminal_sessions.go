@@ -77,6 +77,7 @@ func initTerminalSessions() {
 			AppTitle        sql.NullString
 			AppFlavor       sql.NullString
 			AppGroupTitle   sql.NullString
+			ProductCategory sql.NullString
 			Replicas        int
 			JobState        string
 		}
@@ -100,11 +101,15 @@ func initTerminalSessions() {
 						a.title as app_title,
 						a.flavor_name as app_flavor,
 						ag.title as app_group_title,
+						pc.category as product_category,
 						j.replicas,
 						j.current_state as job_state
 					from
 						terminal.sessions s
 						join app_orchestrator.jobs j on j.resource = s.job_id
+						join provider.resource r on r.id = s.job_id
+						left join accounting.products p on p.id = r.product
+						left join accounting.product_categories pc on pc.id = p.category
 						left join app_store.applications a on
 							a.name = j.application_name
 							and a.version = j.application_version
@@ -131,13 +136,21 @@ func initTerminalSessions() {
 
 			state := terminalSessionDecodeState(row.State)
 			jobIdStr := strconv.FormatInt(row.JobId, 10)
+			isFolderShell := row.ProductCategory.String == "terminal"
+			jobTitle := terminalSessionFormatJobTitle(row.JobName.String, jobIdStr)
+			appTitle := terminalSessionFormatAppTitle(row.AppGroupTitle.String, row.AppFlavor.String, row.AppTitle.String, row.ApplicationName)
+			if isFolderShell {
+				jobTitle = fmt.Sprintf("File Shell (%s)", row.ProviderId)
+				appTitle = "File Shell"
+			}
 			sessions = append(sessions, orcapi.TerminalSessionDetail{
 				Id:               row.Id,
 				JobId:            jobIdStr,
-				JobTitle:         terminalSessionFormatJobTitle(row.JobName.String, jobIdStr),
+				JobTitle:         jobTitle,
 				ApplicationName:  row.ApplicationName,
-				ApplicationTitle: terminalSessionFormatAppTitle(row.AppGroupTitle.String, row.AppFlavor.String, row.AppTitle.String, row.ApplicationName),
+				ApplicationTitle: appTitle,
 				ProviderId:       row.ProviderId,
+				IsFolderShell:    isFolderShell,
 				Replicas:         row.Replicas,
 				Title:            row.Title,
 				ActiveTabId:      state.ActiveTabId,
@@ -183,7 +196,48 @@ func initTerminalSessions() {
 			return terminalSessionToDetail(sessionRow, job), nil
 		}
 
-		job, jobResourceId, err := terminalSessionValidateJob(info.Actor, request.JobId, request.Rank)
+		targetJobId := strings.TrimSpace(request.JobId)
+		initialWorkDir := ""
+		if strings.TrimSpace(request.Folder) != "" {
+			driveId, ok := orcapi.DriveIdFromUCloudPath(request.Folder)
+			if !ok {
+				return orcapi.TerminalSessionDetail{}, util.HttpErr(http.StatusBadRequest, "bad folder path supplied")
+			}
+
+			drive, _, _, driveErr := ResourceRetrieveEx[orcapi.Drive](
+				info.Actor,
+				driveType,
+				ResourceParseId(driveId),
+				orcapi.PermissionRead,
+				orcapi.ResourceFlags{},
+			)
+			if driveErr != nil {
+				return orcapi.TerminalSessionDetail{}, util.HttpErr(http.StatusForbidden, "permission denied")
+			}
+
+			provider := drive.Specification.Product.Provider
+			openResp, providerErr := InvokeProvider(
+				provider,
+				orcapi.JobsProviderTerminalSessionOpenFolder,
+				orcapi.TerminalSessionProviderOpenFolderRequest{
+					Folder:   request.Folder,
+					Username: info.Actor.Username,
+				},
+				ProviderCallOpts{
+					Username: util.OptValue(info.Actor.Username),
+					Reason:   util.OptValue("open persistent folder terminal"),
+					Timeout:  util.OptValue(45 * time.Second),
+				},
+			)
+			if providerErr != nil {
+				return orcapi.TerminalSessionDetail{}, providerErr
+			}
+
+			targetJobId = openResp.JobId
+			initialWorkDir = openResp.WorkDir
+		}
+
+		job, jobResourceId, err := terminalSessionValidateJob(info.Actor, targetJobId, request.Rank)
 		if err != nil {
 			return orcapi.TerminalSessionDetail{}, err
 		}
@@ -218,7 +272,7 @@ func initTerminalSessions() {
 						"job_id":   int64(jobResourceId),
 					},
 				)
-				if found {
+				if found && !request.AddTab {
 					db.Exec(
 						tx,
 						`
@@ -233,12 +287,19 @@ func initTerminalSessions() {
 				}
 			})
 			if found {
+				if request.AddTab {
+					appended, appendErr := terminalSessionAppendTabInDb(existing, job, request.Rank, request.Title, initialWorkDir)
+					if appendErr != nil {
+						return orcapi.TerminalSessionDetail{}, appendErr
+					}
+					return terminalSessionToDetail(appended, job), nil
+				}
 				existing.LastAccessedAt = time.Now()
 				return terminalSessionToDetail(existing, job), nil
 			}
 		}
 
-		created := terminalSessionCreateInDb(info.Actor.Username, job, jobResourceId, request.Title, request.Rank)
+		created := terminalSessionCreateInDb(info.Actor.Username, job, jobResourceId, request.Title, request.Rank, initialWorkDir)
 		return terminalSessionToDetail(created, job), nil
 	})
 
@@ -460,6 +521,17 @@ func terminalSessionValidateJob(actor rpc.Actor, jobId string, rank int) (orcapi
 		return orcapi.Job{}, 0, util.HttpErr(http.StatusNotFound, "permission denied or job not found (%v)", jobId)
 	}
 
+	isFolderShell := resc.Specification.Product.Category == "terminal"
+	if isFolderShell {
+		if resc.Status.State.IsFinal() {
+			return orcapi.Job{}, 0, util.HttpErr(http.StatusBadRequest, "folder shell is no longer active")
+		}
+		if rank != 0 {
+			return orcapi.Job{}, 0, util.HttpErr(http.StatusBadRequest, "invalid node rank")
+		}
+		return resc, parsedId, nil
+	}
+
 	if resc.Status.State != orcapi.JobStateRunning {
 		return orcapi.Job{}, 0, util.HttpErr(http.StatusBadRequest, "job is not running")
 	}
@@ -541,7 +613,147 @@ func terminalSessionLoadOwned(actor rpc.Actor, sessionId string) (terminalSessio
 	return sessionRow, job, nil
 }
 
-func terminalSessionCreateInDb(username string, job orcapi.Job, jobResourceId ResourceId, requestedTitle string, rank int) terminalSessionRow {
+func terminalSessionBuildTabMap(tabIndex int, rank int, replicas int, requestedTabTitle string, workDir string) (string, map[string]any) {
+	tabId := "tab_" + util.RandomTokenNoTs(16)
+	paneId := "pane_" + util.RandomTokenNoTs(16)
+	handle := "uc_" + util.RandomTokenNoTs(12)
+	paneTitle := "Shell"
+	if replicas > 1 {
+		paneTitle = fmt.Sprintf("Shell (Node %d)", rank+1)
+	}
+	tabTitle := strings.TrimSpace(requestedTabTitle)
+	if tabTitle == "" {
+		tabTitle = fmt.Sprintf("Tab %d", tabIndex)
+	}
+
+	paneMap := map[string]any{
+		"id":            paneId,
+		"rank":          rank,
+		"title":         paneTitle,
+		"titlePinned":   false,
+		"backendHandle": handle,
+		"createdAt":     fndapi.Timestamp(time.Now()),
+	}
+	if workDir != "" {
+		paneMap["workDir"] = workDir
+	}
+
+	tabMap := map[string]any{
+		"id":           tabId,
+		"title":        tabTitle,
+		"titlePinned":  false,
+		"activePaneId": paneId,
+		"layout": map[string]any{
+			"kind":   "pane",
+			"paneId": paneId,
+		},
+		"panes": []map[string]any{paneMap},
+	}
+	return tabId, tabMap
+}
+
+func terminalSessionAppendTabInDb(
+	existing terminalSessionRow,
+	job orcapi.Job,
+	rank int,
+	requestedTabTitle string,
+	workDir string,
+) (terminalSessionRow, *util.HttpError) {
+	clampedRank := rank
+	if clampedRank < 0 || (job.Specification.Replicas > 0 && clampedRank >= job.Specification.Replicas) {
+		clampedRank = 0
+	}
+
+	var updatedRow terminalSessionRow
+	var txErr *util.HttpError
+	db.NewTx0(func(tx *db.Transaction) {
+		currentRow, found := db.Get[terminalSessionRow](
+			tx,
+			`
+				select
+					id,
+					job_id,
+					provider_id,
+					created_by,
+					title,
+					revision,
+					state,
+					created_at,
+					updated_at,
+					last_accessed_at
+				from terminal.sessions
+				where id = :id
+				for update
+			`,
+			db.Params{
+				"id": existing.Id,
+			},
+		)
+		if !found {
+			txErr = util.HttpErr(http.StatusNotFound, "terminal session not found")
+			return
+		}
+
+		oldState := terminalSessionDecodeState(currentRow.State)
+		var tabs []map[string]any
+		_ = json.Unmarshal(oldState.Tabs, &tabs)
+
+		tabId, newTab := terminalSessionBuildTabMap(len(tabs)+1, clampedRank, job.Specification.Replicas, requestedTabTitle, workDir)
+		tabs = append(tabs, newTab)
+		tabsBytes, marshalErr := json.Marshal(tabs)
+		if marshalErr != nil {
+			txErr = util.HttpErr(http.StatusInternalServerError, "failed to encode terminal tabs")
+			return
+		}
+
+		encodedState, marshalErr := json.Marshal(terminalSessionState{
+			ActiveTabId: tabId,
+			Tabs:        tabsBytes,
+		})
+		if marshalErr != nil {
+			txErr = util.HttpErr(http.StatusInternalServerError, "failed to encode terminal session")
+			return
+		}
+
+		var ok bool
+		updatedRow, ok = db.Get[terminalSessionRow](
+			tx,
+			`
+				update terminal.sessions
+				set
+					state = :state,
+					revision = revision + 1,
+					updated_at = now(),
+					last_accessed_at = now()
+				where id = :id
+				returning
+					id,
+					job_id,
+					provider_id,
+					created_by,
+					title,
+					revision,
+					state,
+					created_at,
+					updated_at,
+					last_accessed_at
+			`,
+			db.Params{
+				"id":    currentRow.Id,
+				"state": encodedState,
+			},
+		)
+		if !ok {
+			txErr = util.HttpErr(http.StatusNotFound, "terminal session not found")
+		}
+	})
+	if txErr != nil {
+		return terminalSessionRow{}, txErr
+	}
+	return updatedRow, nil
+}
+
+func terminalSessionCreateInDb(username string, job orcapi.Job, jobResourceId ResourceId, requestedTitle string, rank int, workDir string) terminalSessionRow {
 	clampedRank := rank
 	if clampedRank < 0 || (job.Specification.Replicas > 0 && clampedRank >= job.Specification.Replicas) {
 		clampedRank = 0
@@ -563,42 +775,19 @@ func terminalSessionCreateInDb(username string, job orcapi.Job, jobResourceId Re
 			},
 		)
 
+		isFolderShell := job.Specification.Product.Category == "terminal"
 		title := strings.TrimSpace(requestedTitle)
-		if title == "" {
+		firstTabTitle := ""
+		if isFolderShell {
+			firstTabTitle = title
+			title = fmt.Sprintf("File Shell (%s)", job.Specification.Product.Provider)
+		} else if title == "" {
 			title = fmt.Sprintf("Session %d", countRow.Cnt+1)
 		}
 
 		sessionId := "ts_" + util.RandomTokenNoTs(16)
-		tabId := "tab_" + util.RandomTokenNoTs(16)
-		paneId := "pane_" + util.RandomTokenNoTs(16)
-		handle := "uc_" + util.RandomTokenNoTs(12)
-		paneTitle := "Shell"
-		if job.Specification.Replicas > 1 {
-			paneTitle = fmt.Sprintf("Shell (Node %d)", clampedRank+1)
-		}
-
-		initialTabs, _ := json.Marshal([]map[string]any{
-			{
-				"id":           tabId,
-				"title":        "Tab 1",
-				"titlePinned":  false,
-				"activePaneId": paneId,
-				"layout": map[string]any{
-					"kind":   "pane",
-					"paneId": paneId,
-				},
-				"panes": []map[string]any{
-					{
-						"id":            paneId,
-						"rank":          clampedRank,
-						"title":         paneTitle,
-						"titlePinned":   false,
-						"backendHandle": handle,
-						"createdAt":     fndapi.Timestamp(time.Now()),
-					},
-				},
-			},
-		})
+		tabId, firstTab := terminalSessionBuildTabMap(1, clampedRank, job.Specification.Replicas, firstTabTitle, workDir)
+		initialTabs, _ := json.Marshal([]map[string]any{firstTab})
 		stateBytes, _ := json.Marshal(terminalSessionState{
 			ActiveTabId: tabId,
 			Tabs:        initialTabs,
@@ -715,13 +904,22 @@ func terminalSessionToDetail(sessionRow terminalSessionRow, job orcapi.Job) orca
 		appTitle = meta.Title
 	}
 
+	isFolderShell := job.Specification.Product.Category == "terminal"
+	jobTitle := terminalSessionFormatJobTitle(job.Specification.Name, job.Id)
+	formattedAppTitle := terminalSessionFormatAppTitle(groupTitle, flavorName, appTitle, job.Specification.Application.Name)
+	if isFolderShell {
+		jobTitle = fmt.Sprintf("File Shell (%s)", sessionRow.ProviderId)
+		formattedAppTitle = "File Shell"
+	}
+
 	return orcapi.TerminalSessionDetail{
 		Id:               sessionRow.Id,
 		JobId:            job.Id,
-		JobTitle:         terminalSessionFormatJobTitle(job.Specification.Name, job.Id),
+		JobTitle:         jobTitle,
 		ApplicationName:  job.Specification.Application.Name,
-		ApplicationTitle: terminalSessionFormatAppTitle(groupTitle, flavorName, appTitle, job.Specification.Application.Name),
+		ApplicationTitle: formattedAppTitle,
 		ProviderId:       sessionRow.ProviderId,
+		IsFolderShell:    isFolderShell,
 		Replicas:         job.Specification.Replicas,
 		Title:            sessionRow.Title,
 		ActiveTabId:      state.ActiveTabId,

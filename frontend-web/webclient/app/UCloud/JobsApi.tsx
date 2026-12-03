@@ -138,6 +138,7 @@ export interface DockerSupport {
     bindLinkToPort?: boolean;
     applicationVariants?: boolean;
     containerSnapshots?: boolean;
+    dynamicFolderMounts?: boolean;
 }
 
 export interface VirtualMachineSupport {
@@ -456,7 +457,7 @@ class JobApi extends ResourceApi<Job, ProductCompute, JobSpecification, JobUpdat
         return apiRetrieve(request, this.baseContext, "settingsRetrieve")
     }
 
-    attachResource(request: AttachResourceRequest): APICallParameters<AttachResourceRequest, any | null> {
+    attachResource(request: AttachResourceRequest): APICallParameters<AttachResourceRequest, compute.AppParameterValue> {
         return apiUpdate(request, this.baseContext, "attachResource");
     }
 

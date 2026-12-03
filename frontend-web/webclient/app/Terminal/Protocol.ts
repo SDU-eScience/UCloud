@@ -18,6 +18,7 @@ interface ControlMsg {
     lastOffset?: number;
     handle?: string;
     sourceHandle?: string;
+    workDir?: string;
     fallback?: boolean;
     baseOffset?: number;
     resetRequired?: boolean;
@@ -75,6 +76,7 @@ export interface TerminalWsClient {
         handle: string,
         lastOffset?: number,
         sourceHandle?: string,
+        workDir?: string,
     ): void;
     detachPane(paneId: string): void;
     shutdownPane(paneId: string): void;
@@ -224,7 +226,7 @@ export function createTerminalWsClient(
         get attachedPaneIds(): ReadonlySet<string> {
             return attachedPanes;
         },
-        attachPane(paneId, rank, cols, rows, handle, lastOffset = 0, sourceHandle = "") {
+        attachPane(paneId, rank, cols, rows, handle, lastOffset = 0, sourceHandle = "", workDir = "") {
             const channelId = getOrAssignChannel(paneId);
             attachedPanes.add(paneId);
             sendRaw(encodeControl(channelId, {
@@ -235,6 +237,7 @@ export function createTerminalWsClient(
                 handle,
                 lastOffset,
                 sourceHandle: sourceHandle || undefined,
+                workDir: workDir || undefined,
             }));
         },
         detachPane(paneId) {

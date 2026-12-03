@@ -2288,11 +2288,12 @@ func JobFolder(job *orc.Job) (string, *util.HttpError) {
 	return filepath.Join(internalMemberFiles, "Jobs", "VirtualMachines", job.Id), nil
 }
 
-func attachResource(job *orc.Job, resource orc.AppParameterValue) *util.HttpError {
+func attachResource(job *orc.Job, resource orc.AppParameterValue) (orc.AppParameterValue, *util.HttpError) {
 	if orc.IsNetworkValue(resource) {
-		return vmPrivateNetworkAttach(job, resource)
+		err := vmPrivateNetworkAttach(job, resource)
+		return resource, err
 	}
-	return nil
+	return resource, nil
 }
 
 func detachResource(job *orc.Job, resource orc.AppParameterValue) *util.HttpError {

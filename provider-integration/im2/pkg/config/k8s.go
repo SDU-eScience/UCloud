@@ -244,6 +244,7 @@ type KubernetesCompute struct {
 	Namespace                       string
 	TaskNamespace                   string
 	TaskNodeSelector                map[string]string
+	FolderMountBaseDir              string
 	Web                             KubernetesWebConfiguration
 	PublicIps                       KubernetesIpConfiguration
 	PrivateNetworks                 KubernetesPrivateNetworks
@@ -523,6 +524,11 @@ func parseKubernetesServices(unmanaged bool, mode ServerMode, filePath string, s
 			_ = taskNodeSelector.Content[i+1].Decode(&value)
 			cfg.Compute.TaskNodeSelector[key] = value
 		}
+	}
+
+	cfg.Compute.FolderMountBaseDir = cfgutil.OptionalChildText(filePath, computeNode, "folderMountBaseDir", &success)
+	if cfg.Compute.FolderMountBaseDir == "" {
+		cfg.Compute.FolderMountBaseDir = "/var/lib/ucloud/folder-mounts"
 	}
 
 	// NOTE(Dan): Default value was based on several tests on the current production environment. Results were very
