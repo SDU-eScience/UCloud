@@ -172,8 +172,10 @@ var KubernetesVmVolModeOptions = []KubernetesVmVolMode{
 }
 
 type KubernetesIntegratedTerminal struct {
-	Enabled bool
-	Image   util.Option[string]
+	Enabled      bool
+	Image        util.Option[string]
+	MountBaseDir string
+	NodeSelector map[string]string
 }
 
 type KubernetesSshConfiguration struct {
@@ -1124,6 +1126,8 @@ func parseKubernetesServices(unmanaged bool, mode ServerMode, filePath string, s
 		}
 	}
 
+	cfg.Compute.IntegratedTerminal.MountBaseDir = "/var/lib/ucloud/folder-mounts"
+	cfg.Compute.IntegratedTerminal.NodeSelector = map[string]string{}
 	integratedTerminalNode, _ := cfgutil.GetChildOrNil(filePath, computeNode, "integratedTerminal")
 	if integratedTerminalNode != nil {
 		enabled, ok := cfgutil.OptionalChildBool(filePath, integratedTerminalNode, "enabled")
@@ -1131,6 +1135,24 @@ func parseKubernetesServices(unmanaged bool, mode ServerMode, filePath string, s
 		image := cfgutil.OptionalChildText(filePath, integratedTerminalNode, "image", &success)
 		if image != "" {
 			cfg.Compute.IntegratedTerminal.Image.Set(image)
+		}
+		mountBaseDir := cfgutil.OptionalChildText(filePath, integratedTerminalNode, "mountBaseDir", &success)
+		if mountBaseDir != "" {
+			cfg.Compute.IntegratedTerminal.MountBaseDir = mountBaseDir
+		}
+		nodeSelectorNode, _ := cfgutil.GetChildOrNil(filePath, integratedTerminalNode, "nodeSelector")
+		if nodeSelectorNode != nil {
+			if nodeSelectorNode.Kind != yaml.MappingNode {
+				cfgutil.ReportError(filePath, integratedTerminalNode, "expected nodeSelector to be a dictionary")
+				return false, cfg
+			}
+
+			for i := 0; i < len(nodeSelectorNode.Content); i += 2 {
+				var key, value string
+				_ = nodeSelectorNode.Content[i].Decode(&key)
+				_ = nodeSelectorNode.Content[i+1].Decode(&value)
+				cfg.Compute.IntegratedTerminal.NodeSelector[key] = value
+			}
 		}
 	}
 
