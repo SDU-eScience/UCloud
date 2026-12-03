@@ -13,29 +13,29 @@ import (
 )
 
 type PrivateNetworkListCommand struct {
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PrivateNetworkCreateCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 	Provider  string `flag:"provider" usage:"eg. --provider k8s" default:"k8s"`
 	//Internal use
 	Id string
 }
 type PrivateNetworkGetCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PrivateNetworkDeleteCommand struct {
 	Name      []string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string   `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PrivateNetworkMembersCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 	Provider  string `flag:"provider" usage:"eg. --provider k8s" default:"k8s"`
 }
 

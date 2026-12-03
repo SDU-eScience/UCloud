@@ -12,34 +12,34 @@ import (
 const supportedVMs = "vm-ubuntu"
 
 type VMListCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMGetCommand struct {
 	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMDeleteCommand struct {
 	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMStopCommand struct {
 	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMStartCommand struct {
 	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMShellCommand struct {
 	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
 	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
 	Browser   bool   `flag:"browser" usage:"Open the shell in a browser"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMCreateCommand struct {
@@ -49,7 +49,7 @@ type VMCreateCommand struct {
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
 	PublicLink     string `flag:"public-link" usage:"Public Link"`
 	PrivateNetwork string `flag:"private-network" usage:"Private Network"`
-	Workspace      string `flag:"workspace" usage:"Workspace"`
+	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
 	Wait           bool   `flag:"wait" usage:"Wait until the VM starts running"`
 
 	Id string
@@ -57,7 +57,7 @@ type VMCreateCommand struct {
 
 type VMMachineTypeCommand struct {
 	Provider  string `flag:"provider" usage:"Provider"`
-	Workspace string `flag:"workspace" usage:"Workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 func vmCommandTree() *CommandNode {

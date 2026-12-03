@@ -15,26 +15,26 @@ import (
 )
 
 type PublicIPListCommand struct {
-	Workspace string   `flag:"workspace" usage:"Workspace to list public-ips"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to list public-ips"`
 	IPAddress []string `flag:"ip" usage:"eg. --ip 10.99.0.7-10.99.0.8 --ip 10.99.0.0/24"`
 }
 
 type PublicIPGetCommand struct {
 	//using id for now, since named public-ip is not supported yet
 	Id        []string `flag:"id" usage:"eg. --id 15 --id 13" required:"true"`
-	Workspace string   `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PublicIPDeleteCommand struct {
 	Ids       []string `flag:"id" usage:"--id 15 --id 16"`
 	IPAddress []string `flag:"ip" usage:"--ip 10.99.0.2 10.99.0.7-10.99.0.8"`
-	Workspace string   `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PublicIPCreateCommand struct {
 	// TODO: add named public-ip, when it is supported by the API
 	Rule      []string `flag:"rule" usage:"eg. 1234-2345/tcp" required:"true"`
-	Workspace string   `flag:"workspace" usage:"Workspace to create the public-ip in"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to create the public-ip in"`
 	Provider  string   `flag:"provider" usage:"Provider name" default:"k8s"`
 	//Internal use
 	Id string
@@ -44,7 +44,7 @@ type PublicIPFirewallCommand struct {
 	Id        string   `positional:"id" usage:"Public IP ID"`
 	IPAddress string   `flag:"ip" usage:"eg. --ip 10.99.0.3"`
 	Rule      []string `flag:"rule" usage:"eg. --rule 1234-2345/tcp" required:"true"`
-	Workspace string   `flag:"workspace" usage:"Workspace to create the public-ip in"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to create the public-ip in"`
 	Provider  string   `flag:"provider" usage:"Provider name" default:"k8s"`
 }
 

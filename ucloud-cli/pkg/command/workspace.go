@@ -32,7 +32,7 @@ var WorkspaceCommands = map[string]CommandFunc{
 	"use":    func() Command { return &WorkspaceUseCommand{} },
 	"get":    func() Command { return &WorkspaceGetCommand{} },
 	"rename": func() Command { return &WorkspaceRenameCommand{} },
-	"create": func() Command { return &WorkspaceCreateCommand{} },
+	//"create": func() Command { return &WorkspaceCreateCommand{} },
 }
 
 func (c WorkspaceCreateCommand) Execute() error {
@@ -61,19 +61,14 @@ func (c WorkspaceListCommand) Execute() error {
 	t := termio.Table{}
 	t.AppendHeader("Workspaces")
 	t.AppendHeader("Id")
-	t.AppendHeader("Parent")
-	t.AppendHeader("CanConsumeResources")
-	t.AppendHeader("CreatedAt")
+	t.AppendHeader("Created")
+
 	t.Cell("%v", shared.PersonalWorkspaceName)
 	t.Cell("%v", "-")
-	t.Cell("%v", "-")
-	t.Cell("%v", true)
 	t.Cell("%v", "-")
 	for key, v := range workspaces {
 		t.Cell("%v", key)
 		t.Cell("%v", v.Id)
-		t.Cell("%v", v.Specification.Parent.GetOrDefault(""))
-		t.Cell("%v", v.Specification.CanConsumeResources)
 		t.Cell("%v", cli.FormatTime(v.CreatedAt))
 	}
 	t.Print()
