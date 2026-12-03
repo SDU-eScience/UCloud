@@ -47,6 +47,7 @@ import Warning from "@/ui-components/Warning";
 import {sendFailureNotification} from "@/Notifications";
 import {dialogStore} from "@/Dialog/DialogStore";
 import {retrieveNetworkReservations} from "@/Applications/PrivateNetwork/Reservations";
+import {IconName} from "@/ui-components/Icon";
 
 interface InterfaceTarget {
     rank: number;
@@ -780,31 +781,11 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                             onClick={confirmRestart}
                         />
                     )}
-                >
-                    <dt>Public links</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
-                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("ingress");
-                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
-                    </dd>
-
-                    <dt>Public IPs</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
-                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("network");
-                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
-                    </dd>
-
-                    <dt>Connected networks</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
-                        {setAccessDialog ? <IconButton tooltip={"Manage"} onClick={() => {
-                            setAccessDialog("networks");
-                        }} icon={"heroWrenchScrewdriver"} /> : <div />}
-                    </dd>
-                </Access>
+                    ingresses={ingresses}
+                    publicIps={publicIps}
+                    privateNetworks={privateNetworks}
+                    setAccessDialog={result => setAccessDialog(result as null |"ingress" |"network" | "networks")}
+                />
 
                 <SystemInformation job={job} streamProperties={streamProperties} />
                 <JobFolders
@@ -1475,12 +1456,26 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
 
 export function Access({
     rightControls,
+    setAccessDialog,
     sshAccess,
-    children
-}: React.PropsWithChildren<{
+    ingresses,
+    publicIps,
+    privateNetworks,
+    peers,
+    readonly
+}: {
     sshAccess: ParsedSshAccess | null; rightControls?: React.ReactNode;
-}>): React.ReactNode {
-    if (sshAccess == null && children == null) return null;
+    ingresses?: compute.AppParameterValueNS.Ingress[];
+    publicIps?: compute.AppParameterValueNS.Network[];
+    privateNetworks?: VmNetworkValue[];
+    peers?: compute.AppParameterValueNS.Peer[];
+    setAccessDialog?: (arg: string | null) => void;
+    readonly?: boolean;
+}): React.ReactNode {
+
+    const iconButtonText = readonly ? "View" : "Manage";
+    const iconButtonIcon: IconName = readonly ? "heroListBullet" : "heroWrenchScrewdriver";
+
     return <TabbedCard
         style={{minHeight: "240px"}}
         rightControls={rightControls}
@@ -1512,7 +1507,44 @@ export function Access({
                             <dd>{sshAccess.message}</dd>
                         </> : null}
                     </> : null}
-                    {children}
+                    {peers ? <>
+                        <dt>Connected jobs</dt>
+                        <dd className={VmDetailRowWithAction}>
+                            <span>{peers.length > 0 ? peers.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                                setAccessDialog("peers");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </>: null}
+                    {ingresses ? <>
+                        <dt>Public links</dt>
+                        <dd className={VmDetailRowWithAction}>
+                            <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                                setAccessDialog("ingress");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </> : null}
+
+                    {publicIps ? <>
+                        <dt>Public IPs</dt>
+                        <dd className={VmDetailRowWithAction}>
+                            <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                                setAccessDialog("network");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </> : null}
+
+                    {privateNetworks ? <>
+                        <dt>Connected networks</dt>
+                        <dd className={VmDetailRowWithAction}>
+                            <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                                setAccessDialog("networks");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </> : null}
                 </div>
             </div>
         </TabbedCardTab>

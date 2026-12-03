@@ -766,35 +766,14 @@ const RunningContent: React.FunctionComponent<{
                 </div>
             </TabbedCardTab>
             </TabbedCard>
-            <Access sshAccess={sshAccess}>
-            {!supportsPeers || peers.length === 0 ? null :
-                <>
-                    <dt>Connected jobs</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <div>{peers.length}</div>
-                        <IconButton tooltip={"See full list of connected jobs"} icon={"heroListBullet"} />
-                    </dd>
-            </>}
-
-            {ingresses.length === 0 ? null :
-                <>
-                    <dt>Public links</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <div>{ingresses.length}</div>
-                        <IconButton onClick={() => console.log("TODO")} tooltip={"See full list of public links"} icon={"heroListBullet"} />
-                    </dd>
-                </>
-            }
-
-            {privateNetworks.length === 0 ? null :
-                <>
-                    <dt>Connected networks</dt>
-                    <dd className={VmDetailRowWithAction}>
-                        <div>{privateNetworks.length}</div>
-                        <IconButton onClick={() => console.log("TODO")} tooltip={"See full list of connected networks"} icon={"heroListBullet"} />
-                    </dd>
-                </>
-            }
+            <Access
+                readonly
+                sshAccess={sshAccess}
+                ingresses={ingresses}
+                peers={peers} // TODO(Jonas): supportPeers ? peers : undefined, maybe
+                privateNetworks={privateNetworks}
+                setAccessDialog={() => console.log("todo")}
+            />
 
             {/* !sshAccess ? null :
                 <TabbedCardTab icon={"heroKey"} name={"SSH"}>
@@ -810,7 +789,6 @@ const RunningContent: React.FunctionComponent<{
                     </>}
                 </TabbedCardTab>
             */}
-        </Access>
 
         <JobFolders
             jobId={job.id}
