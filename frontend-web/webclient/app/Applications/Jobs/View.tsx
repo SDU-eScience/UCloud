@@ -45,15 +45,18 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {Access, isVmNetworkValue, JobHeader, ParsedSshAccess, SystemInformation, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
+import {Access, isVmNetworkValue, JobHeader, ParsedSshAccess, SystemInformation, useResourcesById, VirtualMachineStatus, vmAccessResourceLabel, VmAccessResourceManagerDialog, VmContentGrid, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
 import {useJobVizProperties} from "./JobViz/StreamProcessor";
 import ReactModal from "react-modal";
 import { CardClass } from "@/ui-components/Card";
-import {slimModalStyle} from "@/Utilities/ModalUtilities";
+import {largeModalStyle, slimModalStyle} from "@/Utilities/ModalUtilities";
 import Table, { TableCell, TableHeader, TableHeaderCell, TableRow } from "@/ui-components/Table";
+import PrivateNetworkApi, { PrivateNetwork } from "@/UCloud/PrivateNetworkApi";
+import NetworkIPApi, { NetworkIP } from "@/UCloud/NetworkIPApi";
+import { retrieveNetworkReservations } from "../PrivateNetwork/Reservations";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -718,9 +721,38 @@ const RunningContent: React.FunctionComponent<{
         }
     }, [job.id, job.updates.length]);
 
-    const ingresses = job.specification.resources?.filter(it => it.type === "ingress") ?? [];
-    const peers = job.specification.resources?.filter(it => it.type === "peer") ?? [];
-    const privateNetworks = job.specification.resources?.filter(isVmNetworkValue) ?? []
+    const resources = job.specification.resources ?? [];
+    const ingresses = useMemo(() => {
+        return resources.filter(it => it.type === "ingress") as compute.AppParameterValueNS.Ingress[];
+    }, [resources]);
+    const privateNetworks = useMemo(() => {
+        return resources.filter(isVmNetworkValue);
+    }, [resources]);
+    const publicIps = useMemo(() => {
+        return resources.filter(it => it.type === "network") as compute.AppParameterValueNS.Network[];
+    }, [resources]);
+    const [accessIngresses, setAccessIngresses] = useState<compute.AppParameterValueNS.Ingress[]>(ingresses);
+    const [accessPrivateNetworks, setAccessPrivateNetworks] = useState<VmNetworkValue[]>(privateNetworks);
+    const [accessPublicIps, setAccessPublicIps] = useState<compute.AppParameterValueNS.Network[]>(publicIps);
+    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
+    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
+    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
+
+    useEffect(() => {
+        setAccessIngresses(ingresses);
+    }, [job.id, ingresses]);
+
+    useEffect(() => {
+        setAccessPrivateNetworks(privateNetworks);
+    }, [job.id, privateNetworks]);
+
+    useEffect(() => {
+        setAccessPublicIps(publicIps);
+    }, [job.id, publicIps]);
+
+    useResourcesById(accessIngresses, id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
+    useResourcesById(accessPrivateNetworks, id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
+    useResourcesById(accessPublicIps, id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
 
     if (localStorage.getItem("fakeLinks")) {
         ingresses.push({
@@ -731,11 +763,11 @@ const RunningContent: React.FunctionComponent<{
 
     if (localStorage.getItem("fakePeers")) {
         for (let i = 1; i <= 15; i++) {
-            peers.push({
-                hostname: "fake-peer-" + i,
-                jobId: `5${i}00000`,
-                type: "peer"
-            });
+            // peers.push({
+            //     hostname: "fake-peer-" + i,
+            //     jobId: `5${i}00000`,
+            //     type: "peer"
+            // });
         }
     }
 
@@ -745,56 +777,41 @@ const RunningContent: React.FunctionComponent<{
         <ReactModal
             isOpen={accessDialog != null}
             ariaHideApp={false}
-            style={slimModalStyle}
+            style={largeModalStyle}
             shouldCloseOnEsc
             shouldCloseOnOverlayClick
             onRequestClose={() => setAccessDialog(null)}
             className={CardClass}
         >
-            {accessDialog !== "peers" ? null :
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
-                            <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
-                        </TableRow>
-                    </TableHeader>
-                    <tbody>
-                        {peers.map(it =>
-                            <TableRow key={it.jobId}>
-                                <TableCell textAlign="left" width={"120px"}>
-                                    <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
-                                        {it.jobId}
-                                        {" "}
-                                        <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
-                                    </Link>
-                                </TableCell>
-
-                                <TableCell textAlign="left">
-                                    <code><Truncate width={1}>{it.hostname}</Truncate></code>
-                                </TableCell>
-                            </TableRow>
-                        )}
-                    </tbody>
-                </Table>
+            {accessDialog !== "ingress" ? null :
+                <VmAccessResourceManagerDialog
+                    title="View public links"
+                    attached={accessIngresses}
+                    emptyMessage="No public links are currently attached to this job."
+                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    inlineCreationLabel={"Port"}
+                />
             }
-            {accessDialog !== "ingress" ? null : <>
-                This job is publicly available through:
-                <ul style={{paddingLeft: "2em"}}>
-                    {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
-                </ul>
-            </>}
-            {accessDialog !== "networks" ? null : <>
-                This job is publicly available through:
-                <ul style={{paddingLeft: "2em"}}>
-                    {privateNetworks.map(resource => {
-                        const name = resource.id;
-                        return <div>
-                            {resource.ips?.length ? <>{name} ({resource.ips.map(ip => <code>{ip}</code>)})</> : name}
-                        </div>
-                    })}
-                </ul>
-            </>}
+            {accessDialog !== "networks" ? null :
+                <VmAccessResourceManagerDialog
+                    title="View connected networks"
+                    attached={accessPrivateNetworks}
+                    emptyMessage="No networks are currently attached to this job."
+                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    inlineChoices={resource => isVmNetworkValue(resource) ?
+                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
+                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
+                                [it.status.ipAddress] : [])) : Promise.resolve([])}
+                />
+            }
+            {accessDialog !== "network" ? null :
+                <VmAccessResourceManagerDialog
+                    title="View public IPs"
+                    attached={accessPublicIps}
+                    emptyMessage="No public IPs are currently attached to this job."
+                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                />
+            }
         </ReactModal>
 
         <TabbedCard
@@ -831,7 +848,7 @@ const RunningContent: React.FunctionComponent<{
             readonly
             sshAccess={sshAccess}
             ingresses={ingresses}
-            peers={peers}
+            // peers={supportsPeers ? peers : undefined}
             privateNetworks={privateNetworks}
             setAccessDialog={result => setAccessDialog(result as "ingress" | "networks" | "peers" | null)}
         />
