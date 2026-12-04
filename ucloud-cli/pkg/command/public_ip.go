@@ -70,7 +70,7 @@ func makeHeader(t *termio.Table) {
 	t.AppendHeader("IpAddress")
 	t.AppendHeader("State")
 	t.AppendHeader("Ports")
-	t.AppendHeader("CreatedAt")
+	t.AppendHeader("Created")
 
 }
 
@@ -203,7 +203,7 @@ func findPublicIpByIds(ids []string, publicIps []orcapi.PublicIp) ([]orcapi.Publ
 	return nil, fmt.Errorf("public ip with id %s wasn't found", notFound)
 }
 
-func findPublicIp(query string) (*orcapi.PublicIp, error) {
+func FindPublicIp(query string) (*orcapi.PublicIp, error) {
 	publicIps, err := retrievePublicIps(make([]string, 0))
 	if err != nil {
 		return nil, err
