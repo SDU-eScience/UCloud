@@ -1645,7 +1645,6 @@ export function Access({
     detachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
     job: Job;
 }): React.ReactNode {
-
     const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
     const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
     const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
@@ -1792,7 +1791,7 @@ export function Access({
                     renderSelector={publicLinkSelector}
                     onAttach={attachAccessResource}
                     onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    labelForResource={resource => accessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
                     inlineCreationLabel={"Port"}
                 />
             }
@@ -1805,7 +1804,7 @@ export function Access({
                     renderSelector={privateNetworkSelector}
                     onAttach={attachAccessResource}
                     onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    labelForResource={resource => accessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
                     inlineChoices={resource => isVmNetworkValue(resource) ?
                         retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
                             it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
@@ -1821,7 +1820,7 @@ export function Access({
                     renderSelector={publicIpSelector}
                     onAttach={attachAccessResource}
                     onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    labelForResource={resource => accessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
                 />
             }
         </ReactModal>
@@ -1901,7 +1900,7 @@ export function accessResourceKey(resource: compute.AppParameterValue): string {
     return resource.type;
 }
 
-export function vmAccessResourceLabel(
+function accessResourceLabel(
     resource: compute.AppParameterValue,
     publicLinksById: Record<string, PublicLink>,
     privateNetworksById: Record<string, PrivateNetwork>,
@@ -1913,7 +1912,7 @@ export function vmAccessResourceLabel(
         let text = domain;
         let httpDomain = domain.startsWith("https://") ? domain : "https://" + domain;
         if (resource.port) {
-            text += `(port ${resource.port})`;
+            text += ` (port ${resource.port})`;
             httpDomain += `:${resource.port}`
         }
 
