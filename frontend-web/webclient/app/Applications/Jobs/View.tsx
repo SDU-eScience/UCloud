@@ -701,7 +701,6 @@ const RunningContent: React.FunctionComponent<{
         (job.status.resolvedSupport! as ResolvedSupport<never, ComputeSupport>).support : undefined;
     const supportsExtension = isSupported(backendType, support, "timeExtension");
     const supportsLogs = isSupported(backendType, support, "logs");
-    const supportsPeers = isSupported(backendType, support, "peers");
 
     const sshAccess: ParsedSshAccess | null = useMemo(() => {
         const res = parseUpdatesForAccess(job.updates);
@@ -731,28 +730,6 @@ const RunningContent: React.FunctionComponent<{
     const publicIps = useMemo(() => {
         return resources.filter(it => it.type === "network") as compute.AppParameterValueNS.Network[];
     }, [resources]);
-    const [accessIngresses, setAccessIngresses] = useState<compute.AppParameterValueNS.Ingress[]>(ingresses);
-    const [accessPrivateNetworks, setAccessPrivateNetworks] = useState<VmNetworkValue[]>(privateNetworks);
-    const [accessPublicIps, setAccessPublicIps] = useState<compute.AppParameterValueNS.Network[]>(publicIps);
-    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
-    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
-    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
-
-    useEffect(() => {
-        setAccessIngresses(ingresses);
-    }, [job.id, ingresses]);
-
-    useEffect(() => {
-        setAccessPrivateNetworks(privateNetworks);
-    }, [job.id, privateNetworks]);
-
-    useEffect(() => {
-        setAccessPublicIps(publicIps);
-    }, [job.id, publicIps]);
-
-    useResourcesById(accessIngresses, id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
-    useResourcesById(accessPrivateNetworks, id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
-    useResourcesById(accessPublicIps, id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
 
     if (localStorage.getItem("fakeLinks")) {
         ingresses.push({
@@ -761,59 +738,7 @@ const RunningContent: React.FunctionComponent<{
         });
     }
 
-    if (localStorage.getItem("fakePeers")) {
-        for (let i = 1; i <= 15; i++) {
-            // peers.push({
-            //     hostname: "fake-peer-" + i,
-            //     jobId: `5${i}00000`,
-            //     type: "peer"
-            // });
-        }
-    }
-
-    const [accessDialog, setAccessDialog] = useState<"ingress" | "network" | "networks" | "peers" | null>(null);
-
     return <>
-        <ReactModal
-            isOpen={accessDialog != null}
-            ariaHideApp={false}
-            style={largeModalStyle}
-            shouldCloseOnEsc
-            shouldCloseOnOverlayClick
-            onRequestClose={() => setAccessDialog(null)}
-            className={CardClass}
-        >
-            {accessDialog !== "ingress" ? null :
-                <VmAccessResourceManagerDialog
-                    title="View public links"
-                    attached={accessIngresses}
-                    emptyMessage="No public links are currently attached to this job."
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineCreationLabel={"Port"}
-                />
-            }
-            {accessDialog !== "networks" ? null :
-                <VmAccessResourceManagerDialog
-                    title="View connected networks"
-                    attached={accessPrivateNetworks}
-                    emptyMessage="No networks are currently attached to this job."
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineChoices={resource => isVmNetworkValue(resource) ?
-                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
-                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
-                                [it.status.ipAddress] : [])) : Promise.resolve([])}
-                />
-            }
-            {accessDialog !== "network" ? null :
-                <VmAccessResourceManagerDialog
-                    title="View public IPs"
-                    attached={accessPublicIps}
-                    emptyMessage="No public IPs are currently attached to this job."
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                />
-            }
-        </ReactModal>
-
         <TabbedCard
             rightControls={(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
                 {/* TODO(Jonas): Change to dropdown like for terminals? */}
@@ -845,12 +770,11 @@ const RunningContent: React.FunctionComponent<{
         </TabbedCard>
 
         <Access
-            readonly
             sshAccess={sshAccess}
+            job={job}
             ingresses={ingresses}
             privateNetworks={privateNetworks}
             publicIps={publicIps}
-            setAccessDialog={result => setAccessDialog(result as "ingress" | "networks" | "peers" | null)}
         />
 
         <JobFolders

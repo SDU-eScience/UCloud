@@ -152,10 +152,7 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     const [accessIngresses, setAccessIngresses] = useState<compute.AppParameterValueNS.Ingress[]>(ingresses);
     const [accessPrivateNetworks, setAccessPrivateNetworks] = useState<VmNetworkValue[]>(privateNetworks);
     const [accessPublicIps, setAccessPublicIps] = useState<compute.AppParameterValueNS.Network[]>(publicIps);
-    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
-    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
-    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
-    const [accessDialog, setAccessDialog] = useState<"ingress" | "networks" | "network" | null>(null);
+
 
     useEffect(() => {
         setAccessIngresses(ingresses);
@@ -168,10 +165,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     useEffect(() => {
         setAccessPublicIps(publicIps);
     }, [job.id, publicIps]);
-
-    useResourcesById(accessIngresses, id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
-    useResourcesById(accessPrivateNetworks, id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
-    useResourcesById(accessPublicIps, id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
 
     const combinedInterfaceTargets = useMemo(() => {
         const all = [...interfaceTargets, ...publicLinkTargets];
@@ -420,118 +413,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
         }
     }, [invokeCommand, job.id, setAccessResourcesByType]);
 
-    const publicLinkSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <PublicLinkBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: (link) => {
-                            onSelect({type: "ingress", id: link.id}, link.specification.domain);
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Public link must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = accessIngresses.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Public link is already attached";
-
-                            return res.status.boundTo.length === 0 || "This public link is already in use";
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                        filterState: "READY",
-                    },
-                }}
-            />;
-        };
-    }, [accessIngresses]);
-
-    const privateNetworkSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <PrivateNetworkBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: network => {
-                            onSelect({type: "ucloud_network", id: network.id}, network.specification.name);
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Network must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = accessPrivateNetworks.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Network is already attached";
-
-                            return true;
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                    },
-                }}
-            />;
-        };
-    }, [accessPrivateNetworks]);
-
-    const publicIpSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <NetworkIPBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: ip => {
-                            onSelect({type: "network", id: ip.id}, ip.status.ipAddress ?? "");
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Public IP must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = accessPublicIps.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Public IP is already attached";
-
-                            return res.status.boundTo.length === 0 || "This public IP is already in use";
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                        filterState: "READY",
-                    },
-                }}
-            />;
-        };
-    }, [accessPublicIps]);
 
     const interfaceDisabled = !showInterfaceControls || !(supportsTerminal || desktopTarget?.link);
 
@@ -664,57 +545,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     }, [status.state, updates]);
 
     return <div className={VmLayout}>
-        <ReactModal
-            isOpen={accessDialog != null}
-            ariaHideApp={false}
-            style={largeModalStyle}
-            shouldCloseOnEsc
-            shouldCloseOnOverlayClick
-            onRequestClose={() => setAccessDialog(null)}
-            className={CardClass}
-        >
-            {accessDialog !== "ingress" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage public links"
-                    selectTitle="Select public link"
-                    attached={accessIngresses}
-                    emptyMessage="No public links are currently attached to this VM."
-                    renderSelector={publicLinkSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineCreationLabel={"Port"}
-                />
-            }
-            {accessDialog !== "networks" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage connected networks"
-                    selectTitle="Select network"
-                    attached={accessPrivateNetworks}
-                    emptyMessage="No networks are currently attached to this VM."
-                    renderSelector={privateNetworkSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineChoices={resource => isVmNetworkValue(resource) ?
-                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
-                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
-                                [it.status.ipAddress] : [])) : Promise.resolve([])}
-                />
-            }
-            {accessDialog !== "network" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage public IPs"
-                    selectTitle="Select public IP"
-                    attached={accessPublicIps}
-                    emptyMessage="No public IPs are currently attached to this VM."
-                    renderSelector={publicIpSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                />
-            }
-        </ReactModal>
         <JobHeader job={job} effectiveState={effectiveState} status={status} isPowerTransitioning={isPowerTransitioning} stateTitle={stateToTitle(effectiveState)}>
             {!showInterfaceControls ? null : (
                 <Flex>
@@ -775,6 +605,7 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                         command: sshCommand,
                         success: !!sshCommand
                     }}
+                    job={job}
                     rightControls={!hasPendingAccessRestart ? undefined : (
                         <VirtualMachineRestartReminder
                             tooltip="Restart the machine for changes to take effect"
@@ -785,7 +616,8 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                     ingresses={accessIngresses}
                     publicIps={accessPublicIps}
                     privateNetworks={accessPrivateNetworks}
-                    setAccessDialog={result => setAccessDialog(result as null |"ingress" |"network" | "networks")}
+                    attachAccessResource={attachAccessResource}
+                    detachAccessResource={detachAccessResource}
                 />
 
                 <SystemInformation job={job} streamProperties={streamProperties} />
@@ -1458,27 +1290,203 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
 
 export function Access({
     rightControls,
-    setAccessDialog,
     sshAccess,
     ingresses,
     publicIps,
     privateNetworks,
-    peers,
-    readonly
+    attachAccessResource,
+    detachAccessResource,
+    job,
 }: {
     sshAccess: ParsedSshAccess | null; rightControls?: React.ReactNode;
-    ingresses?: compute.AppParameterValueNS.Ingress[];
-    publicIps?: compute.AppParameterValueNS.Network[];
-    privateNetworks?: VmNetworkValue[];
-    peers?: compute.AppParameterValueNS.Peer[];
-    setAccessDialog?: (arg: string | null) => void;
-    readonly?: boolean;
+    ingresses: compute.AppParameterValueNS.Ingress[];
+    publicIps: compute.AppParameterValueNS.Network[];
+    privateNetworks: VmNetworkValue[];
+    attachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
+    detachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
+    job: Job;
 }): React.ReactNode {
+
+    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
+    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
+    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
+    const [accessDialog, setAccessDialog] = useState<"ingress" | "networks" | "network" | null>(null);
+
+    useResourcesById(ingresses ?? [], id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
+    useResourcesById(privateNetworks ?? [], id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
+    useResourcesById(publicIps ?? [], id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
+
+    const readonly = attachAccessResource == null && detachAccessResource == null;
 
     const iconButtonText = readonly ? "View" : "Manage";
     const iconButtonIcon: IconName = readonly ? "heroListBullet" : "heroWrenchScrewdriver";
 
-    return <TabbedCard
+    const publicLinkSelector = useMemo(() => {
+        return (
+            onSelect: (resource: compute.AppParameterValue, title: string) => void,
+            headerControls?: ResourceBrowseHeaderControls,
+        ) => {
+            return <PublicLinkBrowse
+                headerControls={headerControls}
+                opts={{
+                    selection: {
+                        text: "Attach",
+                        onClick: (link) => {
+                            onSelect({type: "ingress", id: link.id}, link.specification.domain);
+                        },
+                        show: res => {
+                            if (res.specification.product.provider !== job.specification.product.provider) {
+                                return "Public link must be on the same provider as this VM";
+                            }
+
+                            const alreadyAttached = ingresses.some(it => it.id === res.id);
+                            if (alreadyAttached) return "Public link is already attached";
+
+                            return res.status.boundTo.length === 0 || "This public link is already in use";
+                        },
+                    },
+                    embedded: {
+                        hideFilters: true,
+                        disableKeyhandlers: true,
+                    },
+                    isModal: true,
+                    additionalFilters: {
+                        filterProvider: job.specification.product.provider,
+                        filterState: "READY",
+                    },
+                }}
+            />;
+        };
+    }, [ingresses]);
+
+    const privateNetworkSelector = useMemo(() => {
+        return (
+            onSelect: (resource: compute.AppParameterValue, title: string) => void,
+            headerControls?: ResourceBrowseHeaderControls,
+        ) => {
+            return <PrivateNetworkBrowse
+                headerControls={headerControls}
+                opts={{
+                    selection: {
+                        text: "Attach",
+                        onClick: network => {
+                            onSelect({type: "ucloud_network", id: network.id}, network.specification.name);
+                        },
+                        show: res => {
+                            if (res.specification.product.provider !== job.specification.product.provider) {
+                                return "Network must be on the same provider as this VM";
+                            }
+
+                            const alreadyAttached = privateNetworks.some(it => it.id === res.id);
+                            if (alreadyAttached) return "Network is already attached";
+
+                            return true;
+                        },
+                    },
+                    embedded: {
+                        hideFilters: true,
+                        disableKeyhandlers: true,
+                    },
+                    isModal: true,
+                    additionalFilters: {
+                        filterProvider: job.specification.product.provider,
+                    },
+                }}
+            />;
+        };
+    }, [privateNetworks]);
+
+    const publicIpSelector = useMemo(() => {
+        return (
+            onSelect: (resource: compute.AppParameterValue, title: string) => void,
+            headerControls?: ResourceBrowseHeaderControls,
+        ) => {
+            return <NetworkIPBrowse
+                headerControls={headerControls}
+                opts={{
+                    selection: {
+                        text: "Attach",
+                        onClick: ip => {
+                            onSelect({type: "network", id: ip.id}, ip.status.ipAddress ?? "");
+                        },
+                        show: res => {
+                            if (res.specification.product.provider !== job.specification.product.provider) {
+                                return "Public IP must be on the same provider as this VM";
+                            }
+
+                            const alreadyAttached = publicIps.some(it => it.id === res.id);
+                            if (alreadyAttached) return "Public IP is already attached";
+
+                            return res.status.boundTo.length === 0 || "This public IP is already in use";
+                        },
+                    },
+                    embedded: {
+                        hideFilters: true,
+                        disableKeyhandlers: true,
+                    },
+                    isModal: true,
+                    additionalFilters: {
+                        filterProvider: job.specification.product.provider,
+                        filterState: "READY",
+                    },
+                }}
+            />;
+        };
+    }, [publicIps]);
+
+    return <>
+        <ReactModal
+            isOpen={accessDialog != null}
+            ariaHideApp={false}
+            style={largeModalStyle}
+            shouldCloseOnEsc
+            shouldCloseOnOverlayClick
+            onRequestClose={() => setAccessDialog(null)}
+            className={CardClass}
+        >
+            {accessDialog !== "ingress" ? null :
+                <VmAccessResourceManagerDialog
+                    title={`${iconButtonText} public links`}
+                    selectTitle="Select public link"
+                    attached={ingresses ?? []}
+                    emptyMessage="No public links are currently attached to this job."
+                    renderSelector={publicLinkSelector}
+                    onAttach={attachAccessResource}
+                    onRemove={detachAccessResource}
+                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    inlineCreationLabel={"Port"}
+                />
+            }
+            {accessDialog !== "networks" ? null :
+                <VmAccessResourceManagerDialog
+                    title={`${iconButtonText} connected networks`}
+                    selectTitle="Select network"
+                    attached={privateNetworks}
+                    emptyMessage="No networks are currently attached to this job."
+                    renderSelector={privateNetworkSelector}
+                    onAttach={attachAccessResource}
+                    onRemove={detachAccessResource}
+                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    inlineChoices={resource => isVmNetworkValue(resource) ?
+                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
+                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
+                                [it.status.ipAddress] : [])) : Promise.resolve([])}
+                />
+            }
+            {accessDialog !== "network" ? null :
+                <VmAccessResourceManagerDialog
+                    title={`${iconButtonText} public IPs`}
+                    selectTitle="Select public IP"
+                    attached={publicIps ?? []}
+                    emptyMessage="No public IPs are currently attached to this job."
+                    renderSelector={publicIpSelector}
+                    onAttach={attachAccessResource}
+                    onRemove={detachAccessResource}
+                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                />
+            }
+        </ReactModal>
+    <TabbedCard
         style={{minHeight: "240px"}}
         rightControls={rightControls}
     >
@@ -1511,15 +1519,6 @@ export function Access({
                         </dd>
                         {sshAccess.message ? <><dt></dt><dd>{sshAccess.message}</dd></> : null}
                     </> : null}
-                    {peers ? <>
-                        <dt>Connected jobs</dt>
-                        <dd className={VmDetailRowWithAction}>
-                            <span>{peers.length > 0 ? peers.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
-                                setAccessDialog("peers");
-                            }} icon={iconButtonIcon} /> : <div />}
-                        </dd>
-                    </>: null}
                     {ingresses ? <>
                         <dt>Public links</dt>
                         <dd className={VmDetailRowWithAction}>
@@ -1552,7 +1551,8 @@ export function Access({
                 </div>
             </div>
         </TabbedCardTab>
-    </TabbedCard>
+        </TabbedCard>
+    </>
 }
 
 export interface ParsedSshAccess {
