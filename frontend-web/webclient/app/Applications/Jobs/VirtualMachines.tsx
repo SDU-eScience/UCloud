@@ -1,7 +1,7 @@
 import * as React from "react";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import * as Heading from "@/ui-components/Heading";
-import {Box, Button, Card, Divider, Flex, Icon, Input, Link} from "@/ui-components";
+import {Box, Button, Card, Divider, ExternalLink, Flex, Icon, Input, Link} from "@/ui-components";
 import {classConcat, injectStyle} from "@/Unstyled";
 import {dateToString} from "@/Utilities/DateUtilities";
 import {copyToClipboard, displayErrorMessageOrDefault, doNothing, shortUUID} from "@/UtilityFunctions";
@@ -894,11 +894,18 @@ export function vmAccessResourceLabel(
     publicLinksById: Record<string, PublicLink>,
     privateNetworksById: Record<string, PrivateNetwork>,
     publicIpsById: Record<string, NetworkIP>,
-): string {
+): React.ReactNode {
     if (resource.type === "ingress") {
         const link = publicLinksById[resource.id];
         const domain = link?.specification.domain ?? resource.id;
-        return resource.port ? `${domain} (port ${resource.port})` : domain;
+        let text = domain;
+        let httpDomain = domain.startsWith("https://") ? domain : "https://" + domain;
+        if (resource.port) {
+            text += `(port ${resource.port})`;
+            httpDomain += `:${resource.port}`
+        }
+
+        return <ExternalLink href={httpDomain}>{text}</ExternalLink>
     }
 
     if (isVmNetworkValue(resource)) {
@@ -1318,7 +1325,7 @@ export function Access({
 
     const readonly = attachAccessResource == null && detachAccessResource == null;
 
-    const iconButtonText = readonly ? "View" : "Manage";
+    const textPrefix = readonly ? "View" : "Manage";
     const iconButtonIcon: IconName = readonly ? "heroListBullet" : "heroWrenchScrewdriver";
 
     const publicLinkSelector = useMemo(() => {
@@ -1446,7 +1453,7 @@ export function Access({
         >
             {accessDialog !== "ingress" ? null :
                 <VmAccessResourceManagerDialog
-                    title={`${iconButtonText} public links`}
+                    title={`${textPrefix} public links`}
                     selectTitle="Select public link"
                     attached={ingresses ?? []}
                     emptyMessage="No public links are currently attached to this job."
@@ -1459,7 +1466,7 @@ export function Access({
             }
             {accessDialog !== "networks" ? null :
                 <VmAccessResourceManagerDialog
-                    title={`${iconButtonText} connected networks`}
+                    title={`${textPrefix} connected networks`}
                     selectTitle="Select network"
                     attached={privateNetworks}
                     emptyMessage="No networks are currently attached to this job."
@@ -1475,7 +1482,7 @@ export function Access({
             }
             {accessDialog !== "network" ? null :
                 <VmAccessResourceManagerDialog
-                    title={`${iconButtonText} public IPs`}
+                    title={`${textPrefix} public IPs`}
                     selectTitle="Select public IP"
                     attached={publicIps ?? []}
                     emptyMessage="No public IPs are currently attached to this job."
@@ -1523,7 +1530,7 @@ export function Access({
                         <dt>Public links</dt>
                         <dd className={VmDetailRowWithAction}>
                             <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
                                 setAccessDialog("ingress");
                             }} icon={iconButtonIcon} /> : <div />}
                         </dd>
@@ -1533,7 +1540,7 @@ export function Access({
                         <dt>Public IPs</dt>
                         <dd className={VmDetailRowWithAction}>
                             <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
                                 setAccessDialog("network");
                             }} icon={iconButtonIcon} /> : <div />}
                         </dd>
@@ -1543,7 +1550,7 @@ export function Access({
                         <dt>Connected networks</dt>
                         <dd className={VmDetailRowWithAction}>
                             <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={iconButtonText} onClick={() => {
+                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
                                 setAccessDialog("networks");
                             }} icon={iconButtonIcon} /> : <div />}
                         </dd>
