@@ -20,6 +20,13 @@ type K3sRelease struct {
 
 var K3sCatalog = []K3sRelease{
 	{
+		Release:       "v1.37.3+k3s1",
+		Sha256Amd64:   "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c",
+		Sha256Arm64:   "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84",
+		SupportedFrom: time.Date(2026, 8, 26, 0, 0, 0, 0, time.UTC),
+		EolAt:         time.Date(2027, 10, 26, 0, 0, 0, 0, time.UTC),
+	},
+	{
 		Release:       "v1.37.2+k3s1",
 		Sha256Amd64:   "265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda",
 		Sha256Arm64:   "a779ccf1e5e2e33a62f5a29c2f1c0bbf99431e100579d4c10f0aa0742a6aa84b",
@@ -27,11 +34,25 @@ var K3sCatalog = []K3sRelease{
 		EolAt:         time.Date(2027, 10, 26, 0, 0, 0, 0, time.UTC),
 	},
 	{
+		Release:       "v1.36.7+k3s1",
+		Sha256Amd64:   "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f",
+		Sha256Arm64:   "07c1f431b6fb6a809092a530fe3050215592b6a853f1918b8273dcfc9406b21b",
+		SupportedFrom: time.Date(2026, 4, 22, 0, 0, 0, 0, time.UTC),
+		EolAt:         time.Date(2027, 6, 22, 0, 0, 0, 0, time.UTC),
+	},
+	{
 		Release:       "v1.36.6+k3s1",
 		Sha256Amd64:   "66ceb8e67edfa547195135d74783bfadc2ecc04a91059e90ae5f70a3dbc98c15",
 		Sha256Arm64:   "49dcecdb4f64f5e92bdc52d204d407fb39729e492f09074488125ee58b6f2895",
 		SupportedFrom: time.Date(2026, 4, 22, 0, 0, 0, 0, time.UTC),
 		EolAt:         time.Date(2027, 6, 22, 0, 0, 0, 0, time.UTC),
+	},
+	{
+		Release:       "v1.35.11+k3s1",
+		Sha256Amd64:   "d8f79c8c5773ba5ac5709f20e2ad79019f2e61c9674a3a5d60b366f597cb5e97",
+		Sha256Arm64:   "089e966dccae8165de3903b19e794b6fa64e5a23a8d9c891d2ad871c7d0daf09",
+		SupportedFrom: time.Date(2025, 12, 17, 0, 0, 0, 0, time.UTC),
+		EolAt:         time.Date(2027, 2, 17, 0, 0, 0, 0, time.UTC),
 	},
 	{
 		Release:       "v1.35.10+k3s1",
