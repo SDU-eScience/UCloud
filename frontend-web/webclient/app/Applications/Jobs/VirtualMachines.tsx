@@ -589,7 +589,8 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                     sshAccess={{
                         message: sshCommand ? "" : "Not announced by provider yet",
                         command: sshCommand,
-                        success: !!sshCommand
+                        url: sshCommand,
+                        success: true
                     }}
                     job={job}
                     rightControls={!hasPendingAccessRestart ? undefined : (
@@ -832,7 +833,7 @@ export const VmDetails = injectStyle("vm-details", k => `
     }
 
     ${k} dd {
-        margin: 0;
+        margin: -5px 0 0 0;
         overflow-wrap: anywhere;
     }
 `);

@@ -1442,6 +1442,7 @@ const DetailRowWithAction = injectStyle("vm-detail-row-with-action", k => `
         display: flex;
         align-items: center;
         gap: 10px;
+        margin-top: -5px;
     }
 
     ${k} > :first-child {
@@ -1841,13 +1842,13 @@ export function Access({
                                 <a href={sshAccess.url} style={{ cursor: "pointer" }}>
                                     <code>{sshAccess.command}</code>
                                 </a>
-                            :   <code
+                            : sshAccess.command ?  <code
                                     style={{ cursor: "pointer" }}
                                     onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
                                     title={sshAccess.command ?? undefined}
                                 >
                                     {sshAccess.command}
-                                </code>
+                                </code> : sshAccess.message ? <div>{sshAccess.message}</div>: null
                             }
                             <IconButton
                                 tooltip={"Copy to clipboard"}
@@ -1855,7 +1856,7 @@ export function Access({
                                 icon={"heroDocumentDuplicate"}
                             />
                         </dd>
-                        {sshAccess.message ? <><dt></dt><dd>{sshAccess.message}</dd></> : null}
+                        {(sshAccess.url || sshAccess.command) && sshAccess.message ? <><dt></dt><dd>{sshAccess.message}</dd></> : null}
                     </> : null}
                     {ingresses ? <>
                         <dt>Public links</dt>
