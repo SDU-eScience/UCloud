@@ -4,9 +4,9 @@ import * as Heading from "@/ui-components/Heading";
 import {Box, Button, Card, Divider, ExternalLink, Flex, Icon, Input, Link} from "@/ui-components";
 import {classConcat, injectStyle} from "@/Unstyled";
 import {dateToString} from "@/Utilities/DateUtilities";
-import {copyToClipboard, displayErrorMessageOrDefault, doNothing, shortUUID} from "@/UtilityFunctions";
+import {displayErrorMessageOrDefault, doNothing, shortUUID} from "@/UtilityFunctions";
 import {bulkRequestOf} from "@/UtilityFunctions";
-import {callAPI, useCloudCommand} from "@/Authentication/DataHook";
+import {useCloudCommand} from "@/Authentication/DataHook";
 import {
     api as JobsApi,
     ComputeSupport,
@@ -27,28 +27,14 @@ import {BulkResponse, compute} from "@/UCloud";
 import {format} from "date-fns";
 import * as JobViz from "@/Applications/Jobs/JobViz";
 import {useJobVizProperties} from "@/Applications/Jobs/JobViz/StreamProcessor";
-import {largeModalStyle} from "@/Utilities/ModalUtilities";
-import {PublicLinkBrowse} from "@/Applications/PublicLinks/PublicLinkBrowse";
-import {PrivateNetworkBrowse} from "@/Applications/PrivateNetwork/PrivateNetworkBrowse";
-import {NetworkIPBrowse} from "@/Applications/NetworkIP/NetworkIPBrowse";
 import {VirtualMachineRestartReminder} from "./VirtualMachineRestartReminder";
-import {IconButton} from "@/ui-components/IconButton";
 import {HeroHeaderCard, HeroHeaderGrid, HeroMetric} from "@/Applications/Jobs/HeroHeader";
 import {PrimarySplitDropdownTrigger, VmActionItem, VmActionRow, VmActionSplitButton} from "@/Applications/Jobs/VmActionSplitButton";
-import PublicLinkApi, {PublicLink} from "@/UCloud/PublicLinkApi";
-import PrivateNetworkApi, {PrivateNetwork} from "@/UCloud/PrivateNetworkApi";
-import NetworkIPApi, {NetworkIP} from "@/UCloud/NetworkIPApi";
-import ReactModal from "react-modal";
-import {CardClass} from "@/ui-components/Card";
-import {ResourceBrowseHeaderControls} from "@/ui-components/ResourceBrowser";
 import AppParameterValue = compute.AppParameterValue;
-import {RefreshButton} from "@/Navigation/UtilityBar";
 import Warning from "@/ui-components/Warning";
 import {sendFailureNotification} from "@/Notifications";
 import {dialogStore} from "@/Dialog/DialogStore";
-import {retrieveNetworkReservations} from "@/Applications/PrivateNetwork/Reservations";
-import {IconName} from "@/ui-components/Icon";
-import CodeSnippet from "@/ui-components/CodeSnippet";
+import {Access, accessResourceKey} from "./View";
 
 interface InterfaceTarget {
     rank: number;
@@ -368,13 +354,13 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     }, [invokeCommand, job.id]);
 
     const setAccessResourcesByType = useCallback((resource: compute.AppParameterValue, action: "attach" | "detach") => {
-        const key = vmAccessResourceKey(resource);
+        const key = accessResourceKey(resource);
         const update = <T extends compute.AppParameterValue>(items: T[]): T[] => {
             if (action === "attach") {
-                if (items.some(item => vmAccessResourceKey(item) === key)) return items;
+                if (items.some(item => accessResourceKey(item) === key)) return items;
                 return [...items, resource as T];
             } else {
-                return items.filter(item => vmAccessResourceKey(item) !== key);
+                return items.filter(item => accessResourceKey(item) !== key);
             }
         };
 
@@ -676,174 +662,6 @@ function renderUpdate(update: JobUpdate): string {
     return update.status ?? "Status updated";
 }
 
-export const VmAccessResourceManagerDialog: React.FunctionComponent<{
-    title: string;
-    selectTitle?: string;
-    attached: compute.AppParameterValue[];
-    emptyMessage: string;
-    renderSelector?: (
-        onSelect: (resource: compute.AppParameterValue, title: string) => void,
-        headerControls?: ResourceBrowseHeaderControls,
-    ) => React.ReactNode;
-    onAttach?: (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
-    onRemove?: (resource: compute.AppParameterValue) => Promise<void>;
-    labelForResource: (resource: compute.AppParameterValue) => React.ReactNode;
-    inlineCreationLabel?: string;
-    inlineChoices?: (resource: compute.AppParameterValue) => Promise<string[]>;
-}> = ({title, selectTitle, attached, emptyMessage, renderSelector, onAttach, onRemove, labelForResource, inlineCreationLabel, inlineChoices}) => {
-    const [isSelecting, setIsSelecting] = useState(false);
-    const [inlineCreationValue, setInlineCreationValue] = useState("");
-    const [inlineResourceBeingCreated, setInlineResourceBeingCreated] = useState<compute.AppParameterValue | null>(null);
-    const [inlineTitle, setInlineTitle] = useState<string | null>(null);
-    const [choices, setChoices] = useState<string[]>([]);
-    const [selectorRefresh, setSelectorRefresh] = useState<(() => void) | undefined>(undefined);
-    const [selectorProjectSwitcherTarget, setSelectorProjectSwitcherTarget] = useState<HTMLDivElement | null>(null);
-
-    const selectorHeaderControls = useMemo<ResourceBrowseHeaderControls>(() => ({
-        setRefresh: refresh => setSelectorRefresh(() => refresh),
-        projectSwitcherTarget: selectorProjectSwitcherTarget,
-    }), [selectorProjectSwitcherTarget]);
-
-    const closeInlineCreation = useCallback(() => {
-        setInlineCreationValue("");
-        setInlineResourceBeingCreated(null);
-        setInlineTitle(null);
-        setChoices([]);
-    }, []);
-
-    const inlineCreationPort = inlineCreationValue === "" ? NaN : Number(inlineCreationValue);
-    const inlineCreationIsValid = (inlineChoices != null) || !inlineCreationLabel || (
-        Number.isInteger(inlineCreationPort) &&
-        inlineCreationPort >= 1 &&
-        inlineCreationPort <= 65535
-    );
-
-    const onInlineCreationConfirm = useCallback((e?: React.SyntheticEvent) => {
-        e?.preventDefault();
-        if (!inlineCreationIsValid) return;
-        if (inlineResourceBeingCreated) {
-            onAttach?.(inlineResourceBeingCreated, inlineCreationValue);
-        }
-        closeInlineCreation();
-    }, [inlineResourceBeingCreated, inlineCreationValue, inlineCreationIsValid, closeInlineCreation]);
-
-    const onAddResource = useCallback(() => {
-        setSelectorRefresh(undefined);
-        setIsSelecting(true);
-    }, []);
-
-    const onSelectFromBrowse = useCallback((resource: compute.AppParameterValue, title: string) => {
-        setSelectorRefresh(undefined);
-        setIsSelecting(false);
-        if (inlineCreationLabel || inlineChoices) {
-            setInlineResourceBeingCreated(resource);
-            setInlineTitle(title);
-            if (inlineChoices) inlineChoices(resource).then(setChoices)
-                .catch(e => displayErrorMessageOrDefault(e, "Failed to load reserved IPs"));
-        } else {
-            onAttach?.(resource);
-        }
-    }, [onAttach, inlineCreationLabel, inlineChoices]);
-
-    const inlineCreationOnChange = useCallback((e: React.SyntheticEvent) => {
-        setInlineCreationValue((e.target as HTMLInputElement).value);
-    }, []);
-
-    const onBackToManage = useCallback(() => {
-        setSelectorRefresh(undefined);
-        setIsSelecting(false);
-    }, []);
-
-    const onRemoveResource = useCallback((resource: compute.AppParameterValue) => {
-        onRemove?.(resource);
-    }, [onRemove]);
-
-    if (isSelecting) {
-        return <AccessManagerDialog
-            header={
-                <>
-                    <Heading.h3>
-                        <Flex gap={"8px"} alignItems={"center"}>
-                            <IconButton tooltip={"Back"} onClick={onBackToManage} icon={"heroArrowLeft"} />
-                            {selectTitle}
-                        </Flex>
-                    </Heading.h3>
-                    <div className={VmAccessManagerControls}>
-                        {selectorRefresh == null ? null : (
-                            <RefreshButton loading={false} refresh={selectorRefresh} />
-                        )}
-                        <div ref={setSelectorProjectSwitcherTarget} />
-                    </div>
-                </>}
-        >
-            <div>{renderSelector?.(onSelectFromBrowse, selectorHeaderControls)}</div>
-        </AccessManagerDialog>;
-    }
-
-    const isEmpty = inlineResourceBeingCreated === null && attached.length === 0;
-
-    return <AccessManagerDialog
-        header={<>
-            <Heading.h3>{title}</Heading.h3>
-            {onAttach ? <div className={VmAccessManagerControls}>
-                <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
-            </div> : null}
-        </>}
-    >
-        {isEmpty ? (
-            <Box color="textSecondary">{emptyMessage}</Box>
-        ) : (
-            <div className={VmAccessManagerList}>
-                {inlineResourceBeingCreated === null ? null :
-                    <Flex gap={"8px"} alignItems={"center"}>
-                        <Box flexGrow={1}>{inlineTitle}</Box>
-                        {inlineChoices ? <select aria-label="Reserved private IP" value={inlineCreationValue}
-                            onChange={e => setInlineCreationValue(e.target.value)}>
-                            <option value="">Automatic IP</option>
-                            {choices.map(ip => <option key={ip} value={ip}>{ip}</option>)}
-                        </select> : <form onSubmit={onInlineCreationConfirm}>
-                            <Input
-                                autoFocus={true}
-                                width={"150px"}
-                                placeholder={inlineCreationLabel}
-                                value={inlineCreationValue}
-                                onChange={inlineCreationOnChange}
-                                type="number"
-                                min={1}
-                                max={65535}
-                                required
-                                error={!inlineCreationIsValid}
-                            />
-                        </form>}
-                        <IconButton
-                            tooltip={"Confirm"}
-                            onClick={onInlineCreationConfirm}
-                            icon={"heroCheck"}
-                            color={inlineCreationIsValid ? "successMain" : "textSecondary"}
-                        />
-                        <IconButton
-                            tooltip={"Cancel"}
-                            onClick={closeInlineCreation}
-                            icon={"heroMinus"}
-                            color={"errorMain"}
-                        />
-                    </Flex>
-                }
-                {attached.map((resource, idx) => (
-                    <Flex key={`${vmAccessResourceKey(resource)}-${idx}`} gap={"8px"}>
-                        <Box flexGrow={1}>{labelForResource(resource)}</Box>
-                        {onRemove ? <IconButton
-                            tooltip={"Remove resource"}
-                            onClick={() => onRemoveResource(resource)}
-                            icon={"heroMinus"}
-                        /> : null}
-                    </Flex>
-                ))}
-            </div>
-        )}
-    </AccessManagerDialog>;
-};
-
 function VmDeleteDialog({job, onConfirm}: {job: Job; onConfirm: () => Promise<void>}): React.ReactNode {
     const requiredText = job.id;
 
@@ -880,68 +698,6 @@ function VmDeleteDialog({job, onConfirm}: {job: Job; onConfirm: () => Promise<vo
             </Button>
         </form>
     </div>;
-}
-
-function vmAccessResourceKey(resource: compute.AppParameterValue): string {
-    if (resource.type === "ingress") return `${resource.type}:${resource.id}`;
-    if (isVmNetworkValue(resource)) return `network:${resource.id}`;
-    if (resource.type === "network") return `${resource.type}:${resource.id}`;
-    return resource.type;
-}
-
-export function vmAccessResourceLabel(
-    resource: compute.AppParameterValue,
-    publicLinksById: Record<string, PublicLink>,
-    privateNetworksById: Record<string, PrivateNetwork>,
-    publicIpsById: Record<string, NetworkIP>,
-): React.ReactNode {
-    if (resource.type === "ingress") {
-        const link = publicLinksById[resource.id];
-        const domain = link?.specification.domain ?? resource.id;
-        let text = domain;
-        let httpDomain = domain.startsWith("https://") ? domain : "https://" + domain;
-        if (resource.port) {
-            text += `(port ${resource.port})`;
-            httpDomain += `:${resource.port}`
-        }
-
-        return <ExternalLink href={httpDomain}>{text}</ExternalLink>
-    }
-
-    if (isVmNetworkValue(resource)) {
-        const network = privateNetworksById[resource.id];
-        const name = network?.specification.name || network?.status.subdomain || resource.id;
-        return resource.ips?.length ? `${name} (${resource.ips.join(", ")})` : name;
-    }
-
-    if (resource.type === "network") {
-        const ip = publicIpsById[resource.id];
-        return ip?.status.ipAddress ?? resource.id;
-    }
-
-    return resource.type;
-}
-
-function parseSshCommand(updates: JobUpdate[]): string | null {
-    for (let i = updates.length - 1; i >= 0; i--) {
-        const status = updates[i].status;
-        if (!status) continue;
-
-        const lines = status.split("\n");
-        for (const line of lines) {
-            const aauPrefix = "SSH Access: ";
-            if (line.startsWith(aauPrefix)) {
-                return line.substring(aauPrefix.length);
-            }
-
-            if (line.startsWith("SSH:") && line.includes("Available at:")) {
-                const idx = line.indexOf("Available at:");
-                return line.substring(idx + "Available at:".length).trim();
-            }
-        }
-    }
-
-    return null;
 }
 
 const stateToMessage: Record<JobState | OptimisticPowerState, string> = {
@@ -1078,55 +834,6 @@ export const VmDetails = injectStyle("vm-details", k => `
     ${k} dd {
         margin: 0;
         overflow-wrap: anywhere;
-    }
-`);
-
-export const VmDetailRowWithAction = injectStyle("vm-detail-row-with-action", k => `
-    ${k} {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-    }
-
-    ${k} > :first-child {
-        min-width: 0;
-        flex: 1;
-    }
-`);
-
-const VmAccessManagerDialogBody = injectStyle("vm-access-manager-dialog-body", k => `
-    ${k} {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        min-height: 260px;
-    }
-`);
-
-const VmAccessManagerHeader = injectStyle("vm-access-manager-header", k => `
-    ${k} {
-        display: flex;
-        align-items: center;
-    }
-`);
-
-const VmAccessManagerControls = injectStyle("vm-access-manager-controls", k => `
-    ${k} {
-        margin-left: auto;
-        display: inline-flex;
-        align-items: center;
-        gap: 16px;
-        flex-wrap: wrap;
-    }
-`);
-
-const VmAccessManagerList = injectStyle("vm-access-manager-list", k => `
-    ${k} {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-height: 320px;
-        overflow-y: auto;
     }
 `);
 
@@ -1295,285 +1002,24 @@ export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = fa
     </div>
 }
 
-export function Access({
-    rightControls,
-    sshAccess,
-    ingresses,
-    publicIps,
-    privateNetworks,
-    attachAccessResource,
-    detachAccessResource,
-    job,
-}: {
-    sshAccess: ParsedSshAccess | null; rightControls?: React.ReactNode;
-    ingresses: compute.AppParameterValueNS.Ingress[];
-    publicIps: compute.AppParameterValueNS.Network[];
-    privateNetworks: VmNetworkValue[];
-    attachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
-    detachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
-    job: Job;
-}): React.ReactNode {
+function parseSshCommand(updates: JobUpdate[]): string | null {
+    for (let i = updates.length - 1; i >= 0; i--) {
+        const status = updates[i].status;
+        if (!status) continue;
 
-    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
-    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
-    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
-    const [accessDialog, setAccessDialog] = useState<"ingress" | "networks" | "network" | null>(null);
-
-    useResourcesById(ingresses ?? [], id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
-    useResourcesById(privateNetworks ?? [], id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
-    useResourcesById(publicIps ?? [], id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
-
-    const readonly = attachAccessResource == null && detachAccessResource == null;
-
-    const textPrefix = readonly ? "View" : "Manage";
-    const iconButtonIcon: IconName = readonly ? "heroListBullet" : "heroWrenchScrewdriver";
-
-    const publicLinkSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <PublicLinkBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: (link) => {
-                            onSelect({type: "ingress", id: link.id}, link.specification.domain);
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Public link must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = ingresses.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Public link is already attached";
-
-                            return res.status.boundTo.length === 0 || "This public link is already in use";
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                        filterState: "READY",
-                    },
-                }}
-            />;
-        };
-    }, [ingresses]);
-
-    const privateNetworkSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <PrivateNetworkBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: network => {
-                            onSelect({type: "ucloud_network", id: network.id}, network.specification.name);
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Network must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = privateNetworks.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Network is already attached";
-
-                            return true;
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                    },
-                }}
-            />;
-        };
-    }, [privateNetworks]);
-
-    const publicIpSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <NetworkIPBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: ip => {
-                            onSelect({type: "network", id: ip.id}, ip.status.ipAddress ?? "");
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Public IP must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = publicIps.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Public IP is already attached";
-
-                            return res.status.boundTo.length === 0 || "This public IP is already in use";
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                        filterState: "READY",
-                    },
-                }}
-            />;
-        };
-    }, [publicIps]);
-
-    return <>
-        <ReactModal
-            isOpen={accessDialog != null}
-            ariaHideApp={false}
-            style={largeModalStyle}
-            shouldCloseOnEsc
-            shouldCloseOnOverlayClick
-            onRequestClose={() => setAccessDialog(null)}
-            className={CardClass}
-        >
-            {accessDialog !== "ingress" ? null :
-                <VmAccessResourceManagerDialog
-                    title={`${textPrefix} public links`}
-                    selectTitle="Select public link"
-                    attached={ingresses ?? []}
-                    emptyMessage="No public links are currently attached to this job."
-                    renderSelector={publicLinkSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineCreationLabel={"Port"}
-                />
+        const lines = status.split("\n");
+        for (const line of lines) {
+            const aauPrefix = "SSH Access: ";
+            if (line.startsWith(aauPrefix)) {
+                return line.substring(aauPrefix.length);
             }
-            {accessDialog !== "networks" ? null :
-                <VmAccessResourceManagerDialog
-                    title={`${textPrefix} connected networks`}
-                    selectTitle="Select network"
-                    attached={privateNetworks}
-                    emptyMessage="No networks are currently attached to this job."
-                    renderSelector={privateNetworkSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineChoices={resource => isVmNetworkValue(resource) ?
-                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
-                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
-                                [it.status.ipAddress] : [])) : Promise.resolve([])}
-                />
+
+            if (line.startsWith("SSH:") && line.includes("Available at:")) {
+                const idx = line.indexOf("Available at:");
+                return line.substring(idx + "Available at:".length).trim();
             }
-            {accessDialog !== "network" ? null :
-                <VmAccessResourceManagerDialog
-                    title={`${textPrefix} public IPs`}
-                    selectTitle="Select public IP"
-                    attached={publicIps ?? []}
-                    emptyMessage="No public IPs are currently attached to this job."
-                    renderSelector={publicIpSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                />
-            }
-        </ReactModal>
-    <TabbedCard
-        style={{minHeight: "240px"}}
-        rightControls={rightControls}
-    >
-        <TabbedCardTab icon="heroSignal" name="Access">
-            <div className={VmTabBody}>
-                {sshAccess == null || sshAccess.success ? null : <Warning>
-                    SSH was not configured successfully!
-                </Warning>}
-                <div className={VmDetails}>
-                    {sshAccess ? <>
-                        <dt>SSH access</dt>
-                        <dd className={VmDetailRowWithAction}>
-                            {sshAccess.url ?
-                                <a href={sshAccess.url} style={{ cursor: "pointer" }}>
-                                    <code>{sshAccess.command}</code>
-                                </a>
-                            :   <code
-                                    style={{ cursor: "pointer" }}
-                                    onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
-                                    title={sshAccess.command ?? undefined}
-                                >
-                                    {sshAccess.command}
-                                </code>
-                            }
-                            <IconButton
-                                tooltip={"Copy to clipboard"}
-                                onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
-                                icon={"heroDocumentDuplicate"}
-                            />
-                        </dd>
-                        {sshAccess.message ? <><dt></dt><dd>{sshAccess.message}</dd></> : null}
-                    </> : null}
-                    {ingresses ? <>
-                        <dt>Public links</dt>
-                        <dd className={VmDetailRowWithAction}>
-                            <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
-                                setAccessDialog("ingress");
-                            }} icon={iconButtonIcon} /> : <div />}
-                        </dd>
-                    </> : null}
+        }
+    }
 
-                    {publicIps ? <>
-                        <dt>Public IPs</dt>
-                        <dd className={VmDetailRowWithAction}>
-                            <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
-                                setAccessDialog("network");
-                            }} icon={iconButtonIcon} /> : <div />}
-                        </dd>
-                    </> : null}
-
-                    {privateNetworks ? <>
-                        <dt>Connected networks</dt>
-                        <dd className={VmDetailRowWithAction}>
-                            <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
-                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
-                                setAccessDialog("networks");
-                            }} icon={iconButtonIcon} /> : <div />}
-                        </dd>
-                    </> : null}
-                </div>
-            </div>
-        </TabbedCardTab>
-        </TabbedCard>
-    </>
-}
-
-export interface ParsedSshAccess {
-    success: boolean;
-    command: string | null;
-    message: string | null;
-    url?: string | null;
-}
-
-function AccessManagerDialog({ header, children }: React.PropsWithChildren<{header: React.ReactNode;}>) {
-    return <div className={VmAccessManagerDialogBody}>
-        <div className={VmAccessManagerHeader}>
-            {header}
-        </div>
-        {children}
-    </div>
+    return null;
 }
