@@ -60,8 +60,15 @@ type VMMachineTypeCommand struct {
 	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 type VMDetachCommand struct {
-	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	VMId         string `positional:"vm-id" usage:"VM Id" required:"true"`
+	PublicIpId   string `flag:"public-ip-id" usage:"Public IP Id"`
+	PublicLinkId string `flag:"public-link-id" usage:"Public Link Id"`
+
+	PublicIp   string `flag:"public-ip" usage:"Public IP"`
+	PublicLink string `flag:"public-link" usage:"The name of the public link eg. testlink"`
+
+	PublicLinkPort int    `flag:"port" usage:"Public Link Port"`
+	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 type VMAttachCommand struct {
@@ -70,7 +77,7 @@ type VMAttachCommand struct {
 	PublicLinkId string `flag:"public-link-id" usage:"Public Link Id"`
 
 	PublicIp   string `flag:"public-ip" usage:"Public IP"`
-	PublicLink string `flag:"public-link" usage:"Public Link"`
+	PublicLink string `flag:"public-link" usage:"The name of the public link eg. testlink"`
 
 	PublicLinkPort int    `flag:"port" usage:"Public Link Port"`
 	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
@@ -87,6 +94,7 @@ func vmCommandTree() *CommandNode {
 		"start":        commandLeaf(func() Command { return &VMStartCommand{} }),
 		"machine-type": commandLeaf(func() Command { return &VMMachineTypeCommand{} }),
 		"attach":       commandLeaf(func() Command { return &VMAttachCommand{} }),
+		"detach":       commandLeaf(func() Command { return &VMDetachCommand{} }),
 		"app":          vMAppCommandGroup(),
 	})
 }
@@ -256,6 +264,22 @@ func (c VMMachineTypeCommand) Execute() error {
 	}, MachineTypeSupportVM)
 }
 
+func detachNetwork(vmId, resourceId string) error {
+	_, httpErr := orcapi.JobsDetachResource.Invoke(orcapi.JobsDetachResourceRequest{
+		JobId: vmId,
+		Resource: orcapi.AppParameterValue{
+			Id:   resourceId,
+			Type: orcapi.AppParameterValueTypeNetwork,
+		},
+	})
+
+	err := shared.HandleHttpErr(httpErr)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
 func attachNetwork(vmId, resourceId string) error {
 	_, httpErr := orcapi.JobsAttachResource.Invoke(orcapi.JobsAttachResourceRequest{
 		JobId: vmId,
@@ -277,7 +301,24 @@ func attachPublicLink(vmId string, resourceId string, port int) error {
 		JobId: vmId,
 		Resource: orcapi.AppParameterValue{
 			Id:   resourceId,
-			Type: orcapi.AppParameterValueTypeNetwork,
+			Type: orcapi.AppParameterValueTypeIngress,
+			Port: port,
+		},
+	})
+
+	err := shared.HandleHttpErr(httpErr)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func detachPublicLink(vmId string, resourceId string, port int) error {
+	_, httpErr := orcapi.JobsDetachResource.Invoke(orcapi.JobsDetachResourceRequest{
+		JobId: vmId,
+		Resource: orcapi.AppParameterValue{
+			Id:   resourceId,
+			Type: orcapi.AppParameterValueTypeIngress,
 			Port: port,
 		},
 	})
@@ -323,7 +364,7 @@ func (c VMAttachCommand) Execute() error {
 		if c.PublicLinkPort == 0 {
 			return fmt.Errorf("port is required for public link")
 		}
-		return attachPublicLink(c.VMId, c.PublicLinkId, c.PublicLinkPort)
+		return attachPublicLink(c.VMId, publicLinkId, c.PublicLinkPort)
 	}
 	if publicIpId == "" && publicLinkId == "" {
 		return fmt.Errorf("either public ip or public link is required")
@@ -332,5 +373,43 @@ func (c VMAttachCommand) Execute() error {
 }
 
 func (c VMDetachCommand) Execute() error {
-	return fmt.Errorf("vm detach not implemented")
+	cfg := shared.InitializeUCloudClient()
+	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+		return err
+	}
+	publicIpId := c.PublicIpId
+	publicLinkId := c.PublicLinkId
+
+	if c.PublicLink != "" {
+		if c.PublicLinkPort == 0 {
+			return fmt.Errorf("port is required for public link")
+		}
+		var err error
+		publicLinkId, err = FindPublicLinkId(c.PublicLink)
+		if err != nil {
+			return err
+		}
+	}
+	if c.PublicIp != "" {
+		publicIp, err := FindPublicIp(c.PublicIp)
+		if err != nil {
+			return err
+		}
+		publicIpId = publicIp.Id
+	}
+
+	if publicIpId != "" {
+		return detachNetwork(c.VMId, publicIpId)
+	}
+
+	if publicLinkId != "" {
+		if c.PublicLinkPort == 0 {
+			return fmt.Errorf("port is required for public link")
+		}
+		return detachPublicLink(c.VMId, publicLinkId, c.PublicLinkPort)
+	}
+	if publicIpId == "" && publicLinkId == "" {
+		return fmt.Errorf("either public ip or public link is required")
+	}
+	return nil
 }

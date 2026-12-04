@@ -33,7 +33,7 @@ func HandleHttpErr(httpErr *util.HttpError) error {
 	}
 	switch httpErr.StatusCode {
 	case 403:
-		return fmt.Errorf("Please re-connect by using: ucloud connect")
+		return fmt.Errorf("Something went wrong try re-connecting by using: ucloud connect")
 	}
 	return httpErr.AsError()
 }
