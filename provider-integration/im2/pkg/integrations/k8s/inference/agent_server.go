@@ -648,14 +648,8 @@ func inferenceAgentHandleToolProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app := &InferencePlaygroundApp{
-		Owner:                     owner,
-		Threads:                   []playgroundChatThread{thread},
-		CurrentThreadId:           thread.Id,
-		chatCancels:               map[string]context.CancelFunc{},
-		internetPermissionPending: map[string]chan struct{}{},
-		threadInternetAccessById:  map[string]string{},
-	}
+	app := InferencePlayground(owner)
+	app.Threads = []playgroundChatThread{thread}
 	turn := &playgroundTurn{
 		ThreadId:       req.ThreadId,
 		AssistantIndex: req.AssistantIndex,

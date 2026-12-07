@@ -1,15 +1,14 @@
 
 import * as React from "react";
+import {useSearchParams} from "react-router-dom";
 
 import {callAPI} from "@/Authentication/DataHook";
 import {MainContainer} from "@/ui-components/MainContainer";
-import {Box, Button, Flex, Icon, Link, Text, TextArea,} from "@/ui-components";
+import {Box, Button, Flex, Icon, Link, Text, TextArea} from "@/ui-components";
 import AppRoutes from "@/Routes";
-import {Toggle} from "@/ui-components/Toggle";
 import {default as ReactModal} from "react-modal";
-import UcxView, {UcxComponentRegistry, UcxFunctionRegistry, UcxRenderContext, UcxSpinner} from "@/UCX/UcxView";
-import {UiNode, Value, ValueKind} from "@/UCX/protocol";
-import {copyToClipboard, doNothing, extensionFromPath, extensionType, stopPropagation, stopPropagationAndPreventDefault, typeFromMime} from "@/UtilityFunctions";
+import {UcxSpinner} from "@/UCX/UcxSpinner";
+import {copyToClipboard, doNothing, extensionFromPath, extensionType, stopPropagation, typeFromMime} from "@/UtilityFunctions";
 import {addStandardInputDialog} from "@/UtilityComponents";
 import {sendFailureNotification} from "@/Notifications";
 import {Operation, Operations} from "@/ui-components/Operation";
@@ -33,8 +32,25 @@ import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import {IconName} from "@/ui-components/Icon";
 import {inferenceThreadStore} from "./ThreadStore";
-import {NewWorkbenchButton, PendingApprovalCard, pendingApprovalFromModel, prepareWorkbenchForThread, formatRemainingTime, workbenchesFromModel, workspaceStatusFromModel, WorkspaceSwitcher} from "./WorkspaceControls";
+import {formatRemainingTime, NewWorkbenchButton, PendingApprovalCard, prepareWorkbenchForThread, WorkspaceSwitcher} from "./WorkspaceControls";
 import {findDomAttributeFromAncestors} from "@/Utilities/HTMLUtilities";
+import {createPlaygroundClient, PlaygroundClient} from "./PlaygroundProtocol";
+import {
+    createPlaygroundStore,
+    emptyWorkspaceStatus,
+    PlaygroundStore,
+    PlaygroundStoreContext,
+    usePlaygroundSelector,
+    usePlaygroundStore,
+} from "./PlaygroundStore";
+import {
+    PlaygroundCatalog,
+    PlaygroundChatMessage,
+    PlaygroundCompactionRecord,
+    PlaygroundMessagePart,
+    PlaygroundSendAttachment,
+    PlaygroundThreadSummary,
+} from "./PlaygroundWire";
 
 type PlaygroundSession = {
     connectTo: string;
@@ -385,20 +401,7 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
 
 const MAX_TEXT_ATTACHMENT_BYTES = 128 * 1024;
 const PLAYGROUND_SCROLL_BOTTOM_THRESHOLD = 16;
-const PLAYGROUND_REHYDRATE_PATHS = [
-    "developer",
-    "chat.modelId",
-    "chat.streaming",
-    "chat.maxCompletionTokens",
-    "chat.temperature",
-    "chat.topP",
-    "chat.systemPrompt",
-    "chat.presencePenalty",
-    "chat.frequencyPenalty",
-    "chat.reasoningEffort",
-    "chat.logprobs",
-    "chat.topLogprobs",
-];
+const EMPTY_COMPACTIONS: PlaygroundCompactionRecord[] = [];
 const PlaygroundProviderDomainContext = React.createContext("");
 const PlaygroundImageAccessContext = React.createContext<PlaygroundSession | null>(null);
 const PlaygroundImageOpenContext = React.createContext<(part: ChatMessagePart) => void>(() => undefined);
@@ -428,31 +431,46 @@ const playgroundImageModalStyle: ReactModal.Styles = {
     },
 };
 
-const playgroundComponents: UcxComponentRegistry = {
-    inference_chat_composer: (ctx: UcxRenderContext) => <PlaygroundChatComposer {...ctx}/>,
-};
-
-function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): React.ReactNode {
-        const placeholder = stringProp(node, "placeholder", "Ask something");
-        const rows = numberProp(node, "rows", 8);
-        const sendIcon = stringProp(node, "sendIcon", "heroPaperAirplane");
-        const disabled = boolProp(node, "disabled", false);
-        const streamingThreadId = stringProp(node, "streamingThreadId", "");
-        const currentThreadId = stringValue(fn.modelValue(model, "currentThreadId", scope));
-        const propModelOptions = optionsProp(node, "modelOptions");
-        const modelOptions = propModelOptions.length > 0 ? propModelOptions : textGenerationModelOptions(fn.modelValue(model, "models"));
-        const selectedModel = stringValue(fn.modelValue(model, "chat.modelId", scope));
+function PlaygroundChatComposer({
+    placeholder = "Ask anything",
+    rows = 3,
+    sendIcon = "heroArrowUp",
+    disabled = false,
+}: {
+    placeholder?: string;
+    rows?: number;
+    sendIcon?: string;
+    disabled?: boolean;
+}): React.ReactNode {
+        const store = usePlaygroundStore();
+        const client = store.getClient();
+        const state = usePlaygroundSelector(s => s);
+        const catalog = state.catalog;
+        const currentThreadId = state.activeThreadId;
+        const modelOptions = React.useMemo(() => textGenerationModelOptions(catalog), [catalog]);
+        const selectedModel = state.selectedModelId;
         const selectedModelOption = modelOptions.find(option => option.key === selectedModel);
-        const selectedCapabilities = modelCapabilities(model, selectedModel);
-        const imageGenerationModel = stringValue(fn.modelValue(model, "imageGenerationModel"));
-        const imageEditModel = stringValue(fn.modelValue(model, "imageEditModel"));
-        const transcriptionModel = stringValue(fn.modelValue(model, "transcriptionModel"));
-        const reasoningEfforts = modelReasoningEfforts(model, selectedModel);
-        const reasoningEffort = stringValue(fn.modelValue(model, "chat.reasoningEffort", scope));
+        const selectedCapabilities = modelCapabilities(catalog, selectedModel);
+        const imageGenerationModel = catalog?.imageGenerationModel ?? "";
+        const imageEditModel = catalog?.imageEditModel ?? "";
+        const transcriptionModel = catalog?.transcriptionModel ?? "";
+        const reasoningEfforts = React.useMemo(() => modelReasoningEfforts(catalog, selectedModel), [catalog, selectedModel]);
+        const reasoningEffort = state.selectedReasoningEffort;
         const selectedReasoningEffort = reasoningEfforts.find(option => option.key === reasoningEffort);
-        const [localDraft, setLocalDraft] = React.useState(() => stringValue(fn.modelValue(model, node.bindPath, scope)));
+        const workspace = state.activeThread?.workspace ?? emptyWorkspaceStatus(catalog?.providerId ?? "", state.draftWorkbenchId);
+        const [localDraft, setLocalDraft] = React.useState(() => store.getDraft(currentThreadId));
+        const previousThreadIdRef = React.useRef(currentThreadId);
+        React.useEffect(() => {
+            if (previousThreadIdRef.current !== currentThreadId) {
+                previousThreadIdRef.current = currentThreadId;
+                setLocalDraft(store.getDraft(currentThreadId));
+            }
+        }, [currentThreadId, store]);
         const value = localDraft;
-        const setValue = setLocalDraft;
+        const setValue = React.useCallback((next: string) => {
+            setLocalDraft(next);
+            store.setDraft(currentThreadId, next);
+        }, [currentThreadId, store]);
         const providerDomain = React.useContext(PlaygroundProviderDomainContext);
         const fileInputRef = React.useRef<HTMLInputElement | null>(null);
         const uploadCancelRef = React.useRef<Record<string, {cancelled: boolean; attachmentId: string | null}>>({});
@@ -460,24 +478,20 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
         const [dragActive, setDragActive] = React.useState(false);
         const [preparingWorkbench, setPreparingWorkbench] = React.useState(false);
         const canSend = !disabled && !preparingWorkbench && value.trim() !== "" && attachments.every(attachment => attachment.status === "uploaded");
-        const streaming = streamingThreadId !== "" && streamingThreadId === currentThreadId;
+        const streaming = currentThreadId !== "" && (Boolean(state.activeThread?.loading) || state.loadingThreadIds.includes(currentThreadId));
 
         const stop = () => {
-            if (!streaming) return;
-            fn.sendUiEvent("chatComposerStop", "click", {
-                kind: ValueKind.String,
-                string: currentThreadId,
-            });
+            if (!streaming || !client) return;
+            client.stopThread(currentThreadId);
         };
 
         const send = async () => {
-            if (!canSend) return;
+            if (!canSend || !client) return;
             const trimmedValue = value.trim();
-            const developmentMode = boolValue(fn.modelValue(model, "developmentMode"));
             const isSlashCommand = trimmedValue.startsWith("/");
             const slashCommand = isSlashCommand ? trimmedValue.split(/\s+/, 1)[0] : "";
             const isCompactionCommand = slashCommand === "/compact" || slashCommand === "/test-compaction" || slashCommand === "/test-compaction2";
-            if (isSlashCommand && !isCompactionCommand && slashCommand !== "/image" && slashCommand !== "/transcribe" && !developmentMode) {
+            if (isSlashCommand && !isCompactionCommand && slashCommand !== "/image" && slashCommand !== "/transcribe") {
                 sendFailureNotification(`Unknown command "${slashCommand}". Messages starting with "/" are reserved for commands.`);
                 return;
             }
@@ -492,31 +506,29 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
             }
             if (!isCompactionCommand) {
                 setPreparingWorkbench(true);
-                const ready = await prepareWorkbenchForThread(model, fn, currentThreadId);
+                const ready = await prepareWorkbenchForThread(workspace, state.workbenches, client, currentThreadId);
                 setPreparingWorkbench(false);
                 if (!ready) return;
             }
-            const sentAttachments = attachments.filter(attachment =>
-                attachment.kind === "text" || attachment.kind === "convertible" || attachment.attachmentId !== null);
-            fn.sendUiEvent(node.id, "click", {
-                kind: ValueKind.Object,
-                object: {
-                    prompt: {kind: ValueKind.String, string: value},
-                    attachments: {
-                        kind: ValueKind.List,
-                        list: sentAttachments.map(attachment => ({
-                            kind: ValueKind.Object,
-                            object: {
-                                kind: {kind: ValueKind.String, string: attachment.kind === "convertible" ? "text" : attachment.kind},
-                                attachmentId: {kind: ValueKind.String, string: attachment.attachmentId ?? ""},
-                                fileName: {kind: ValueKind.String, string: attachment.fileName},
-                                url: {kind: ValueKind.String, string: attachment.attachmentId === null || attachment.kind === "convertible" ? "" : playgroundAttachmentUrl(providerDomain, attachment.attachmentId)},
-                                text: {kind: ValueKind.String, string: attachment.text},
-                            },
-                        })),
-                    },
-                },
-            });
+            const sentAttachments: PlaygroundSendAttachment[] = attachments
+                .filter(attachment => attachment.kind === "text" || attachment.kind === "convertible" || attachment.attachmentId !== null)
+                .map(attachment => ({
+                    kind: attachment.kind === "convertible" ? "text" : attachment.kind,
+                    attachmentId: attachment.attachmentId ?? "",
+                    fileName: attachment.fileName,
+                    url: attachment.attachmentId === null || attachment.kind === "convertible" ? "" : playgroundAttachmentUrl(providerDomain, attachment.attachmentId),
+                    text: attachment.text,
+                }));
+            client.sendMessage(
+                currentThreadId,
+                state.activeThread?.workbenchId || state.draftWorkbenchId,
+                selectedModel,
+                reasoningEffort,
+                value,
+                "",
+                "",
+                sentAttachments,
+            );
             setValue("");
             setAttachments([]);
             uploadCancelRef.current = {};
@@ -526,8 +538,8 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
             const cancelState = uploadCancelRef.current[localId];
             if (cancelState) {
                 cancelState.cancelled = true;
-                if (cancelState.attachmentId) {
-                    void fn.invokeRpc("inferenceAttachmentDelete", {id: cancelState.attachmentId}, 30000).catch(doNothing);
+                if (cancelState.attachmentId && client) {
+                    void client.rpcDeleteAttachment(cancelState.attachmentId).catch(doNothing);
                 }
                 delete uploadCancelRef.current[localId];
             }
@@ -565,6 +577,11 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                 return;
             }
 
+            if (!client) {
+                sendFailureNotification("Not connected to the inference playground.");
+                return;
+            }
+
             const localId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
             const cancelState = {cancelled: false, attachmentId: null as string | null};
             uploadCancelRef.current[localId] = cancelState;
@@ -582,39 +599,37 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
             }]);
 
             try {
-                const created = await fn.invokeRpc("inferenceAttachmentCreate", {filename: file.name}, 30000) as Record<string, unknown>;
-                const attachmentId = typeof created.id === "string" ? created.id : "";
+                const attachmentId = await client.rpcCreateAttachment(file.name);
                 if (attachmentId === "") throw new Error("Attachment upload failed: missing id");
                 cancelState.attachmentId = attachmentId;
                 setAttachments(current => current.map(item => item.localId === localId ? {...item, attachmentId} : item));
 
                 if (cancelState.cancelled) {
-                    await fn.invokeRpc("inferenceAttachmentDelete", {id: attachmentId}, 30000);
+                    await client.rpcDeleteAttachment(attachmentId);
                     return;
                 }
 
                 const reader = new ChunkedFileReader(file);
                 while (!reader.isEof()) {
                     if (cancelState.cancelled) {
-                        await fn.invokeRpc("inferenceAttachmentDelete", {id: attachmentId}, 30000);
+                        await client.rpcDeleteAttachment(attachmentId);
                         return;
                     }
                     const chunk = new Uint8Array(await reader.readChunk(512 * 1024));
-                    await fn.invokeRpc("inferenceAttachmentAppend", {id: attachmentId, data: chunk}, 120000);
+                    await client.rpcAppendAttachmentChunk(attachmentId, chunk);
                     setAttachments(current => current.map(item => item.localId === localId ? {...item, uploadedBytes: reader.offset} : item));
                 }
 
                 if (cancelState.cancelled) {
-                    await fn.invokeRpc("inferenceAttachmentDelete", {id: attachmentId}, 30000);
+                    await client.rpcDeleteAttachment(attachmentId);
                     return;
                 }
                 if (kind === "convertible") {
                     setAttachments(current => current.map(item => item.localId === localId ? {...item, status: "converting", uploadedBytes: file.size} : item));
-                    const converted = await fn.invokeRpc("inferenceAttachmentConvertToMarkdown", {id: attachmentId}, 150000) as Record<string, unknown>;
-                    const markdownAttachmentId = typeof converted.id === "string" ? converted.id : "";
+                    const markdownAttachmentId = await client.rpcConvertAttachment(attachmentId);
                     if (markdownAttachmentId === "") throw new Error("Attachment conversion failed: missing markdown id");
                     if (cancelState.cancelled) {
-                        await fn.invokeRpc("inferenceAttachmentDelete", {id: attachmentId}, 30000);
+                        await client.rpcDeleteAttachment(attachmentId);
                         return;
                     }
                     const markdownUrl = playgroundAttachmentUrl(providerDomain, markdownAttachmentId);
@@ -694,14 +709,13 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                     placeholder={placeholder}
                     value={value}
                     onChange={(ev) => {
-                        const next = ev.currentTarget.value;
-                        setValue(next);
+                        setValue(ev.currentTarget.value);
                     }}
                     onKeyDown={(ev) => {
                         if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.nativeEvent.isComposing) {
                             ev.preventDefault();
                             ev.stopPropagation();
-                            send();
+                            void send();
                         }
                     }}
                     onPaste={onPaste}
@@ -732,12 +746,12 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                 {/^\/image(?:\s|$)/.test(value) ? (
                     <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
                         {attachments.some(attachment => attachment.kind === "image")
-                            ? `Edit image with ${playgroundModelTitle(model, imageEditModel) || "No image-edit default configured"}`
-                            : `Generate image with ${playgroundModelTitle(model, imageGenerationModel) || "No image default configured"}`}
+                            ? `Edit image with ${playgroundModelTitle(catalog, imageEditModel) || "No image-edit default configured"}`
+                            : `Generate image with ${playgroundModelTitle(catalog, imageGenerationModel) || "No image default configured"}`}
                     </div>
                 ) : null}
                 {/^\/transcribe(?:\s|$)/.test(value) ? <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
-                    Transcribe audio with {playgroundModelTitle(model, transcriptionModel) || "No transcription default configured"}
+                    Transcribe audio with {playgroundModelTitle(catalog, transcriptionModel) || "No transcription default configured"}
                 </div> : null}
                 {/^\/compact(?:\s|$)/.test(value.trimStart()) ? <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
                     Compact conversation history. Optional: add focus instructions after /compact
@@ -764,7 +778,7 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                         items={modelOptions}
                         keys={["key", "value"]}
                         selected={selectedModelOption}
-                        onSelect={(option) => fn.sendModelInput("chat.modelId", {kind: ValueKind.String, string: option.key}, "chat.modelId")}
+                        onSelect={(option) => store.setSelectedModel(option.key)}
                         dropdownWidth="340px"
                         dropdownVerticalGap={8}
                         elementHeight={42}
@@ -787,7 +801,7 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                         items={reasoningEfforts}
                         keys={["key", "value"]}
                         selected={selectedReasoningEffort}
-                        onSelect={option => fn.sendModelInput("chat.reasoningEffort", {kind: ValueKind.String, string: option.key}, "chat.reasoningEffort")}
+                        onSelect={option => store.setSelectedReasoningEffort(option.key)}
                         dropdownWidth="220px"
                         dropdownVerticalGap={8}
                         elementHeight={42}
@@ -809,7 +823,7 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                                     <Icon name="heroStop" size={18}/>
                                 </button>
                             ) : (
-                                <button type="button" disabled={!canSend} onClick={send}
+                                <button type="button" disabled={!canSend} onClick={() => void send()}
                                         className={ComposerActionButtonClass}>
                                     {preparingWorkbench
                                         ? <UcxSpinner size={16} color="currentColor"/>
@@ -825,32 +839,9 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
         );
 }
 
-type ThreadListItem = { id: string; title: string; updatedAt: number; runState?: string; workspaceJobId?: string; workbenchId?: string };
-
-type ChatMessagePart = {
-    kind: "text" | "thinking" | "image" | "video" | "audio" | "attachment" | "tool" | "transcript" | "workspace_file" | "compaction";
-    fileId?: string;
-    filePath?: string;
-    transcriptPath?: string;
-    transcriptUrl?: string;
-    transcriptionFormat?: string;
-    audioMilliseconds?: number;
-    imageId?: string;
-    imagePath?: string;
-    modelName?: string;
-    prompt?: string;
-    revisedPrompt?: string;
-    workspacePath?: string;
-    workspaceContainerPath?: string;
-    text: string;
-    summary: string;
-    body: string;
-    open: boolean;
-    fileName: string;
-    url: string;
-    toolName: string;
-    status: string;
-};
+type ThreadListItem = PlaygroundThreadSummary;
+type ChatMessagePart = PlaygroundMessagePart;
+type CompactionRecord = PlaygroundCompactionRecord;
 
 type ChatMessageListItem = {
     role: string;
@@ -876,19 +867,6 @@ type ChatMessageViewModel = {
     outputTokens: number;
     messageIndex: number;
     hidden: boolean;
-};
-
-type PlaygroundFrameProps = {
-    model: Record<string, Value>;
-    fn?: UcxFunctionRegistry;
-    ucxContent?: React.ReactNode;
-    connected: boolean;
-    mounted: boolean;
-    loadingSession?: boolean;
-    error?: string;
-    connectionStatus?: string;
-    noAllocation?: boolean;
-    noStorage?: boolean;
 };
 
 const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k => `
@@ -1106,11 +1084,8 @@ function MessageAttachmentCard({part}: {part: ChatMessagePart}): React.ReactNode
     </div>;
 }
 
-function playgroundRequestTranscription(fn: UcxFunctionRegistry, fileId: string, format: string): void {
-    fn.sendUiEvent("transcribeAttachment", "click", {kind: ValueKind.Object, object: {
-        fileId: {kind: ValueKind.String, string: fileId},
-        format: {kind: ValueKind.String, string: format},
-    }});
+function playgroundRequestTranscription(client: PlaygroundClient | null, threadId: string, fileId: string, format: string): void {
+    client?.transcribeAttachment(threadId, fileId, format);
 }
 
 async function playgroundFetchFile(url: string, signal?: AbortSignal): Promise<Blob> {
@@ -1137,7 +1112,7 @@ function playgroundAudioDuration(milliseconds: number): string {
     return minutes < 60 ? `${minutes}:${remainder}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${remainder}`;
 }
 
-function PlaygroundTranscriptPart({part, fn}: {part: ChatMessagePart; fn: UcxFunctionRegistry}): React.ReactNode {
+function PlaygroundTranscriptPart({part, threadId, client}: {part: ChatMessagePart; threadId: string; client: PlaygroundClient | null}): React.ReactNode {
     const canTranscribe = React.useContext(PlaygroundTranscriptionAvailableContext);
     const capabilities = React.useContext(PlaygroundTranscriptionCapabilitiesContext);
     const [open, setOpen] = React.useState(false);
@@ -1167,8 +1142,8 @@ function PlaygroundTranscriptPart({part, fn}: {part: ChatMessagePart; fn: UcxFun
             {part.url ? <Button type="button" m={0} color="secondaryMain" onClick={() => void playgroundDownloadFile(part.url, filename).catch(error => sendFailureNotification(error.message))}>Download</Button> : null}
             {part.transcriptUrl && part.transcriptionFormat !== "text" ? <Button type="button" m={0} color="secondaryMain" onClick={() => void playgroundDownloadFile(part.transcriptUrl!, filename.replace(/\.txt$/, ".json")).catch(error => sendFailureNotification(error.message))}>Download JSON</Button> : null}
             {canTranscribe && part.fileId ? <>
-                {capabilities.includes("SpeechToTextTimestamps") && part.transcriptionFormat !== "timestamps" && part.transcriptionFormat !== "speakers" ? <Button type="button" m={0} color="secondaryMain" onClick={() => playgroundRequestTranscription(fn, part.fileId!, "timestamps")}>Add timestamps</Button> : null}
-                {capabilities.includes("SpeechToTextSpeakerLabels") && part.transcriptionFormat !== "speakers" ? <Button type="button" m={0} color="secondaryMain" onClick={() => playgroundRequestTranscription(fn, part.fileId!, "speakers")}>Add speaker labels</Button> : null}
+                {capabilities.includes("SpeechToTextTimestamps") && part.transcriptionFormat !== "timestamps" && part.transcriptionFormat !== "speakers" ? <Button type="button" m={0} color="secondaryMain" onClick={() => playgroundRequestTranscription(client, threadId, part.fileId!, "timestamps")}>Add timestamps</Button> : null}
+                {capabilities.includes("SpeechToTextSpeakerLabels") && part.transcriptionFormat !== "speakers" ? <Button type="button" m={0} color="secondaryMain" onClick={() => playgroundRequestTranscription(client, threadId, part.fileId!, "speakers")}>Add speaker labels</Button> : null}
             </> : null}
         </div>
         {open ? error ? <p role="alert">{error}</p> : text === null ? <UcxSpinner/> : <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 420, overflowY: "auto", fontFamily: "inherit"}}>{text || "The ASR model returned no transcript text."}</pre> : null}
@@ -1179,7 +1154,7 @@ type ChatMessageNodeProps = {
     message: ChatMessageViewModel;
     modelOptions: PlaygroundOption[];
     currentModelId: string;
-    fn: UcxFunctionRegistry;
+    client: PlaygroundClient | null;
 };
 
 function ModelSelectorTrigger({option, modelName}: {option?: PlaygroundOption; modelName: string}): React.ReactNode {
@@ -1327,17 +1302,17 @@ function PlaygroundImagePart({part, inline = false, thumbnail = false}: {
 }): React.ReactNode {
     const access = React.useContext(PlaygroundImageAccessContext);
     const openImage = React.useContext(PlaygroundImageOpenContext);
-    const [source, setSource] = React.useState("");
+    const [fetchedSource, setFetchedSource] = React.useState("");
     const [failed, setFailed] = React.useState(false);
+    const source = part.url || fetchedSource;
     React.useEffect(() => {
-        setSource("");
         setFailed(false);
         if (part.url) {
-            setSource(part.url);
+            setFetchedSource("");
             return;
         }
-        if (!part.imagePath) return;
-        if (!access) return;
+        setFetchedSource("");
+        if (!part.imagePath || !access) return;
         const controller = new AbortController();
         let objectUrl = "";
         void fetch(`${access.connectTo}/images?path=${encodeURIComponent(part.imagePath)}`, {
@@ -1348,7 +1323,7 @@ function PlaygroundImagePart({part, inline = false, thumbnail = false}: {
             const blob = await response.blob();
             if (controller.signal.aborted) return;
             objectUrl = URL.createObjectURL(blob);
-            setSource(objectUrl);
+            setFetchedSource(objectUrl);
         }).catch(() => {
             if (!controller.signal.aborted) {
                 setFailed(true);
@@ -1432,19 +1407,40 @@ function playgroundImageKey(part: ChatMessagePart): string {
 
 const PlaygroundMarkdownImagePrefix = "#ucloud-image:";
 
-function playgroundMarkdownImagePart(imagePath: string, alt: string): ChatMessagePart {
+function playgroundEmptyMessagePart(overrides: Partial<ChatMessagePart> & {kind: ChatMessagePart["kind"]}): ChatMessagePart {
     return {
-        kind: "image",
-        imagePath,
-        fileName: alt || "Image",
         text: "",
         summary: "",
         body: "",
         open: false,
+        fileName: "",
         url: "",
         toolName: "",
         status: "",
+        imageId: "",
+        imagePath: "",
+        modelName: "",
+        prompt: "",
+        revisedPrompt: "",
+        fileId: "",
+        filePath: "",
+        transcriptPath: "",
+        transcriptUrl: "",
+        transcriptionFormat: "",
+        audioMilliseconds: 0,
+        workspacePath: "",
+        workspaceContainerPath: "",
+        workspaceMimeType: "",
+        ...overrides,
     };
+}
+
+function playgroundMarkdownImagePart(imagePath: string, alt: string): ChatMessagePart {
+    return playgroundEmptyMessagePart({
+        kind: "image",
+        imagePath,
+        fileName: alt || "Image",
+    });
 }
 
 function PlaygroundMarkdownImage({src, alt, parts}: {
@@ -1693,7 +1689,7 @@ function PlaygroundImageModal({images, activeKey, onClose, onSelect}: {
     </ReactModal>;
 }
 
-const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptions, currentModelId, fn}: ChatMessageNodeProps): React.ReactNode {
+const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptions, currentModelId, client}: ChatMessageNodeProps): React.ReactNode {
     if (message.hidden) return null;
 
     if (message.role === "user") {
@@ -1724,7 +1720,7 @@ const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptio
 
     return (
         <Flex flexDirection="column" gap="4px" width="100%" my={16}>
-            {renderMessageParts(message.parts, !responseFinished, fn)}
+            {renderMessageParts(message.parts, !responseFinished, message.threadId, client)}
             {!responseFinished ? null : (
                 <Flex className={ComposerActionButtonHoverClass} alignItems="center" gap="8px" color="textSecondary" fontSize="12px" flexWrap="wrap">
                     {message.content ? <CopyButton onClick={() => copyToClipboard(message.content)}/> : null}
@@ -1732,25 +1728,14 @@ const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptio
                         <IconButton
                             tooltip={message.directTranscription ? "Run transcription again" : "Generate again"}
                             icon="heroArrowPath"
-                            onClick={() => fn.sendUiEvent("regenerateChat", "click", {
-                                kind: ValueKind.Object,
-                                object: {
-                                    messageIndex: {kind: ValueKind.S64, s64: message.messageIndex},
-                                },
-                            })}
+                            onClick={() => client?.regenerateThread(message.threadId, "", message.messageIndex)}
                         />
                     ) : (
                         <RichSelect<PlaygroundOption, keyof PlaygroundOption>
                             items={modelOptions}
                             keys={["key", "value"]}
                             selected={selectedModelOption}
-                            onSelect={(option) => fn.sendUiEvent("regenerateChat", "click", {
-                                kind: ValueKind.Object,
-                                object: {
-                                    modelId: {kind: ValueKind.String, string: option.key},
-                                    messageIndex: {kind: ValueKind.S64, s64: message.messageIndex},
-                                },
-                            })}
+                            onSelect={(option) => client?.regenerateThread(message.threadId, option.key, message.messageIndex)}
                             dropdownWidth="340px"
                             dropdownVerticalGap={8}
                             elementHeight={42}
@@ -1803,8 +1788,8 @@ const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptio
 }, areChatMessageNodePropsEqual);
 
 function areChatMessageNodePropsEqual(prev: ChatMessageNodeProps, next: ChatMessageNodeProps): boolean {
-    if (prev.message === next.message) return prev.fn === next.fn;
-    if (prev.fn !== next.fn || !chatMessageViewModelEqual(prev.message, next.message)) return false;
+    if (prev.message === next.message) return prev.client === next.client;
+    if (prev.client !== next.client || !chatMessageViewModelEqual(prev.message, next.message)) return false;
     if (prev.message.role === "user" && next.message.role === "user") return true;
     if (!playgroundOptionsEqual(prev.modelOptions, next.modelOptions)) return false;
     if (prev.message.modelName !== "" && next.message.modelName !== "") return true;
@@ -1847,13 +1832,19 @@ const StreamingMarkdownPart = React.memo(function StreamingMarkdownPart({text, s
     streaming: boolean;
     parts: ChatMessagePart[];
 }): React.ReactNode {
+    const partsRef = React.useRef(parts);
+    partsRef.current = parts;
     const image = React.useCallback((src: string, alt: string) => (
-        <PlaygroundMarkdownImage src={src} alt={alt} parts={parts}/>
-    ), [parts]);
+        <PlaygroundMarkdownImage src={src} alt={alt} parts={partsRef.current}/>
+    ), []);
     if (!streaming) return <MarkdownDocument text={text} image={image}/>;
 
     const stableText = stableStreamingMarkdownPrefix(text);
     return <MarkdownDocument text={stableText} image={image}/>;
+}, (prev, next) => {
+    if (prev.text !== next.text || prev.streaming !== next.streaming) return false;
+    if (!next.text.includes(PlaygroundMarkdownImagePrefix)) return true;
+    return prev.parts === next.parts;
 });
 
 const ToolDisplayNames: Record<string, string> = {
@@ -1896,7 +1887,7 @@ const ToolIcons: Record<string, IconName> = {
     workbench_start: "heroServer",
 };
 
-function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, fn: UcxFunctionRegistry): React.ReactNode[] {
+function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, threadId: string, client: PlaygroundClient | null): React.ReactNode[] {
     const result: React.ReactNode[] = [];
     const attachments: ChatMessagePart[] = [];
     if (parts.length === 0) {
@@ -1911,7 +1902,7 @@ function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, fn: Uc
     for (let index = 0; index < parts.length;) {
         const part = parts[index];
         if (part.kind === "transcript") {
-            result.push(<PlaygroundTranscriptPart key={part.transcriptPath || index} part={part} fn={fn}/>);
+            result.push(<PlaygroundTranscriptPart key={part.transcriptPath || index} part={part} threadId={threadId} client={client}/>);
             index++;
             continue;
         }
@@ -2818,27 +2809,29 @@ function isEscaped(text: string, idx: number): boolean {
 }
 
 function ThreadListNode({
-    node,
-    model,
-    fn,
     connected,
     connectionStatus,
+    onOpenThread,
     onNewThreadInWorkbench,
-}: Pick<UcxRenderContext, "node" | "model" | "fn"> & {
+}: {
     connected: boolean;
     connectionStatus: string;
+    onOpenThread: (threadId: string) => void;
     onNewThreadInWorkbench?: (workbenchId: string) => void;
 }): React.ReactNode {
+    const store = usePlaygroundStore();
+    const client = store.getClient();
+    const state = usePlaygroundSelector(s => s);
     const [operations, setOperations] = React.useState<
         Operation<ThreadListItem>[]
     >([]);
     const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(() => new Set());
     const openOperationsRef = React.useRef<(left: number, top: number) => void>(doNothing);
-    const threads = threadListValue(fn.modelValue(model, node.bindPath));
-    const currentThreadId = stringValue(fn.modelValue(model, "currentThreadId"));
-    const loadingThreadIds = stringListValue(fn.modelValue(model, "loadingThreadIds"));
-    const workbenches = workbenchesFromModel(model, fn);
-    const workspace = workspaceStatusFromModel(model, fn);
+    const threads = state.threads;
+    const currentThreadId = state.activeThreadId;
+    const loadingThreadIds = state.loadingThreadIds;
+    const workbenches = state.workbenches;
+    const workspace = state.activeThread?.workspace ?? emptyWorkspaceStatus(state.catalog?.providerId ?? "", state.draftWorkbenchId);
 
     const threadOperations = React.useCallback(
         (thread: ThreadListItem): Operation<ThreadListItem>[] => [
@@ -2855,15 +2848,8 @@ function ThreadListNode({
                             validator: (value) => value.trim() !== "",
                             validationFailureMessage: "Thread title cannot be empty",
                         });
-                        fn.sendUiEvent("renameThreadFromMenu", "click", {
-                            kind: ValueKind.Object,
-                            object: {
-                                id: {kind: ValueKind.String, string: thread.id},
-                                title: {kind: ValueKind.String, string: result.result},
-                            },
-                        });
+                        client?.renameThread(thread.id, result.result);
                     } catch {
-                        // Dialog cancelled.
                     }
                 },
             },
@@ -2875,14 +2861,10 @@ function ThreadListNode({
                 confirmationText: "Are you sure you want to delete this thread?",
                 confirmationButtonText: "Delete",
                 enabled: () => true,
-                onClick: () =>
-                    fn.sendUiEvent("deleteThread", "click", {
-                        kind: ValueKind.String,
-                        string: thread.id,
-                    }),
+                onClick: () => client?.deleteThread(thread.id),
             },
         ],
-        [fn]
+        [client]
     );
 
     const workbenchNames = new Map(workbenches.map(workbench => [workbench.id, workbench]));
@@ -2939,6 +2921,17 @@ function ThreadListNode({
         });
     }, [activeGroupKey]);
 
+    const fallbackRow: ThreadListItem = threads[0] ?? {
+        id: "",
+        title: "",
+        updatedAt: 0,
+        workbenchId: "",
+        workspaceJobId: "",
+        runState: "",
+        loading: false,
+        hasPendingApproval: false,
+    };
+
     return (
         <Box
             className={ThreadListClass}
@@ -2980,8 +2973,9 @@ function ThreadListNode({
                                 </span> : null}
                             </button>
                             {group.workbenchId !== "" ? <WorkspaceSwitcher
-                                model={model}
-                                fn={fn}
+                                liveWorkspace={workspace}
+                                workbenches={workbenches}
+                                client={client}
                                 connected={connected}
                                 connectionStatus={connectionStatus}
                                 threadId={currentThreadId}
@@ -3028,12 +3022,7 @@ function ThreadListNode({
                                         >
                                             <button
                                                 type="button"
-                                                onClick={() =>
-                                                    fn.sendUiEvent("openThread", "click", {
-                                                        kind: ValueKind.String,
-                                                        string: thread.id,
-                                                    })
-                                                }
+                                                onClick={() => onOpenThread(thread.id)}
                                                 style={{
                                                     display: "flex",
                                                     alignItems: "center",
@@ -3051,8 +3040,8 @@ function ThreadListNode({
                                                     textOverflow: "ellipsis",
                                                 }}
                                             >
-                                                {loadingThreadIds.includes(thread.id) || thread.runState === "running" ? <UcxSpinner size={14}/> : thread.runState === "awaiting_approval" ? <span title="Waiting for approval" style={{width: 8, height: 8, borderRadius: "50%", background: "var(--warningMain)", flexShrink: 0}}/> : null}
-                                                <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis"}}>{thread.title}</span>
+                                                {loadingThreadIds.includes(thread.id) || thread.loading || thread.runState === "running" ? <UcxSpinner size={14}/> : thread.runState === "awaiting_approval" || thread.hasPendingApproval ? <span title="Waiting for approval" style={{width: 8, height: 8, borderRadius: "50%", background: "var(--warningMain)", flexShrink: 0}}/> : null}
+                                                <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis"}}>{thread.title || "New thread"}</span>
                                             </button>
                                             {threadActive ? (
                                                 <button
@@ -3097,7 +3086,7 @@ function ThreadListNode({
                 openFnRef={openOperationsRef}
                 selected={[]}
                 extra={undefined}
-                row={threads[0] ?? {id: "", title: ""}}
+                row={fallbackRow}
                 hidden
                 location="IN_ROW"
             />
@@ -3105,32 +3094,42 @@ function ThreadListNode({
     );
 }
 
-function PlaygroundFrame({model, fn, ucxContent, connected, mounted, loadingSession = false, error = "", noAllocation = false, noStorage = false}: PlaygroundFrameProps): React.ReactNode {
-    const connectionStatus = loadingSession || !mounted ? "Connecting..." : !connected ? "Reconnecting..." : error !== "" ? "Connection issue" : "Connected";
-    const disabledReason = noStorage
+function PlaygroundFrame({onOpenThread}: {onOpenThread: (threadId: string) => void}): React.ReactNode {
+    const connection = usePlaygroundSelector(s => s.connection);
+    const connected = connection.connected && connection.ready && connection.error === "";
+    const connectionStatus = connection.loadingSession || !connection.ready
+        ? "Connecting..."
+        : !connection.connected
+            ? "Reconnecting..."
+            : connection.error !== ""
+                ? "Connection issue"
+                : "Connected";
+    const disabledReason = connection.noStorage
         ? "Storage resources are required to use the AI platform"
-        : noAllocation ? "You need to apply for resources before you can use the chat" : "";
+        : connection.noAllocation ? "You need to apply for resources before you can use the chat" : "";
 
     return (
         <MainContainer
             main={
                 <div className={`${PlaygroundThemeClass} ${PlaygroundWorkspaceClass}`} style={{display: "flex", flexDirection: "column", gap: 8, minHeight: 0}}>
-                    {ucxContent ? <div style={{display: "none"}}>{ucxContent}</div> : null}
                     <TabbedCard
                         style={{flex: 1, minHeight: 0, overflow: "hidden"}}
                         rightControls={<>
-                            <DeveloperModeToggle model={model} fn={fn} connected={connected && mounted}/>
+                            {connection.showReconnecting ? (
+                                <Flex style={{alignItems: "center", marginRight: 16}}>
+                                    <ConnectionStatusIndicator connected={false} text="Reconnecting..."/>
+                                </Flex>
+                            ) : null}
                             <ProjectSwitcher/>
                         </>}
                     >
                         <TabbedCardTab name="Chat" icon="heroChatBubbleLeftRight">
                             <PlaygroundWorkspace
-                                model={model}
-                                fn={fn}
-                                connected={connected && mounted && error === ""}
+                                connected={connected}
                                 connectionStatus={connectionStatus}
                                 disabledReason={disabledReason}
-                                disabledReasonIsStorage={noStorage}
+                                disabledReasonIsStorage={connection.noStorage}
+                                onOpenThread={onOpenThread}
                             />
                         </TabbedCardTab>
                     </TabbedCard>
@@ -3140,36 +3139,23 @@ function PlaygroundFrame({model, fn, ucxContent, connected, mounted, loadingSess
     );
 }
 
-function DeveloperModeToggle({model, fn, connected}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean}): React.ReactNode {
-    const developer = boolValue(fn?.modelValue(model, "developer") ?? model.developer);
-    return <Flex style={{alignItems: "center", gap: 8, marginRight: 16}} className={ResponsiveHide}>
-        <span style={{fontWeight: 600, userSelect: "none"}}>Developer</span>
-        <Toggle height={18} checked={developer} onChange={() => connected && fn?.sendModelInput("developer", {kind: ValueKind.Bool, bool: !developer}, "developerMode")}/>
-    </Flex>;
-}
-
-function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledReason = "", disabledReasonIsStorage = false}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; connectionStatus: string; disabledReason?: string; disabledReasonIsStorage?: boolean}): React.ReactNode {
-    const developer = boolValue(fn?.modelValue(model, "developer") ?? model.developer);
+function PlaygroundWorkspace({
+    connected,
+    connectionStatus,
+    disabledReason = "",
+    disabledReasonIsStorage = false,
+    onOpenThread,
+}: {
+    connected: boolean;
+    connectionStatus: string;
+    disabledReason?: string;
+    disabledReasonIsStorage?: boolean;
+    onOpenThread: (threadId: string) => void;
+}): React.ReactNode {
+    const store = usePlaygroundStore();
+    const client = store.getClient();
+    const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
     const [showThreads, setShowThreads] = React.useState(false);
-    const threads = threadListValue(fn?.modelValue(model, "threads") ?? model.threads);
-    const currentThreadId = stringValue(fn?.modelValue(model, "currentThreadId") ?? model.currentThreadId);
-    const pendingNewThreadRef = React.useRef<Set<string> | null>(null);
-
-    React.useEffect(() => {
-        const previousThreadIds = pendingNewThreadRef.current;
-        if (!previousThreadIds) return;
-
-        const createdThread = threads.find(thread => !previousThreadIds.has(thread.id));
-        if (!createdThread) return;
-
-        pendingNewThreadRef.current = null;
-        if (createdThread.id !== currentThreadId) {
-            fn?.sendUiEvent("openThread", "click", {
-                kind: ValueKind.String,
-                string: createdThread.id,
-            });
-        }
-    }, [currentThreadId, fn, threads]);
 
     React.useEffect(() => {
         function onResize() {
@@ -3185,7 +3171,7 @@ function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledRe
 
         const routerWrapper = document.querySelector("[data-component='main']");
         if (routerWrapper) {
-            routerWrapper.addEventListener("click", closeThreads)
+            routerWrapper.addEventListener("click", closeThreads);
         }
 
         window.addEventListener("resize", onResize);
@@ -3193,7 +3179,7 @@ function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledRe
             window.removeEventListener("resize", onResize);
             const routerWrapper = document.querySelector("[data-component='router-wrapper']");
             if (routerWrapper) { routerWrapper.removeEventListener("click", closeThreads); }
-        }
+        };
     }, []);
 
     React.useEffect(() => {
@@ -3201,34 +3187,29 @@ function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledRe
     }, [currentThreadId]);
 
     const newThread = () => {
-        if (!connected || !fn) return;
-        pendingNewThreadRef.current = new Set(threads.map(thread => thread.id));
-        fn.sendUiEvent("newThread", "click");
+        if (!connected || !client) return;
+        client.createThread("");
     };
     const newThreadInWorkbench = (workbenchId: string) => {
-        if (!connected || !fn) return;
-        pendingNewThreadRef.current = new Set(threads.map(thread => thread.id));
-        fn.sendUiEvent("newThreadInWorkbench", "click", {
-            kind: ValueKind.String,
-            string: workbenchId,
-        });
+        if (!connected || !client) return;
+        client.createThread(workbenchId);
     };
-    const footer = <>
-        <ContextWindowIndicator model={model} fn={fn}/>
-        {developer ? <ConnectionStatusIndicator connected={connected} text={connectionStatus}/> : null}
-    </>;
+    const footer = <ContextWindowIndicator/>;
 
     return (
         <div className="playground-body">
             <div className="playground-main">
-                <PlaygroundConversation model={model} fn={fn} connected={connected} disabledReason={disabledReason} disabledReasonIsStorage={disabledReasonIsStorage}/>
+                <PlaygroundConversation connected={connected} disabledReason={disabledReason} disabledReasonIsStorage={disabledReasonIsStorage}/>
             </div>
             <div className="playground-sidebar" onClick={stopPropagation} data-open={showThreads}>
-                {developer ? (
-                    <PlaygroundDeveloperSidebar model={model} fn={fn} connected={connected} footer={footer}/>
-                ) : (
-                    <PlaygroundThreadSidebar model={model} fn={fn} connected={connected} connectionStatus={connectionStatus} footer={footer} onNewThread={newThread} onNewThreadInWorkbench={newThreadInWorkbench}/>
-                )}
+                <PlaygroundThreadSidebar
+                    connected={connected}
+                    connectionStatus={connectionStatus}
+                    footer={footer}
+                    onOpenThread={onOpenThread}
+                    onNewThread={newThread}
+                    onNewThreadInWorkbench={newThreadInWorkbench}
+                />
             </div>
             <div className="threads-popover-toggle" data-open={showThreads} onClick={e => {
                 e.stopPropagation();
@@ -3257,13 +3238,13 @@ function ConnectionStatusIndicator({connected, text, compact = false}: {connecte
     </div>;
 }
 
-function ContextWindowIndicator({model, fn}: {model: Record<string, Value>; fn?: UcxFunctionRegistry}): React.ReactNode {
-    const input = numberValue(fn?.modelValue(model, "chat.usage.lastQuery.input") ?? model["chat.usage.lastQuery.input"]);
-    const cachedInput = numberValue(fn?.modelValue(model, "chat.usage.lastQuery.cachedInput") ?? model["chat.usage.lastQuery.cachedInput"]);
-    const output = numberValue(fn?.modelValue(model, "chat.usage.lastQuery.output") ?? model["chat.usage.lastQuery.output"]);
-    const contextTokens = input + cachedInput + output;
-    const modelId = stringValue(fn?.modelValue(model, "chat.modelId") ?? model["chat.modelId"]);
-    const contextWindow = modelContextWindow(model, modelId);
+function ContextWindowIndicator(): React.ReactNode {
+    const activeThread = usePlaygroundSelector(s => s.activeThread);
+    const modelId = usePlaygroundSelector(s => s.selectedModelId);
+    const catalog = usePlaygroundSelector(s => s.catalog);
+    const lastQuery = activeThread?.lastQuery;
+    const contextTokens = (lastQuery?.input ?? 0) + (lastQuery?.cachedInput ?? 0) + (lastQuery?.output ?? 0);
+    const contextWindow = modelContextWindow(catalog, modelId);
     const percent = contextWindow > 0 ? Math.round((contextTokens / contextWindow) * 100) : null;
 
     if (contextTokens <= 0 && percent === null) return null;
@@ -3282,32 +3263,24 @@ function ContextWindowIndicator({model, fn}: {model: Record<string, Value>; fn?:
             {percent === null ? null : <span>{percent}% used</span>}
         </div>
     </div>;
-
 }
 
-function PlaygroundConversation({model, fn, connected, disabledReason = "", disabledReasonIsStorage = false}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; disabledReason?: string; disabledReasonIsStorage?: boolean}): React.ReactNode {
-    const messagesValue = fn?.modelValue(model, "chat.messages") ?? model["chat.messages"];
-    const messageItems = messagesValue?.kind === ValueKind.List ? messagesValue.list : [];
-    const streamingValue = fn?.modelValue(model, "chat.streamingMessages") ?? model["chat.streamingMessages"];
-    const streamingItems = streamingValue?.kind === ValueKind.List ? streamingValue.list : [];
-    const streamingThreadId = stringValue(fn?.modelValue(model, "chat.streamingThreadId") ?? model["chat.streamingThreadId"]);
-    const loading = boolValue(fn?.modelValue(model, "chat.loading") ?? model["chat.loading"]);
-    const compacting = boolValue(fn?.modelValue(model, "chat.compacting") ?? model["chat.compacting"]);
-    const compactionStatus = stringValue(fn?.modelValue(model, "chat.compactionStatus") ?? model["chat.compactionStatus"]);
-    const compactionsValue = fn?.modelValue(model, "chat.compactions") ?? model["chat.compactions"];
-    const compactions = React.useMemo(() => compactionRecordsFromValue(compactionsValue), [compactionsValue]);
-    const developer = boolValue(fn?.modelValue(model, "developer") ?? model.developer);
-    const currentThreadId = stringValue(fn?.modelValue(model, "currentThreadId") ?? model.currentThreadId);
-    const modelsValue = fn?.modelValue(model, "models") ?? model.models;
-    const modelOptions = React.useMemo(() => textGenerationModelOptions(modelsValue), [modelsValue]);
-    const currentModelId = stringValue(fn?.modelValue(model, "chat.modelId") ?? model["chat.modelId"]);
+function PlaygroundConversation({connected, disabledReason = "", disabledReasonIsStorage = false}: {connected: boolean; disabledReason?: string; disabledReasonIsStorage?: boolean}): React.ReactNode {
+    const store = usePlaygroundStore();
+    const client = store.getClient();
+    const state = usePlaygroundSelector(s => s);
+    const activeThread = state.activeThread;
+    const currentThreadId = state.activeThreadId;
+    const loading = Boolean(activeThread?.loading) || (currentThreadId !== "" && state.loadingThreadIds.includes(currentThreadId));
+    const compacting = Boolean(activeThread?.compacting);
+    const compactionStatus = activeThread?.compactionStatus ?? "";
+    const compactions = activeThread?.compactions ?? EMPTY_COMPACTIONS;
+    const catalog = state.catalog;
+    const modelOptions = React.useMemo(() => textGenerationModelOptions(catalog), [catalog]);
+    const currentModelId = state.selectedModelId;
     const messages = React.useMemo(
-        () => buildChatMessageViewModels(
-            messageItems,
-            currentThreadId,
-            streamingThreadId === currentThreadId ? streamingItems : undefined,
-        ),
-        [currentThreadId, messagesValue, streamingThreadId, streamingValue],
+        () => buildChatMessageViewModels(activeThread?.messages ?? [], currentThreadId),
+        [activeThread?.messages, currentThreadId],
     );
     const [activeImageKey, setActiveImageKey] = React.useState<string | null>(null);
     const threadImages = React.useMemo(() => {
@@ -3341,9 +3314,9 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
     React.useEffect(() => {
         setActiveImageKey(null);
     }, [currentThreadId]);
-    const permissionValue = fn?.modelValue(model, "chat.internetPermission") ?? model["chat.internetPermission"];
-    const permission = permissionValue?.kind === ValueKind.Object ? permissionValue.object : null;
-    const pendingApproval = pendingApprovalFromModel(model, fn);
+    const permission = activeThread?.internetPermission ?? null;
+    const pendingApproval = activeThread?.pendingApproval ?? null;
+    const workspace = activeThread?.workspace ?? emptyWorkspaceStatus(catalog?.providerId ?? "", state.draftWorkbenchId);
     const latestMessage = messages[messages.length - 1];
     const latestMessageScrollKey = latestMessage ? chatMessageScrollKey(latestMessage) : "";
     const containerRef = React.useRef<HTMLDivElement | null>(null);
@@ -3380,24 +3353,11 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
         return () => observer.disconnect();
     }, []);
 
-    const composerNode = React.useMemo<UiNode>(() => ({
-        id: "chatComposer",
-        component: "inference_chat_composer",
-        bindPath: "chat.prompt",
-        optimistic: true,
-        children: [],
-        props: {
-            placeholder: {kind: ValueKind.String, string: "Ask anything"},
-            rows: {kind: ValueKind.S64, s64: 3},
-            sendIcon: {kind: ValueKind.String, string: "heroArrowUp"},
-            disabled: {kind: ValueKind.Bool, bool: !connected || loading},
-            streamingThreadId: {kind: ValueKind.String, string: streamingThreadId === currentThreadId ? currentThreadId : ""},
-        },
-    }), [connected, loading, streamingThreadId, currentThreadId]);
+    const transcriptionModel = catalog?.transcriptionModel ?? "";
 
     return (
-        <PlaygroundTranscriptionAvailableContext.Provider value={connected && !loading && !developer && stringValue(fn?.modelValue(model, "transcriptionModel") ?? model.transcriptionModel) !== ""}>
-        <PlaygroundTranscriptionCapabilitiesContext.Provider value={modelCapabilities(model, stringValue(fn?.modelValue(model, "transcriptionModel") ?? model.transcriptionModel))}>
+        <PlaygroundTranscriptionAvailableContext.Provider value={connected && !loading && transcriptionModel !== ""}>
+        <PlaygroundTranscriptionCapabilitiesContext.Provider value={modelCapabilities(catalog, transcriptionModel)}>
         <PlaygroundImageOpenContext.Provider value={openImage}>
         <PlaygroundThreadImagesContext.Provider value={threadImagesByPath}>
             <div
@@ -3426,9 +3386,7 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
                                     compIdx++;
                                 }
                             }
-                            if (fn) {
-                                nodes.push(<ChatMessageNode key={message.key} message={message} modelOptions={modelOptions} currentModelId={currentModelId} fn={fn}/>);
-                            }
+                            nodes.push(<ChatMessageNode key={message.key} message={message} modelOptions={modelOptions} currentModelId={currentModelId} client={client}/>);
                         }
                         while (compIdx < compactions.length) {
                             nodes.push(<PlaygroundCompactionDivider key={`compaction-tail-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
@@ -3436,8 +3394,8 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
                         }
                         return nodes;
                     })()}
-                    {pendingApproval.active && fn ? <PendingApprovalCard fn={fn} model={model} approval={pendingApproval}/> : null}
-                    {permission && boolValue(permission.active) && !pendingApproval.active && fn ? <InternetPermissionCard fn={fn} threadId={stringValue(permission.threadId)} url={stringValue(permission.url)}/> : null}
+                    {pendingApproval?.active && client ? <PendingApprovalCard client={client} workspace={workspace} workbenches={state.workbenches} approval={pendingApproval}/> : null}
+                    {permission?.active && !pendingApproval?.active && client ? <InternetPermissionCard client={client} threadId={permission.threadId || currentThreadId} url={permission.url}/> : null}
                 </div>
             </div>
             {compacting || compactionStatus !== "" ? (
@@ -3454,13 +3412,16 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
                     <span>{compactionStatus || "Compacting conversation..."}</span>
                 </div>
             ) : null}
-            {fn && !developer ? playgroundComponents.inference_chat_composer({
-                node: composerNode,
-                model,
-                fn,
-                components: playgroundComponents,
-                renderChildren: () => [],
-            }) : <DisabledComposerPlaceholder disabledReason={developer ? "You cannot send messages in developer mode" : disabledReason}/>}
+            {disabledReason === "" ? (
+                <PlaygroundChatComposer
+                    placeholder="Ask anything"
+                    rows={3}
+                    sendIcon="heroArrowUp"
+                    disabled={!connected || loading}
+                />
+            ) : (
+                <DisabledComposerPlaceholder disabledReason={disabledReason}/>
+            )}
             <PlaygroundImageModal
                 images={threadImages}
                 activeKey={activeImageKey}
@@ -3476,37 +3437,6 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
 
 function playgroundConversationIsAtBottom(el: HTMLElement): boolean {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= PLAYGROUND_SCROLL_BOTTOM_THRESHOLD;
-}
-
-type CompactionRecord = {
-    cutMessageIndex: number;
-    summary: string;
-    trigger: string;
-    createdAt: string;
-    tokensBefore: number;
-    tokensAfter: number;
-    usedPrecompaction: boolean;
-};
-
-function compactionRecordsFromValue(value: Value | undefined): CompactionRecord[] {
-    if (!value || value.kind !== ValueKind.List) return [];
-    const records: CompactionRecord[] = [];
-    for (const item of value.list) {
-        if (item.kind !== ValueKind.Object) continue;
-        const summary = stringValue(item.object.summary);
-        if (summary === "") continue;
-        records.push({
-            cutMessageIndex: numberValue(item.object.cutMessageIndex),
-            summary,
-            trigger: stringValue(item.object.trigger),
-            createdAt: stringValue(item.object.createdAt),
-            tokensBefore: numberValue(item.object.tokensBefore),
-            tokensAfter: numberValue(item.object.tokensAfter),
-            usedPrecompaction: boolValue(item.object.usedPrecompaction),
-        });
-    }
-    records.sort((a, b) => a.cutMessageIndex - b.cutMessageIndex);
-    return records;
 }
 
 function PlaygroundCompactionPill({label, summary}: {label: string; summary: string}): React.ReactNode {
@@ -3604,15 +3534,9 @@ function DisabledComposerPlaceholder({disabledReason = ""}: {disabledReason?: st
     </Box>;
 }
 
-function InternetPermissionCard({fn, threadId, url}: {fn: UcxFunctionRegistry; threadId: string; url: string}): React.ReactNode {
+function InternetPermissionCard({client, threadId, url}: {client: PlaygroundClient; threadId: string; url: string}): React.ReactNode {
     const respond = (granted: boolean) => {
-        fn.sendUiEvent("internetPermissionResponse", "click", {
-            kind: ValueKind.Object,
-            object: {
-                granted: {kind: ValueKind.Bool, bool: granted},
-                threadId: {kind: ValueKind.String, string: threadId},
-            },
-        });
+        client.respondInternet(threadId, granted);
     };
 
     return <div style={{
@@ -3659,22 +3583,35 @@ function NoAllocationNotice({reason, storage = false}: {reason: string; storage?
     </Flex>;
 }
 
-function PlaygroundThreadSidebar({model, fn, connected, connectionStatus, footer, onNewThread, onNewThreadInWorkbench}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; connectionStatus: string; footer: React.ReactNode; onNewThread: () => void; onNewThreadInWorkbench: (workbenchId: string) => void}): React.ReactNode {
-    const node = React.useMemo<UiNode>(() => ({
-        id: "threadList",
-        component: "inference_thread_list",
-        bindPath: "threads",
-        optimistic: false,
-        props: {},
-        children: [],
-    }), []);
-    const currentThreadId = stringValue(fn?.modelValue(model, "currentThreadId") ?? model.currentThreadId);
+function PlaygroundThreadSidebar({
+    connected,
+    connectionStatus,
+    footer,
+    onOpenThread,
+    onNewThread,
+    onNewThreadInWorkbench,
+}: {
+    connected: boolean;
+    connectionStatus: string;
+    footer: React.ReactNode;
+    onOpenThread: (threadId: string) => void;
+    onNewThread: () => void;
+    onNewThreadInWorkbench: (workbenchId: string) => void;
+}): React.ReactNode {
+    const store = usePlaygroundStore();
+    const client = store.getClient();
+    const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
+    const activeThread = usePlaygroundSelector(s => s.activeThread);
+    const catalog = usePlaygroundSelector(s => s.catalog);
+    const draftWorkbenchId = usePlaygroundSelector(s => s.draftWorkbenchId);
+    const ready = usePlaygroundSelector(s => s.connection.ready);
+    const workspace = activeThread?.workspace ?? emptyWorkspaceStatus(catalog?.providerId ?? "", draftWorkbenchId);
 
     const header = <div className="playground-thread-header">
         <div className="playground-thread-actions">
             <Button
                 type="button"
-                disabled={!connected || !fn}
+                disabled={!connected || !client}
                 onClick={onNewThread}
                 color={"secondaryMain"}
                 width="100%"
@@ -3682,132 +3619,134 @@ function PlaygroundThreadSidebar({model, fn, connected, connectionStatus, footer
                 <Icon name="heroPlus" size={16} mr={8}/>
                 New thread
             </Button>
-            <NewWorkbenchButton model={model} fn={fn} threadId={currentThreadId} disabled={!connected}/>
+            <NewWorkbenchButton workspace={workspace} client={client} threadId={currentThreadId} disabled={!connected}/>
         </div>
     </div>;
 
-return <PlaygroundSidebarShell header={header} footer={<>
+    return <PlaygroundSidebarShell header={header} footer={<>
         {footer}
     </>}>
-        {fn ? <ThreadListNode node={node} model={model} fn={fn} connected={connected} connectionStatus={connectionStatus} onNewThreadInWorkbench={onNewThreadInWorkbench}/> : <Text color="textSecondary">Loading...</Text>}
+        {ready ? (
+            <ThreadListNode
+                connected={connected}
+                connectionStatus={connectionStatus}
+                onOpenThread={onOpenThread}
+                onNewThreadInWorkbench={onNewThreadInWorkbench}
+            />
+        ) : (
+            <Text color="textSecondary">Loading...</Text>
+        )}
     </PlaygroundSidebarShell>;
 }
 
-const ResponsiveHide = injectStyle("responsive-hide", cl => `
-    @media screen and (max-width: 900px) {
-        ${cl} {
-            display: none;
-        }
-    }
-`);
+function PlaygroundContexts({onOpenThread}: {onOpenThread: (threadId: string) => void}): React.ReactNode {
+    const connection = usePlaygroundSelector(s => s.connection);
+    const imageAccess = React.useMemo<PlaygroundSession | null>(() => {
+        if (!connection.connectTo || !connection.sessionToken) return null;
+        return {connectTo: connection.connectTo, sessionToken: connection.sessionToken};
+    }, [connection.connectTo, connection.sessionToken]);
 
-function PlaygroundDeveloperSidebar({model, fn, connected, footer}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; footer: React.ReactNode}): React.ReactNode {
-    return <PlaygroundSidebarShell footer={footer}>
-        <Section title="Settings" defaultOpen>
-            <SettingToggle label="Streaming" path="chat.streaming" model={model} fn={fn} connected={connected}/>
-            <SettingSlider label="Max completion tokens" path="chat.maxCompletionTokens" min={1} max={1024 * 256} step={1024} model={model} fn={fn} connected={connected} integer/>
-            <SettingSlider label="Temperature" path="chat.temperature" min={0} max={2} step={0.1} model={model} fn={fn} connected={connected}/>
-            <SettingSlider label="Top P" path="chat.topP" min={0} max={1} step={0.1} model={model} fn={fn} connected={connected}/>
-            <SettingTextArea label="System prompt" path="chat.systemPrompt" model={model} fn={fn} connected={connected}/>
-        </Section>
-        <Section title="Advanced settings">
-            <SettingSlider label="Presence penalty" path="chat.presencePenalty" min={-2} max={2} step={0.1} model={model} fn={fn} connected={connected}/>
-            <SettingSlider label="Frequency penalty" path="chat.frequencyPenalty" min={-2} max={2} step={0.1} model={model} fn={fn} connected={connected}/>
-            <SettingToggle label="Logprobs" path="chat.logprobs" model={model} fn={fn} connected={connected}/>
-            <SettingSlider label="Top log probs" path="chat.topLogprobs" min={0} max={20} step={1} model={model} fn={fn} connected={connected} integer/>
-        </Section>
-        <Section title="Curl" defaultOpen>
-            <CodeSnippet lang="bash" maxHeight="40vh">{stringValue(fn?.modelValue(model, "chat.curl") ?? model["chat.curl"])}</CodeSnippet>
-        </Section>
-        <Section title="Usage">
-            <UsageRow label="Session input tokens" value={numberValue(fn?.modelValue(model, "chat.usage.session.input") ?? model["chat.usage.session.input"])}/>
-            <UsageRow label="Session cached input tokens" value={numberValue(fn?.modelValue(model, "chat.usage.session.cachedInput") ?? model["chat.usage.session.cachedInput"])}/>
-            <UsageRow label="Session output tokens" value={numberValue(fn?.modelValue(model, "chat.usage.session.output") ?? model["chat.usage.session.output"])}/>
-            <UsageRow label="Session tokens reported for usage" value={numberValue(fn?.modelValue(model, "chat.usage.session.reported") ?? model["chat.usage.session.reported"])}/>
-            <UsageRow label="Latest input tokens" value={numberValue(fn?.modelValue(model, "chat.usage.lastQuery.input") ?? model["chat.usage.lastQuery.input"])}/>
-            <UsageRow label="Latest cached input tokens" value={numberValue(fn?.modelValue(model, "chat.usage.lastQuery.cachedInput") ?? model["chat.usage.lastQuery.cachedInput"])}/>
-            <UsageRow label="Latest output tokens" value={numberValue(fn?.modelValue(model, "chat.usage.lastQuery.output") ?? model["chat.usage.lastQuery.output"])}/>
-            <UsageRow label="Latest tokens reported for usage" value={numberValue(fn?.modelValue(model, "chat.usage.lastQuery.reported") ?? model["chat.usage.lastQuery.reported"])}/>
-        </Section>
-    </PlaygroundSidebarShell>;
-}
-
-function Section({title, defaultOpen = false, children}: React.PropsWithChildren<{title: string; defaultOpen?: boolean}>): React.ReactNode {
-    const [open, setOpen] = React.useState(defaultOpen);
-    return <div>
-        <button type="button" onClick={() => setOpen(v => !v)} style={{width: "100%", border: 0, background: "transparent", color: "inherit", padding: "6px 4px", display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer", fontWeight: 600}}>
-            {title}
-            <Icon name={open ? "heroChevronUp" : "heroChevronDown"} size={16}/>
-        </button>
-        {open ? <div style={{display: "flex", flexDirection: "column", gap: 10, padding: "4px 4px 8px 4px"}}>{children}</div> : null}
-    </div>;
-}
-
-function SettingToggle({label, path, model, fn, connected}: {label: string; path: string; model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean}): React.ReactNode {
-    const checked = boolValue(fn?.modelValue(model, path) ?? model[path]);
-    return <div style={{display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8}}>
-        <span style={{fontWeight: 600}}>{label}</span>
-        <Toggle height={18} checked={checked} onChange={() => connected && fn?.sendModelInput(path, {kind: ValueKind.Bool, bool: !checked}, path)}/>
-    </div>;
-}
-
-function SettingSlider({label, path, min, max, step, model, fn, connected, integer = false}: {label: string; path: string; min: number; max: number; step: number; model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; integer?: boolean}): React.ReactNode {
-    const modelNumber = numberValue(fn?.modelValue(model, path) ?? model[path]);
-    const [value, setValue] = React.useState(modelNumber);
-    React.useEffect(() => setValue(modelNumber), [modelNumber]);
-    const commit = (next: number) => fn?.sendModelInput(path, integer ? {kind: ValueKind.S64, s64: Math.round(next)} : {kind: ValueKind.F64, f64: next}, path);
-    return <label style={{display: "flex", flexDirection: "column", gap: 4}}>
-        <span style={{display: "flex", justifyContent: "space-between", gap: 8}}><span>{label}</span><span>{integer ? formatNumber(Math.round(value), {withThousandsSeparator: false}) : formatNumber(value, {precision: 1})}</span></span>
-        <input disabled={!connected || !fn} type="range" min={min} max={max} step={step} value={value || min} onChange={ev => { const next = Number(ev.currentTarget.value); setValue(next); commit(next); }}/>
-    </label>;
-}
-
-function SettingTextArea({label, path, model, fn, connected}: {label: string; path: string; model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean}): React.ReactNode {
-    const modelText = stringValue(fn?.modelValue(model, path) ?? model[path]);
-    const [value, setValue] = React.useState(modelText);
-    React.useEffect(() => setValue(modelText), [modelText]);
-    return <label style={{display: "flex", flexDirection: "column", gap: 4}}>
-        <span>{label}</span>
-        <TextArea rows={4} value={value} disabled={!connected || !fn} onChange={ev => { const next = ev.currentTarget.value; setValue(next); fn?.sendModelInput(path, {kind: ValueKind.String, string: next}, path); }}/>
-    </label>;
-}
-
-function UsageRow({label, value}: {label: string; value: number}): React.ReactNode {
-    return <div style={{display: "flex", justifyContent: "space-between", gap: 8}}><span>{label}</span><span style={{textAlign: "right"}}>{value}</span></div>;
+    return (
+        <PlaygroundProviderDomainContext.Provider value={connection.providerDomain}>
+            <PlaygroundImageAccessContext.Provider value={imageAccess}>
+                <PlaygroundFrame onOpenThread={onOpenThread}/>
+            </PlaygroundImageAccessContext.Provider>
+        </PlaygroundProviderDomainContext.Provider>
+    );
 }
 
 export default function Playground(): React.ReactNode {
-    const [session, setSession] = React.useState<PlaygroundSession | null>(null);
-    const [loading, setLoading] = React.useState(true);
-    const [terminalError, setTerminalError] = React.useState("");
-    const [noAllocation, setNoAllocation] = React.useState(false);
-    const [noStorage, setNoStorage] = React.useState(false);
-    const [refreshNonce, setRefreshNonce] = React.useState(0);
-    const [lastModel, setLastModel] = React.useState<Record<string, Value>>({});
+    const [searchParams, setSearchParams] = useSearchParams();
+    const urlThreadId = searchParams.get("threadId") ?? "";
+    const urlModel = searchParams.get("model") ?? "";
+    const projectId = useProjectId();
+
+    const storeRef = React.useRef<PlaygroundStore | null>(null);
+    if (!storeRef.current) {
+        storeRef.current = createPlaygroundStore(urlThreadId, urlModel);
+    }
+    const store = storeRef.current;
+
+    const [sessionNonce, setSessionNonce] = React.useState(0);
     const openRetryCountRef = React.useRef(0);
     const openRetryTimerRef = React.useRef<number | null>(null);
     const mountedRef = React.useRef(true);
-    const projectId = useProjectId();
     const previousProjectIdRef = React.useRef(projectId);
 
     usePage("Chat", SidebarTabId.INFERENCE);
 
+    const syncUrlThreadId = React.useCallback((threadId: string) => {
+        setSearchParams(prev => {
+            const current = prev.get("threadId") ?? "";
+            if (current === threadId) return prev;
+            const next = new URLSearchParams(prev);
+            if (threadId === "") {
+                next.delete("threadId");
+            } else {
+                next.set("threadId", threadId);
+            }
+            return next;
+        }, {replace: true});
+    }, [setSearchParams]);
+
+    const openThread = React.useCallback((threadId: string) => {
+        store.setActiveThreadLocal(threadId);
+        syncUrlThreadId(threadId);
+        const client = store.getClient();
+        if (!client) return;
+        if (threadId === "") {
+            client.createThread("");
+            return;
+        }
+        const active = store.getState().activeThread;
+        const knownRev = active && active.id === threadId ? active.revision : 0n;
+        client.openThread(threadId, knownRev);
+    }, [store, syncUrlThreadId]);
+
     React.useEffect(() => {
+        mountedRef.current = true;
+        const endLive = inferenceThreadStore.beginLiveSession();
         return () => {
             mountedRef.current = false;
+            endLive();
+            if (openRetryTimerRef.current !== null) {
+                window.clearTimeout(openRetryTimerRef.current);
+                openRetryTimerRef.current = null;
+            }
+            store.dispose();
         };
-    }, []);
+    }, [store]);
+
+    React.useEffect(() => {
+        if (urlThreadId === store.getState().activeThreadId) return;
+        store.setActiveThreadLocal(urlThreadId);
+        const client = store.getClient();
+        if (client && urlThreadId !== "") {
+            const active = store.getState().activeThread;
+            const knownRev = active && active.id === urlThreadId ? active.revision : 0n;
+            client.openThread(urlThreadId, knownRev);
+        }
+    }, [store, urlThreadId]);
+
+    React.useEffect(() => {
+        if (urlModel === "") return;
+        const catalog = store.getState().catalog;
+        if (!catalog) return;
+        if (catalog.models.some(m => m.name === urlModel && m.capabilities.includes("TextGeneration"))) {
+            store.setSelectedModel(urlModel);
+        }
+    }, [store, urlModel]);
 
     React.useEffect(() => {
         if (previousProjectIdRef.current === projectId) return;
         previousProjectIdRef.current = projectId;
         openRetryCountRef.current = 0;
-        setLastModel({});
-        setSession(null);
-        setNoAllocation(false);
-        setNoStorage(false);
-        setRefreshNonce((x) => x + 1);
-    }, [projectId]);
+        store.getClient()?.close();
+        store.setClient(null);
+        store.resetForProjectChange();
+        syncUrlThreadId("");
+        setSessionNonce(x => x + 1);
+    }, [projectId, store, syncUrlThreadId]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -3816,37 +3755,62 @@ export default function Playground(): React.ReactNode {
             openRetryTimerRef.current = null;
         }
 
-        setLoading(true);
+        store.setConnectionPatch({loadingSession: true});
         void callAPI(openPlayground({providerId: null}))
             .then((result) => {
-                if (cancelled) return;
+                if (cancelled || !mountedRef.current) return;
                 openRetryCountRef.current = 0;
-                setSession(result);
-                setLoading(false);
-                setTerminalError("");
-                setNoAllocation(false);
-                setNoStorage(false);
+                const providerDomain = playgroundProviderDomain(result.connectTo);
+                store.setConnectionPatch({
+                    connectTo: result.connectTo,
+                    sessionToken: result.sessionToken,
+                    providerDomain,
+                    loadingSession: false,
+                    error: "",
+                    noAllocation: false,
+                    noStorage: false,
+                });
+                const existingClient = store.getClient();
+                if (existingClient) {
+                    existingClient.updateToken(result.connectTo, result.sessionToken);
+                } else {
+                    const client = createPlaygroundClient(
+                        result.connectTo,
+                        result.sessionToken,
+                        store.buildCallbacks(
+                            () => {
+                                if (!mountedRef.current) return;
+                                setSessionNonce(v => v + 1);
+                            },
+                            (threadId) => {
+                                if (!mountedRef.current) return;
+                                syncUrlThreadId(threadId);
+                            },
+                        ),
+                    );
+                    store.setClient(client);
+                }
             })
             .catch((err: any) => {
-                if (cancelled) return;
-                setLoading(false);
+                if (cancelled || !mountedRef.current) return;
                 const why = typeof err?.response?.why === "string" && err.response.why !== ""
                     ? err.response.why
                     : "Failed to open the inference playground";
-                setTerminalError(why);
                 const statusCode = typeof err?.request?.status === "number" ? err.request.status : 0;
                 const errorCode = typeof err?.response?.errorCode === "string" ? err.response.errorCode : "";
                 const permanent = statusCode >= 400 && statusCode < 500;
-                if (permanent) {
-                    setNoAllocation(statusCode === 402 && errorCode !== "NOT_ENOUGH_STORAGE_CREDITS");
-                    setNoStorage(statusCode === 402 && errorCode === "NOT_ENOUGH_STORAGE_CREDITS");
-                    return;
-                }
+                store.setConnectionPatch({
+                    loadingSession: false,
+                    error: why,
+                    noAllocation: permanent && statusCode === 402 && errorCode !== "NOT_ENOUGH_STORAGE_CREDITS",
+                    noStorage: permanent && statusCode === 402 && errorCode === "NOT_ENOUGH_STORAGE_CREDITS",
+                });
+                if (permanent) return;
                 const retry = openRetryCountRef.current++;
                 const retryDelay = Math.min(30000, 1000 * Math.pow(2, Math.min(retry, 5)));
                 openRetryTimerRef.current = window.setTimeout(() => {
                     if (!mountedRef.current) return;
-                    setRefreshNonce((v) => v + 1);
+                    setSessionNonce(v => v + 1);
                 }, retryDelay);
             });
 
@@ -3857,130 +3821,13 @@ export default function Playground(): React.ReactNode {
                 openRetryTimerRef.current = null;
             }
         };
-    }, [refreshNonce]);
-
-    const handleConnected = React.useCallback(() => {
-        if (!mountedRef.current) return;
-        setTerminalError("");
-    }, []);
-
-    const handleDisconnected = React.useCallback(() => {
-        if (!mountedRef.current) return;
-        setRefreshNonce((v) => v + 1);
-    }, []);
-
-    const handleTransportError = React.useCallback((message: string) => {
-        if (!mountedRef.current) return;
-        setTerminalError(message);
-    }, []);
-
-    const handleModelChange = React.useCallback((model: Record<string, Value>) => {
-        if (Object.keys(model).length > 0) {
-            setLastModel(model);
-        }
-    }, []);
-
-    React.useEffect(() => {
-        if (!session) return;
-        return inferenceThreadStore.beginLiveSession();
-    }, [session]);
-
-    React.useEffect(() => {
-        if (lastModel.threads) inferenceThreadStore.update(threadListValue(lastModel.threads));
-    }, [lastModel]);
-
-    if (!session) {
-        return (
-            <PlaygroundFrame
-                model={lastModel}
-                connected={false}
-                mounted={false}
-                loadingSession={loading}
-                error={loading ? "" : (terminalError || "Unable to open inference playground.")}
-                noAllocation={noAllocation}
-                noStorage={noStorage}
-            />
-        );
-    }
-
-    const providerDomain = playgroundProviderDomain(session.connectTo);
+    }, [sessionNonce, store, syncUrlThreadId]);
 
     return (
-        <PlaygroundProviderDomainContext.Provider value={providerDomain}>
-            <PlaygroundImageAccessContext.Provider value={session}>
-                <UcxView
-                    key={`${projectId ?? ""}:${session.sessionToken}`}
-                    url={session.connectTo}
-                    authToken={session.sessionToken}
-                    sysHello={JSON.stringify({})}
-                    onConnected={handleConnected}
-                    onDisconnected={handleDisconnected}
-                    onTransportError={handleTransportError}
-                    onModelChange={handleModelChange}
-                    components={playgroundComponents}
-                    rehydrateModelPaths={PLAYGROUND_REHYDRATE_PATHS}
-                    renderFrame={({connected, mounted, transportError, content, model, fn}) => (
-                        <PlaygroundFrame
-                            model={model ?? lastModel}
-                            fn={fn}
-                            ucxContent={content}
-                            connected={connected}
-                            mounted={mounted ?? false}
-                            error={terminalError || transportError}
-                        />
-                    )}
-                />
-            </PlaygroundImageAccessContext.Provider>
-        </PlaygroundProviderDomainContext.Provider>
+        <PlaygroundStoreContext.Provider value={store}>
+            <PlaygroundContexts onOpenThread={openThread}/>
+        </PlaygroundStoreContext.Provider>
     );
-}
-
-function stringProp(
-    node: { props?: Record<string, Value> },
-    key: string,
-    fallback: string
-): string {
-    const value = node.props?.[key];
-    if (value && value.kind === ValueKind.String && value.string !== "") {
-        return value.string;
-    }
-    return fallback;
-}
-
-function numberProp(
-    node: { props?: Record<string, Value> },
-    key: string,
-    fallback: number
-): number {
-    const value = node.props?.[key];
-    if (!value) return fallback;
-    if (value.kind === ValueKind.S64) return value.s64;
-    if (value.kind === ValueKind.F64) return value.f64;
-    return fallback;
-}
-
-function boolProp(
-    node: { props?: Record<string, Value> },
-    key: string,
-    fallback: boolean
-): boolean {
-    const value = node.props?.[key];
-    if (value && value.kind === ValueKind.Bool) {
-        return value.bool;
-    }
-    return fallback;
-}
-
-function optionsProp(node: { props?: Record<string, Value> }, key: string): PlaygroundOption[] {
-    const value = node.props?.[key];
-    if (!value || value.kind !== ValueKind.List) return [];
-    return value.list.flatMap((item: Value) => {
-        if (item.kind !== ValueKind.Object) return [];
-        const optionKey = stringValue(item.object.key);
-        const optionValue = stringValue(item.object.value);
-        if (optionKey === "") return [];
-        return [{key: optionKey, value: optionValue === "" ? optionKey : optionValue}];
-    });
 }
 
 function playgroundProviderDomain(connectTo: string): string {
@@ -3996,73 +3843,37 @@ function playgroundAttachmentUrl(providerDomain: string, attachmentId: string): 
     return `https://${providerDomain}/api/inference/attachments/download?id=${encodeURIComponent(attachmentId)}`;
 }
 
-function playgroundModelTitle(model: Record<string, Value>, name: string): string {
-    const models = model.models;
-    if (models?.kind !== ValueKind.List) {
-        return name;
-    }
-    const selected = models.list.find(item =>
-        item.kind === ValueKind.Object &&
-        stringValue(item.object.name) === name
-    );
-    return selected?.kind === ValueKind.Object ? stringValue(selected.object.title) || name : name;
+function playgroundModelTitle(catalog: PlaygroundCatalog | null, name: string): string {
+    if (!catalog) return name;
+    const selected = catalog.models.find(item => item.name === name);
+    return selected?.title || name;
 }
 
-function textGenerationModelOptions(value: any): PlaygroundOption[] {
-    if (!value || value.kind !== ValueKind.List) return [];
-    return value.list.flatMap((item: Value) => {
-        if (item.kind !== ValueKind.Object) return [];
-        const capabilities = item.object.capabilities;
-        if (!capabilities || capabilities.kind !== ValueKind.List) return [];
-        const supportsTextGeneration = capabilities.list.some((capability) => stringValue(capability) === "TextGeneration");
-        if (!supportsTextGeneration) return [];
-        const name = stringValue(item.object.name);
-        const title = stringValue(item.object.title);
-        if (name === "") return [];
-        return [{key: name, value: title === "" ? name : title}];
-    }).sort((a, b) => a.key.localeCompare(b.key));
+function textGenerationModelOptions(catalog: PlaygroundCatalog | null): PlaygroundOption[] {
+    if (!catalog) return [];
+    return catalog.models
+        .filter(item => item.capabilities.includes("TextGeneration") && item.name !== "")
+        .map(item => ({key: item.name, value: item.title === "" ? item.name : item.title}))
+        .sort((a, b) => a.key.localeCompare(b.key));
 }
 
-function modelCapabilities(model: Record<string, Value>, modelName: string): string[] {
-    const models = model.models;
-    if (!models || models.kind !== ValueKind.List) return [];
-    for (const item of models.list) {
-        if (item.kind !== ValueKind.Object) continue;
-        if (stringValue(item.object.name) !== modelName) continue;
-        const capabilities = item.object.capabilities;
-        if (!capabilities || capabilities.kind !== ValueKind.List) return [];
-        return capabilities.list.map(stringValue).filter(Boolean);
-    }
-    return [];
+function modelCapabilities(catalog: PlaygroundCatalog | null, modelName: string): string[] {
+    if (!catalog) return [];
+    return catalog.models.find(item => item.name === modelName)?.capabilities ?? [];
 }
 
-function modelContextWindow(model: Record<string, Value>, modelName: string): number {
-    const models = model.models;
-    if (!models || models.kind !== ValueKind.List) return 0;
-    for (const item of models.list) {
-        if (item.kind !== ValueKind.Object) continue;
-        if (stringValue(item.object.name) !== modelName) continue;
-        return numberValue(item.object.contextWindow);
-    }
-    return 0;
+function modelContextWindow(catalog: PlaygroundCatalog | null, modelName: string): number {
+    if (!catalog) return 0;
+    return catalog.models.find(item => item.name === modelName)?.contextWindow ?? 0;
 }
 
-function modelReasoningEfforts(model: Record<string, Value>, modelName: string): PlaygroundOption[] {
-    const models = model.models;
-    if (!models || models.kind !== ValueKind.List) return [];
-    for (const item of models.list) {
-        if (item.kind !== ValueKind.Object) continue;
-        if (stringValue(item.object.name) !== modelName) continue;
-        const efforts = item.object.reasoningEfforts;
-        if (!efforts || efforts.kind !== ValueKind.List) return [];
-        return efforts.list.flatMap(effort => {
-            if (effort.kind !== ValueKind.Object) return [];
-            const key = stringValue(effort.object.value);
-            const value = stringValue(effort.object.name);
-            return key === "" ? [] : [{key, value: value || key}];
-        });
-    }
-    return [];
+function modelReasoningEfforts(catalog: PlaygroundCatalog | null, modelName: string): PlaygroundOption[] {
+    if (!catalog) return [];
+    const model = catalog.models.find(item => item.name === modelName);
+    if (!model) return [];
+    return model.reasoningEfforts
+        .filter(effort => effort.value !== "")
+        .map(effort => ({key: effort.value, value: effort.name || effort.value}));
 }
 
 function compactTokenCount(tokens: number): string {
@@ -4135,158 +3946,59 @@ function isUtf8Text(bytes: Uint8Array): boolean {
     }
 }
 
-function stringValue(value: any): string {
-    if (!value || value.kind !== ValueKind.String) return "";
-    return value.string ?? "";
-}
+const chatMessageViewCache = new WeakMap<PlaygroundChatMessage, ChatMessageViewModel>();
 
-function boolValue(value: any): boolean {
-    if (!value || value.kind !== ValueKind.Bool) return false;
-    return value.bool;
-}
-
-function numberValue(value: any): number {
-    if (!value) return 0;
-    if (value.kind === ValueKind.F64) return value.f64 ?? 0;
-    if (value.kind === ValueKind.S64) return value.s64 ?? 0;
-    return 0;
-}
-
-function chatMessagePartsValue(value: any): ChatMessagePart[] {
-    if (!value || value.kind !== ValueKind.List) return [];
-    return value.list.flatMap((item: Value) => {
-        if (item.kind !== ValueKind.Object) return [];
-        const kind = stringValue(item.object.kind);
-        if (kind !== "text" && kind !== "thinking" && kind !== "image" && kind !== "video" && kind !== "audio" && kind !== "attachment" && kind !== "tool" && kind !== "transcript" && kind !== "workspace_file" && kind !== "compaction") return [];
-        return [
-            {
-                kind,
-                text: stringValue(item.object.text),
-                summary: stringValue(item.object.summary),
-                body: stringValue(item.object.body),
-                open: boolValue(item.object.open),
-                fileName: stringValue(item.object.fileName),
-                url: stringValue(item.object.url),
-                toolName: stringValue(item.object.toolName),
-                status: stringValue(item.object.status),
-                imageId: stringValue(item.object.imageId),
-                fileId: stringValue(item.object.fileId),
-                filePath: stringValue(item.object.filePath),
-                transcriptPath: stringValue(item.object.transcriptPath),
-                transcriptUrl: stringValue(item.object.transcriptUrl),
-                transcriptionFormat: stringValue(item.object.transcriptionFormat),
-                audioMilliseconds: numberValue(item.object.audioMilliseconds),
-                imagePath: stringValue(item.object.imagePath),
-                modelName: stringValue(item.object.modelName),
-                prompt: stringValue(item.object.prompt),
-                revisedPrompt: stringValue(item.object.revisedPrompt),
-                workspacePath: stringValue(item.object.workspacePath),
-                workspaceContainerPath: stringValue(item.object.workspaceContainerPath),
-            },
-        ];
-    });
-}
-
-const chatMessageViewCache = new WeakMap<Value, ChatMessageViewModel>();
-
-function buildChatMessageViewModels(messageItems: Value[], currentThreadId: string, streamingItems?: Value[]): ChatMessageViewModel[] {
-    const allMessages: ChatMessageListItem[] = messageItems.flatMap((item: Value) => {
-        if (item.kind !== ValueKind.Object) return [];
-        if (boolValue(item.object.synthetic)) return [];
-        const role = stringValue(item.object.role);
-        if (role === "") return [];
-        return [{
-            role,
-            content: stringValue(item.object.content),
-            parts: chatMessagePartsValue(item.object.parts),
-        }];
-    });
-
-    // The in-progress assistant message arrives through a small dedicated model key
-    // (chat.streamingMessages) instead of the full chat.messages list. Merge it on top of the static
-    // messages so that token updates never re-render the earlier parts of the conversation.
-    let items = messageItems;
-    if (streamingItems && streamingItems.length > 0 && messageItems.length > 0) {
-        const streaming = streamingItems[streamingItems.length - 1];
-        if (streaming?.kind === ValueKind.Object) {
-            const streamingIndex = numberValue(streaming.object.messageIndex);
-            let replaced = false;
-            items = messageItems.map((item, idx) => {
-                if (item === streaming || replaced) return item;
-                if (item.kind !== ValueKind.Object) return item;
-                const messageIndex = item.object.messageIndex ? numberValue(item.object.messageIndex) : idx;
-                if (messageIndex === streamingIndex) {
-                    replaced = true;
-                    return streaming;
-                }
-                return item;
-            });
-            if (!replaced) {
-                // The static list can still carry the placeholder with an unset messageIndex (it is
-                // only corrected on the server once the first update lands). Replace the trailing
-                // assistant message in that case.
-                const last = messageItems[messageItems.length - 1];
-                if (last?.kind === ValueKind.Object && stringValue(last.object.role) === "assistant" && stringValue(last.object.modelName) === stringValue(streaming.object.modelName)) {
-                    items = messageItems.slice(0, -1).concat([streaming]);
-                    replaced = true;
-                }
-            }
-            if (!replaced) items = messageItems.concat([streaming]);
-        }
+function buildChatMessageViewModels(messages: PlaygroundChatMessage[], currentThreadId: string): ChatMessageViewModel[] {
+    const nonSynthetic: PlaygroundChatMessage[] = [];
+    const allMessages: ChatMessageListItem[] = [];
+    for (const item of messages) {
+        if (item.synthetic || item.role === "") continue;
+        nonSynthetic.push(item);
+        allMessages.push({
+            role: item.role,
+            content: item.content,
+            parts: item.parts,
+        });
     }
 
-    return items.flatMap((item, idx): ChatMessageViewModel[] => {
-        if (item.kind !== ValueKind.Object) return [];
-        if (boolValue(item.object.synthetic)) return [];
-
+    return nonSynthetic.map((item, idx): ChatMessageViewModel => {
         const cached = chatMessageViewCache.get(item);
-        if (cached && cached.threadId === currentThreadId) return [cached];
+        if (cached && cached.threadId === currentThreadId) return cached;
 
-        const role = stringValue(item.object.role);
-        const content = stringValue(item.object.content);
-        const parts = chatMessagePartsValue(item.object.parts);
-        const messageIndex = item.object.messageIndex ? numberValue(item.object.messageIndex) : idx;
-        const messageParts = parts.length === 0
-            ? [{
-                kind: "text",
-                text: content,
-                summary: "",
-                body: "",
-                open: false,
-                fileName: "",
-                url: "",
-            } as ChatMessagePart]
-            : parts;
-        const hidden = shouldHideCollapsedAttachmentMessage(allMessages, messageIndex, role, content, messageParts);
-        const displayParts = role === "user"
+        const messageParts = item.parts.length === 0
+            ? [playgroundEmptyMessagePart({kind: "text", text: item.content})]
+            : item.parts;
+        const hidden = shouldHideCollapsedAttachmentMessage(allMessages, idx, item.role, item.content, messageParts);
+        const displayParts = item.role === "user"
             ? orderUserMessageParts([
                 ...messageParts,
-                ...collapsedAttachmentPartsForMessage(allMessages, messageIndex),
+                ...collapsedAttachmentPartsForMessage(allMessages, idx),
             ])
             : messageParts;
 
+        const messageIndex = item.messageIndex >= 0 ? item.messageIndex : idx;
         const key = `${currentThreadId || "thread"}:${idx}:${messageIndex}`;
         const viewModel: ChatMessageViewModel = {
-            directImage: boolValue(item.object.directImage),
-            directTranscription: boolValue(item.object.directTranscription),
+            directImage: item.directImage,
+            directTranscription: item.directTranscription,
             key,
             threadId: currentThreadId,
-            role,
-            content,
+            role: item.role,
+            content: item.content,
             parts: messageParts,
             displayParts,
-            generatedAt: numberValue(item.object.generatedAt),
-            modelName: stringValue(item.object.modelName),
-            startedAt: numberValue(item.object.startedAt),
-            firstTokenAt: numberValue(item.object.firstTokenAt),
-            finishedAt: numberValue(item.object.finishedAt),
-            generationMs: numberValue(item.object.generationMs),
-            outputTokens: numberValue(item.object.outputTokens),
+            generatedAt: item.generatedAt,
+            modelName: item.modelName,
+            startedAt: item.startedAt,
+            firstTokenAt: item.firstTokenAt,
+            finishedAt: item.finishedAt,
+            generationMs: item.generationMs,
+            outputTokens: item.outputTokens,
             messageIndex,
             hidden,
         };
         chatMessageViewCache.set(item, viewModel);
-        return [viewModel];
+        return viewModel;
     });
 }
 
@@ -4309,8 +4021,6 @@ function chatMessageViewModelEqual(a: ChatMessageViewModel, b: ChatMessageViewMo
 }
 
 function chatMessageScrollKey(message: ChatMessageViewModel): string {
-    // NOTE(Dan): this key is only a change detector for the auto-scroll effect. It deliberately uses
-    // lengths instead of the full content.
     const partsKey = message.parts.map(part => `${part.kind}:${part.text.length}:${part.body.length}:${part.status}`).join("|");
     return `${message.key}:${message.content.length}:${message.finishedAt}:${partsKey}`;
 }
@@ -4405,31 +4115,4 @@ function orderUserMessageParts(parts: ChatMessagePart[]): ChatMessagePart[] {
         ...parts.filter(part => !isAttachmentMessagePart(part)),
         ...parts.filter(isAttachmentMessagePart),
     ];
-}
-
-function threadListValue(value: any): ThreadListItem[] {
-    if (!value || value.kind !== ValueKind.List) return [];
-    return value.list.flatMap((item: Value) => {
-        if (item.kind !== ValueKind.Object) return [];
-        const id = stringValue(item.object.id);
-        const title = stringValue(item.object.title);
-        const updatedAt = numberValue(item.object.updatedAt);
-        const runState = stringValue(item.object.runState);
-        const workspaceJobId = stringValue(item.object.workspaceJobId);
-        const workbenchId = stringValue(item.object.workbenchId);
-        if (id === "") return [];
-        return [{
-            id,
-            title: title === "" ? "New thread" : title,
-            updatedAt,
-            runState: runState || undefined,
-            workspaceJobId: workspaceJobId || undefined,
-            workbenchId: workbenchId || undefined,
-        }];
-    });
-}
-
-function stringListValue(value: any): string[] {
-    if (!value || value.kind !== ValueKind.List) return [];
-    return value.list.map(stringValue).filter(Boolean);
 }

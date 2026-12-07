@@ -18,9 +18,9 @@ import JobsApi, {Job} from "@/UCloud/JobsApi";
 import {ResolvedSupport} from "@/UCloud/ResourceApi";
 import {TerminalSessionDetail} from "@/UCloud/TerminalSessionsApi";
 import {UFile} from "@/UCloud/UFile";
-import {UcxFunctionRegistry} from "@/UCX/UcxView";
 import {UcxSpinner} from "@/UCX/UcxSpinner";
-import {Value, ValueKind} from "@/UCX/protocol";
+import {PlaygroundClient} from "./PlaygroundProtocol";
+import {PlaygroundApprovalDecisionPayload, PlaygroundPendingApproval, PlaygroundWorkbench, PlaygroundWorkspaceStatus} from "./PlaygroundWire";
 import {bulkRequestOf, errorMessageOrDefault, shortUUID} from "@/UtilityFunctions";
 import {Button, Flex, Icon, Input, Select, Text, TextArea} from "@/ui-components";
 import {IconButton} from "@/ui-components/IconButton";
@@ -98,13 +98,6 @@ export interface PendingApprovalState {
     suggestedExtendMinutes: number;
 }
 
-function rpcObject(value: unknown): Record<string, unknown> {
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-        return value as Record<string, unknown>;
-    }
-    return {};
-}
-
 function WorkspaceFolderPickerDialog({
     open,
     providerId,
@@ -173,110 +166,6 @@ function useWorkspaceFolderPicker(providerId: string, onSelect: (path: string) =
             onSelect={onSelect}
             onClose={closePicker}
         />,
-    };
-}
-
-function readStr(val: Value | undefined): string {
-    return val?.kind === ValueKind.String ? val.string ?? "" : "";
-}
-
-function readBool(val: Value | undefined): boolean {
-    return val?.kind === ValueKind.Bool ? val.bool === true : false;
-}
-
-function readNum(val: Value | undefined): number {
-    if (!val) return 0;
-    if (val.kind === ValueKind.F64) return val.f64 ?? 0;
-    if (val.kind === ValueKind.S64) return val.s64 ?? 0;
-    return 0;
-}
-
-export function workspaceStatusFromModel(model: Record<string, Value>, fn?: UcxFunctionRegistry): WorkspaceStatus {
-    const raw = fn?.modelValue(model, "chat.workspace") ?? (model.chat?.kind === ValueKind.Object ? model.chat.object?.workspace : undefined);
-    const obj = raw?.kind === ValueKind.Object ? raw.object ?? {} : {};
-    const providerFallback = readStr(fn?.modelValue(model, "chat.providerId") ?? (model.chat?.kind === ValueKind.Object ? model.chat.object?.providerId : undefined));
-    const mounts: WorkspaceMountInfo[] = [];
-    if (obj.mounts?.kind === ValueKind.List && obj.mounts.list) {
-        for (const item of obj.mounts.list) {
-            if (item.kind !== ValueKind.Object || !item.object) continue;
-            mounts.push({
-                path: readStr(item.object.path),
-                mountPath: readStr(item.object.mountPath),
-                readOnly: readBool(item.object.readOnly),
-            });
-        }
-    }
-    return {
-        attached: readBool(obj.attached),
-        workbenchId: readStr(obj.workbenchId),
-        workbenchName: readStr(obj.workbenchName),
-        jobId: readStr(obj.jobId),
-        jobName: readStr(obj.jobName),
-        appName: readStr(obj.appName),
-        providerId: readStr(obj.providerId) || providerFallback,
-        state: readStr(obj.state),
-        cpu: readNum(obj.cpu),
-        memoryGb: readNum(obj.memoryGb),
-        gpu: readNum(obj.gpu),
-        timeRemainingSeconds: readNum(obj.timeRemainingSeconds),
-        dynamicFolderMounts: readBool(obj.dynamicFolderMounts),
-        folderPath: readStr(obj.folderPath),
-        mounts,
-        error: readStr(obj.error),
-    };
-}
-
-export function workbenchesFromModel(model: Record<string, Value>, fn?: UcxFunctionRegistry): Workbench[] {
-    const raw = fn?.modelValue(model, "workbenches") ?? model.workbenches;
-    if (!raw || raw.kind !== ValueKind.List) return [];
-    const result: Workbench[] = [];
-    for (const item of raw.list ?? []) {
-        if (item.kind !== ValueKind.Object || !item.object) continue;
-        const id = readStr(item.object.id);
-        if (id === "") continue;
-        result.push({
-            id,
-            name: readStr(item.object.name),
-            folderPath: readStr(item.object.folderPath),
-            providerId: readStr(item.object.providerId),
-            appName: readStr(item.object.appName),
-            appVersion: readStr(item.object.appVersion),
-            minCpu: readNum(item.object.minCpu),
-            minMemoryGb: readNum(item.object.minMemoryGb),
-            timeAllocationHours: readNum(item.object.timeAllocationHours),
-            initScriptPath: readStr(item.object.initScriptPath),
-            jobId: readStr(item.object.jobId),
-            createdAt: readNum(item.object.createdAt),
-            updatedAt: readNum(item.object.updatedAt),
-        });
-    }
-    return result;
-}
-
-export function pendingApprovalFromModel(model: Record<string, Value>, fn?: UcxFunctionRegistry): PendingApprovalState {
-    const raw = fn?.modelValue(model, "chat.pendingApproval") ?? (model.chat?.kind === ValueKind.Object ? model.chat.object?.pendingApproval : undefined);
-    const obj = raw?.kind === ValueKind.Object ? raw.object ?? {} : {};
-    return {
-        active: readBool(obj.active),
-        kind: readStr(obj.kind),
-        threadId: readStr(obj.threadId),
-        toolCallId: readStr(obj.toolCallId),
-        title: readStr(obj.title),
-        reason: readStr(obj.reason),
-        url: readStr(obj.url),
-        workbenchId: readStr(obj.workbenchId),
-        suggestedName: readStr(obj.suggestedName),
-        suggestedDurationMinutes: readNum(obj.suggestedDurationMinutes),
-        suggestedFoldersHint: readStr(obj.suggestedFoldersHint),
-        suggestedFolderName: readStr(obj.suggestedFolderName),
-        minCpu: readNum(obj.minCpu),
-        minMemoryGb: readNum(obj.minMemoryGb),
-        currentInitScript: readStr(obj.currentInitScript),
-        suggestedInitScript: readStr(obj.suggestedInitScript),
-        restartWorkbench: readBool(obj.restartWorkbench),
-        folderHint: readStr(obj.folderHint),
-        suggestedPath: readStr(obj.suggestedPath),
-        suggestedExtendMinutes: readNum(obj.suggestedExtendMinutes),
     };
 }
 
@@ -435,19 +324,19 @@ function workspaceFolderSession(workspace: WorkspaceStatus): TerminalSessionDeta
 }
 
 export function openWorkbenchDialog({
-    fn,
+    client,
     threadId,
     providerId,
     folderPath,
     mode,
     workbench,
 }: {
-    fn?: UcxFunctionRegistry;
+    client: PlaygroundClient | null;
     threadId: string;
     providerId: string;
     folderPath: string;
     mode: "new" | "existing";
-    workbench?: Workbench;
+    workbench?: PlaygroundWorkbench;
 }): void {
     const createNewThread = !workbench;
     dialogStore.addDialog(
@@ -459,7 +348,7 @@ export function openWorkbenchDialog({
                 A workbench keeps a working folder and job recipe. The agent can run code in its compute job and return to it from future threads.
             </Text>
             <WorkspaceSelectorPanel
-                fn={fn}
+                client={client}
                 threadId={threadId}
                 providerId={workbench?.providerId || providerId}
                 preferExisting={mode === "existing"}
@@ -468,16 +357,7 @@ export function openWorkbenchDialog({
                 workbench={workbench}
                 onAttach={(jobId, selectedFolderPath, workbenchId) => {
                     dialogStore.success();
-                    fn?.sendUiEvent("workspaceAttach", "click", {
-                        kind: ValueKind.Object,
-                        object: {
-                            threadId: {kind: ValueKind.String, string: threadId},
-                            jobId: {kind: ValueKind.String, string: jobId},
-                            folderPath: {kind: ValueKind.String, string: selectedFolderPath},
-                            workbenchId: {kind: ValueKind.String, string: workbenchId},
-                            newThread: {kind: ValueKind.Bool, bool: createNewThread},
-                        },
-                    });
+                    client?.attachWorkspace(threadId, jobId, selectedFolderPath, workbenchId, createNewThread);
                 }}
                 onCancel={() => dialogStore.success()}
                 cancelLabel="Cancel"
@@ -489,19 +369,19 @@ export function openWorkbenchDialog({
     );
 }
 
-function DeleteWorkbenchDialog({workbench, fn}: {
-    workbench: Workbench;
-    fn?: UcxFunctionRegistry;
+function DeleteWorkbenchDialog({workbench, client}: {
+    workbench: PlaygroundWorkbench;
+    client: PlaygroundClient | null;
 }): React.ReactNode {
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
 
     const remove = async () => {
-        if (!fn || busy) return;
+        if (!client || busy) return;
         setBusy(true);
         setError("");
         try {
-            await fn.invokeRpc("inferenceWorkbenchDelete", {workbenchId: workbench.id});
+            await client.rpcDeleteWorkbench(workbench.id);
             dialogStore.success();
             sendSuccessNotification(`Workbench “${workbench.name}” was deleted. The working folder was kept.`);
         } catch (err) {
@@ -537,20 +417,19 @@ function DeleteWorkbenchDialog({workbench, fn}: {
     </div>;
 }
 
-export function NewWorkbenchButton({model, fn, threadId, disabled = false}: {
-    model: Record<string, Value>;
-    fn?: UcxFunctionRegistry;
+export function NewWorkbenchButton({workspace, client, threadId, disabled = false}: {
+    workspace: PlaygroundWorkspaceStatus;
+    client: PlaygroundClient | null;
     threadId: string;
     disabled?: boolean;
 }): React.ReactNode {
-    const workspace = workspaceStatusFromModel(model, fn);
     return <Button
         type="button"
         color="secondaryMain"
         width="100%"
-        disabled={disabled || !fn}
+        disabled={disabled || !client}
         onClick={() => openWorkbenchDialog({
-            fn,
+            client,
             threadId,
             providerId: workspace.providerId,
             folderPath: workspace.folderPath,
@@ -563,30 +442,30 @@ export function NewWorkbenchButton({model, fn, threadId, disabled = false}: {
 }
 
 export function WorkspaceSwitcher({
-    model,
-    fn,
+    liveWorkspace,
+    workbenches,
+    client,
     connected,
     connectionStatus,
     threadId,
     workbench,
     isActive = false,
 }: {
-    model: Record<string, Value>;
-    fn?: UcxFunctionRegistry;
+    liveWorkspace: PlaygroundWorkspaceStatus;
+    workbenches: PlaygroundWorkbench[];
+    client: PlaygroundClient | null;
     connected: boolean;
     connectionStatus: string;
     threadId: string;
-    workbench?: Workbench;
+    workbench?: PlaygroundWorkbench;
     isActive?: boolean;
 }): React.ReactNode {
     const dispatch = useDispatch();
-    const liveWorkspace = workspaceStatusFromModel(model, fn);
-    const workbenches = workbenchesFromModel(model, fn);
     const liveWorkbench = workbenches.find(item => item.id === liveWorkspace.workbenchId);
     const liveMatchesGroup = liveWorkspace.workbenchId === (workbench?.id ?? "");
     const scopedWorkbench = (isActive && liveMatchesGroup ? liveWorkbench : undefined) ?? workbench;
     const useLiveWorkspace = isActive && liveMatchesGroup;
-    const workspace: WorkspaceStatus = useLiveWorkspace ? liveWorkspace : {
+    const workspace: PlaygroundWorkspaceStatus = useLiveWorkspace ? liveWorkspace : {
         attached: false,
         workbenchId: scopedWorkbench?.id ?? "",
         workbenchName: scopedWorkbench?.name ?? "",
@@ -664,7 +543,7 @@ export function WorkspaceSwitcher({
                 requestedTime: {hours, minutes: 0, seconds: 0},
             })));
             sendSuccessNotification(`Extended job by ${hours} hour${hours === 1 ? "" : "s"}.`);
-            fn?.sendUiEvent("workspaceRefresh", "click");
+            client?.refreshWorkspace(threadId);
         } catch (err) {
             sendFailureNotification(errorMessageOrDefault(err, "Could not extend job time."));
         } finally {
@@ -679,7 +558,7 @@ export function WorkspaceSwitcher({
             await callAPI(JobsApi.terminate(bulkRequestOf({id: workspace.jobId})));
             sendSuccessNotification("Workbench job stopped.");
             setOpen(false);
-            fn?.sendUiEvent("workspaceRefresh", "click");
+            client?.refreshWorkspace(threadId);
         } catch (err) {
             sendFailureNotification(errorMessageOrDefault(err, "Could not stop job."));
         } finally {
@@ -687,23 +566,23 @@ export function WorkspaceSwitcher({
         }
     };
 
-    const openDialog = (mode: "new" | "existing", workbench?: Workbench) => {
+    const openDialog = (mode: "new" | "existing", wb?: PlaygroundWorkbench) => {
         setOpen(false);
         openWorkbenchDialog({
-            fn,
+            client,
             threadId,
-            providerId: workbench?.providerId || workspace.providerId,
-            folderPath: workbench?.folderPath || workspace.folderPath,
+            providerId: wb?.providerId || workspace.providerId,
+            folderPath: wb?.folderPath || workspace.folderPath,
             mode,
-            workbench,
+            workbench: wb,
         });
     };
 
     const confirmDeleteWorkbench = () => {
-        if (!currentWorkbench || !fn) return;
+        if (!currentWorkbench || !client) return;
         setOpen(false);
         dialogStore.addDialog(
-            <DeleteWorkbenchDialog workbench={currentWorkbench} fn={fn}/>,
+            <DeleteWorkbenchDialog workbench={currentWorkbench} client={client}/>,
             () => {},
             false,
             defaultModalStyle
@@ -744,7 +623,7 @@ export function WorkspaceSwitcher({
                 aria-expanded={open}
                 aria-haspopup="menu"
                 aria-label="Workbench settings"
-                disabled={!online || !fn}
+                disabled={!online || !client}
                 onClick={toggleMenu}
             >
                 <Icon name="heroWrench" size={13}/>
@@ -897,11 +776,11 @@ export function WorkspaceSwitcher({
     </SwitcherRoot>;
 }
 
-export function WorkspaceFolderFooter({model, fn}: {
-    model: Record<string, Value>;
-    fn?: UcxFunctionRegistry;
+export function WorkspaceFolderFooter({workspace, client, threadId}: {
+    workspace: PlaygroundWorkspaceStatus;
+    client: PlaygroundClient | null;
+    threadId: string;
 }): React.ReactNode {
-    const workspace = workspaceStatusFromModel(model, fn);
     const folderPath = workspace.folderPath;
     const pretty = usePrettyFilePath(folderPath) || folderPath;
     const [foldersOpen, setFoldersOpen] = React.useState(false);
@@ -933,7 +812,7 @@ export function WorkspaceFolderFooter({model, fn}: {
             session={folderSession}
             onClose={() => {
                 setFoldersOpen(false);
-                fn?.sendUiEvent("workspaceRefresh", "click");
+                client?.refreshWorkspace(threadId);
             }}
         /> : null}
     </>;
@@ -1294,28 +1173,20 @@ export async function launchWorkbenchJob(
 }
 
 export async function prepareWorkbenchForThread(
-    model: Record<string, Value>,
-    fn: UcxFunctionRegistry | undefined,
+    workspace: PlaygroundWorkspaceStatus,
+    workbenches: PlaygroundWorkbench[],
+    client: PlaygroundClient | null,
     threadId: string,
 ): Promise<boolean> {
-    if (!fn) return true;
-    const workspace = workspaceStatusFromModel(model, fn);
+    if (!client) return true;
     if (!workspace.workbenchId) return true;
     if (workspace.attached && (workspace.state === "RUNNING" || workspace.state === "IN_QUEUE")) return true;
     if (workspace.state === "FAILURE") return true;
-    const workbench = workbenchesFromModel(model, fn).find(item => item.id === workspace.workbenchId);
+    const workbench = workbenches.find(item => item.id === workspace.workbenchId);
     if (!workbench) return true;
     try {
         const launched = await launchWorkbenchJob(workbench);
-        fn.sendUiEvent("workspaceAttach", "click", {
-            kind: ValueKind.Object,
-            object: {
-                threadId: {kind: ValueKind.String, string: threadId},
-                workbenchId: {kind: ValueKind.String, string: workbench.id},
-                jobId: {kind: ValueKind.String, string: launched.jobId},
-                folderPath: {kind: ValueKind.String, string: launched.folderPath},
-            },
-        });
+        client.attachWorkspace(threadId, launched.jobId, launched.folderPath, workbench.id, false);
         return true;
     } catch (err) {
         sendFailureNotification(errorMessageOrDefault(err, "Could not start the workbench."));
@@ -1324,7 +1195,7 @@ export async function prepareWorkbenchForThread(
 }
 
 function WorkspaceSelectorPanel({
-    fn,
+    client,
     threadId,
     providerId,
     preferExisting = false,
@@ -1342,7 +1213,7 @@ function WorkspaceSelectorPanel({
     onCancel,
     cancelLabel = "Decline",
 }: {
-    fn?: UcxFunctionRegistry;
+    client: PlaygroundClient | null;
     threadId: string;
     providerId: string;
     preferExisting?: boolean;
@@ -1355,7 +1226,7 @@ function WorkspaceSelectorPanel({
     suggestedMinCpu?: number;
     suggestedMinMemoryGb?: number;
     suggestedInitScript?: string;
-    workbench?: Workbench;
+    workbench?: PlaygroundWorkbench;
     onAttach: (jobId: string, folderPath: string, workbenchId: string) => void;
     onCancel?: () => void;
     cancelLabel?: string;
@@ -1368,7 +1239,7 @@ function WorkspaceSelectorPanel({
     const [workbenchName, setWorkbenchName] = React.useState(workbench?.name ?? initialName);
     const [workspaceFolder, setWorkspaceFolder] = React.useState(workbench?.folderPath ?? initialFolder);
     const [initScript, setInitScript] = React.useState(suggestedInitScript);
-    const [initScriptLoading, setInitScriptLoading] = React.useState(!!workbench && !!fn && !suggestedInitScript);
+    const [initScriptLoading, setInitScriptLoading] = React.useState(!!workbench && !!client && !suggestedInitScript);
     const [minCpu] = React.useState(Math.max(1, workbench?.minCpu || suggestedMinCpu));
     const [minMemoryGb] = React.useState(Math.max(1, workbench?.minMemoryGb || suggestedMinMemoryGb));
     const [machines, setMachines] = React.useState<ProductV2Compute[]>([]);
@@ -1396,19 +1267,18 @@ function WorkspaceSelectorPanel({
     const jobPickerCloseRef = React.useRef<() => void>(() => {});
 
     React.useEffect(() => {
-        if (!fn || !workbench || suggestedInitScript) return;
+        if (!client || !workbench || suggestedInitScript) return;
         let cancelled = false;
-        void fn.invokeRpc("inferenceWorkbenchInitScript", {workbenchId: workbench.id}).then(result => {
+        void client.rpcGetWorkbenchInitScript(workbench.id).then(script => {
             if (cancelled) return;
-            const script = rpcObject(result).script;
-            if (typeof script === "string") setInitScript(script);
+            setInitScript(script);
         }).catch(() => {}).finally(() => {
             if (!cancelled) setInitScriptLoading(false);
         });
         return () => {
             cancelled = true;
         };
-    }, [fn, workbench?.id, suggestedInitScript]);
+    }, [client, workbench?.id, suggestedInitScript]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -1522,14 +1392,14 @@ function WorkspaceSelectorPanel({
                 const existingFolder = workbench?.folderPath || initialFolder;
                 if (existingFolder) {
                     setWorkspaceFolder(existingFolder);
-                } else if (fn && threadId) {
+                } else if (client && threadId) {
                     try {
-                        const suggested = rpcObject(await fn.invokeRpc("inferenceWorkspaceFolderSuggest", {
+                        const suggestedPath = await client.rpcSuggestWorkspaceFolder(
                             threadId,
-                            suggestedName: suggestedFolderName || workbench?.name || workbenchName,
-                        }));
-                        if (!cancelled && typeof suggested.path === "string" && suggested.path) {
-                            setWorkspaceFolder(suggested.path);
+                            suggestedFolderName || workbench?.name || workbenchName,
+                        );
+                        if (!cancelled && suggestedPath) {
+                            setWorkspaceFolder(suggestedPath);
                         }
                     } catch {
                     }
@@ -1546,15 +1416,15 @@ function WorkspaceSelectorPanel({
         return () => {
             cancelled = true;
         };
-    }, [fn, threadId, providerId, preferExisting, initialFolder, suggestedFolderName, suggestedMinCpu, suggestedMinMemoryGb, workbench?.id]);
+    }, [client, threadId, providerId, preferExisting, initialFolder, suggestedFolderName, suggestedMinCpu, suggestedMinMemoryGb, workbench?.id]);
 
     const saveWorkbench = async (): Promise<{id: string; initScriptPath: string; jobId: string} | null> => {
-        if (!fn) {
+        if (!client) {
             setError("Workbenches are only available while connected to the inference service.");
             return null;
         }
         const folderName = workspaceFolder.split("/").filter(Boolean).pop() || "workbench";
-        const saved = rpcObject(await fn.invokeRpc("inferenceWorkbenchSave", {
+        const saved = await client.rpcSaveWorkbench({
             id: workbench?.id ?? "",
             threadId,
             name: workbenchName || folderName,
@@ -1566,12 +1436,9 @@ function WorkspaceSelectorPanel({
             minMemoryGb,
             timeAllocationHours: hours,
             initScript,
-        }));
-        const id = typeof saved.id === "string" ? saved.id : "";
-        if (!id) throw new Error("The workbench was not saved.");
-        const initScriptPath = typeof saved.initScriptPath === "string" ? saved.initScriptPath : "";
-        const jobId = typeof saved.jobId === "string" ? saved.jobId : "";
-        return {id, initScriptPath, jobId};
+        });
+        if (!saved.id) throw new Error("The workbench was not saved.");
+        return {id: saved.id, initScriptPath: saved.initScriptPath, jobId: saved.jobId};
     };
 
     const handleLaunch = async () => {
@@ -1648,10 +1515,10 @@ function WorkspaceSelectorPanel({
         setSubmitting(true);
         setError("");
         try {
-            if (fn) {
-                const probe = rpcObject(await fn.invokeRpc("inferenceWorkspaceProbeJob", {jobId: selectedJobId}));
-                if (probe.supported === false) {
-                    setError(typeof probe.reason === "string" && probe.reason ? probe.reason : "This job cannot be attached to the chat.");
+            if (client) {
+                const probe = await client.rpcProbeWorkspaceJob(selectedJobId);
+                if (!probe.supported) {
+                    setError(probe.reason || "This job cannot be attached to the chat.");
                     setSubmitting(false);
                     return;
                 }
@@ -1964,16 +1831,16 @@ function computeInitScriptDiff(beforeText: string, afterText: string): InitScrip
 }
 
 export function PendingApprovalCard({
-    fn,
-    model,
+    client,
+    workspace,
+    workbenches,
     approval,
 }: {
-    fn: UcxFunctionRegistry;
-    model: Record<string, Value>;
-    approval: PendingApprovalState;
+    client: PlaygroundClient;
+    workspace: PlaygroundWorkspaceStatus;
+    workbenches: PlaygroundWorkbench[];
+    approval: PlaygroundPendingApproval;
 }): React.ReactNode {
-    const workspace = workspaceStatusFromModel(model, fn);
-    const workbenches = workbenchesFromModel(model, fn);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
     const [folderPath, setFolderPath] = React.useState(approval.suggestedPath);
@@ -1990,15 +1857,12 @@ export function PendingApprovalCard({
         setError("");
     }, [approval.toolCallId, approval.kind, approval.suggestedPath, approval.suggestedExtendMinutes, approval.suggestedInitScript]);
 
-    const sendDecision = (payload: Record<string, Value>) => {
-        fn.sendUiEvent("approvalResponse", "click", {
-            kind: ValueKind.Object,
-            object: {
-                threadId: {kind: ValueKind.String, string: approval.threadId},
-                toolCallId: {kind: ValueKind.String, string: approval.toolCallId},
-                kind: {kind: ValueKind.String, string: approval.kind},
-                ...payload,
-            },
+    const sendDecision = (payload: Omit<PlaygroundApprovalDecisionPayload, "threadId" | "toolCallId" | "kind">) => {
+        client.respondApproval({
+            threadId: approval.threadId,
+            toolCallId: approval.toolCallId,
+            kind: approval.kind,
+            ...payload,
         });
     };
 
@@ -2022,7 +1886,7 @@ export function PendingApprovalCard({
                     <Text color="textSecondary">{approval.reason}</Text>
                 </div>
                 <WorkspaceSelectorPanel
-                    fn={fn}
+                    client={client}
                     threadId={approval.threadId}
                     providerId={workspace.providerId}
                     allowExistingJobs={false}
@@ -2033,20 +1897,17 @@ export function PendingApprovalCard({
                     suggestedMinCpu={approval.minCpu || 1}
                     suggestedMinMemoryGb={approval.minMemoryGb || 2}
                     suggestedInitScript={approval.suggestedInitScript}
-                    onAttach={(jobId, folderPath, workbenchId) => {
+                    onAttach={(jobId, selectedFolderPath, workbenchId) => {
                         sendDecision({
-                            approved: {kind: ValueKind.Bool, bool: true},
-                            workbenchId: {kind: ValueKind.String, string: workbenchId},
-                            jobId: {kind: ValueKind.String, string: jobId},
-                            providerId: {kind: ValueKind.String, string: workspace.providerId},
-                            folderPath: {kind: ValueKind.String, string: folderPath},
+                            approved: true,
+                            workbenchId,
+                            jobId,
+                            providerId: workspace.providerId,
+                            folderPath: selectedFolderPath,
                         });
                     }}
                     onCancel={() => {
-                        fn.sendUiEvent("chatComposerStop", "click", {
-                            kind: ValueKind.String,
-                            string: approval.threadId,
-                        });
+                        client.stopThread(approval.threadId);
                     }}
                     cancelLabel="Reject"
                 />
@@ -2067,37 +1928,34 @@ export function PendingApprovalCard({
             setBusy(true);
             setError("");
             try {
-                const saved = rpcObject(await fn.invokeRpc("inferenceWorkbenchUpdateInitScript", {
-                    workbenchId: targetWorkbenchId,
-                    initScript: initScriptDraft,
-                }));
-                const savedPath = typeof saved.initScriptPath === "string" ? saved.initScriptPath : "";
-                const savedScript = typeof saved.initScript === "string" ? saved.initScript : initScriptDraft;
+                const saved = await client.rpcUpdateWorkbenchInitScript(targetWorkbenchId, initScriptDraft);
+                const savedPath = saved.initScriptPath || "";
+                const savedScript = saved.initScript || initScriptDraft;
 
                 if (approval.restartWorkbench) {
                     if (!targetWorkbench) {
                         throw new Error("The workbench configuration could not be loaded for restart.");
                     }
-                    const updatedWorkbench: Workbench = {
+                    const updatedWorkbench: PlaygroundWorkbench = {
                         ...targetWorkbench,
                         initScriptPath: savedPath,
                     };
                     const launched = await launchWorkbenchJob(updatedWorkbench, {forceInitScript: savedPath !== ""});
                     sendDecision({
-                        approved: {kind: ValueKind.Bool, bool: true},
-                        workbenchId: {kind: ValueKind.String, string: targetWorkbenchId},
-                        jobId: {kind: ValueKind.String, string: launched.jobId},
-                        providerId: {kind: ValueKind.String, string: updatedWorkbench.providerId || workspace.providerId},
-                        folderPath: {kind: ValueKind.String, string: launched.folderPath},
-                        initScript: {kind: ValueKind.String, string: savedScript},
-                        initScriptPath: {kind: ValueKind.String, string: savedPath},
+                        approved: true,
+                        workbenchId: targetWorkbenchId,
+                        jobId: launched.jobId,
+                        providerId: updatedWorkbench.providerId || workspace.providerId,
+                        folderPath: launched.folderPath,
+                        initScript: savedScript,
+                        initScriptPath: savedPath,
                     });
                 } else {
                     sendDecision({
-                        approved: {kind: ValueKind.Bool, bool: true},
-                        workbenchId: {kind: ValueKind.String, string: targetWorkbenchId},
-                        initScript: {kind: ValueKind.String, string: savedScript},
-                        initScriptPath: {kind: ValueKind.String, string: savedPath},
+                        approved: true,
+                        workbenchId: targetWorkbenchId,
+                        initScript: savedScript,
+                        initScriptPath: savedPath,
                     });
                 }
             } catch (err) {
@@ -2183,7 +2041,7 @@ export function PendingApprovalCard({
                 </div>
                 {error ? <Text fontSize={13} color="errorMain">{error}</Text> : null}
                 <Flex gap="8px" justifyContent="flex-end" pt="14px" style={{borderTop: "1px solid var(--playground-border, var(--borderColor))"}}>
-                    <Button type="button" color="secondaryMain" disabled={busy} onClick={() => sendDecision({approved: {kind: ValueKind.Bool, bool: false}})}>
+                    <Button type="button" color="secondaryMain" disabled={busy} onClick={() => sendDecision({approved: false})}>
                         Decline
                     </Button>
                     <Button type="button" disabled={busy} onClick={() => void handleSaveInitScript()}>
@@ -2208,11 +2066,11 @@ export function PendingApprovalCard({
                     resource: {type: "file", path: targetPath, readOnly: false},
                 }));
                 const mountPath = attached && attached.type === "file" ? (attached.mountPath ?? "") : "";
-                fn.sendUiEvent("workspaceRefresh", "click");
+                client.refreshWorkspace(approval.threadId);
                 sendDecision({
-                    approved: {kind: ValueKind.Bool, bool: true},
-                    folderPath: {kind: ValueKind.String, string: targetPath},
-                    mountPath: {kind: ValueKind.String, string: mountPath},
+                    approved: true,
+                    folderPath: targetPath,
+                    mountPath,
                 });
             } catch (err) {
                 setError(errorMessageOrDefault(err, "Could not mount folder."));
@@ -2235,7 +2093,7 @@ export function PendingApprovalCard({
                     <Button type="button" color="secondaryMain" disabled={busy} onClick={folderPicker.open}>
                         Choose folder
                     </Button>
-                    <Button type="button" color="secondaryMain" disabled={busy} onClick={() => sendDecision({approved: {kind: ValueKind.Bool, bool: false}})}>
+                    <Button type="button" color="secondaryMain" disabled={busy} onClick={() => sendDecision({approved: false})}>
                         Decline
                     </Button>
                     {folderPath ? (
@@ -2259,10 +2117,10 @@ export function PendingApprovalCard({
                     jobId: workspace.jobId,
                     requestedTime: {hours: extendHours, minutes: 0, seconds: 0},
                 })));
-                fn.sendUiEvent("workspaceRefresh", "click");
+                client.refreshWorkspace(approval.threadId);
                 sendDecision({
-                    approved: {kind: ValueKind.Bool, bool: true},
-                    extendedByMins: {kind: ValueKind.S64, s64: extendHours * 60},
+                    approved: true,
+                    extendedByMins: extendHours * 60,
                 });
             } catch (err) {
                 setError(errorMessageOrDefault(err, "Could not extend job time."));
@@ -2285,7 +2143,7 @@ export function PendingApprovalCard({
                 </Select>
                 {error ? <Text fontSize={13} color="errorMain">{error}</Text> : null}
                 <Flex gap="8px" justifyContent="flex-end" pt="14px" style={{borderTop: "1px solid var(--playground-border, var(--borderColor))"}}>
-                    <Button type="button" color="secondaryMain" disabled={busy} onClick={() => sendDecision({approved: {kind: ValueKind.Bool, bool: false}})}>
+                    <Button type="button" color="secondaryMain" disabled={busy} onClick={() => sendDecision({approved: false})}>
                         Decline
                     </Button>
                     <Button type="button" disabled={busy} onClick={() => void handleExtend()}>
@@ -2306,8 +2164,8 @@ export function PendingApprovalCard({
                 </Text>
             </div>
             <Flex gap="8px" justifyContent="flex-end" pt="14px" style={{borderTop: "1px solid var(--playground-border, var(--borderColor))"}}>
-                <Button type="button" color="secondaryMain" onClick={() => sendDecision({approved: {kind: ValueKind.Bool, bool: false}})}>Don't allow</Button>
-                <Button type="button" onClick={() => sendDecision({approved: {kind: ValueKind.Bool, bool: true}})}>Allow</Button>
+                <Button type="button" color="secondaryMain" onClick={() => sendDecision({approved: false})}>Don't allow</Button>
+                <Button type="button" onClick={() => sendDecision({approved: true})}>Allow</Button>
             </Flex>
         </div>
     </div>;

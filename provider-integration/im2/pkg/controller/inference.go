@@ -2,7 +2,6 @@ package controller
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 	cfg "ucloud.dk/pkg/config"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/rpc"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -33,6 +31,7 @@ var inferencePlaygroundSessions = struct {
 
 var InferencePlaygroundImageRead func(owner orcapi.ResourceOwner, path string) ([]byte, *util.HttpError)
 var InferencePlaygroundFileRead func(owner orcapi.ResourceOwner, path string) ([]byte, string, *util.HttpError)
+var InferencePlaygroundWsHandler func(conn *ws.Conn, lookupSession func(token string) (orcapi.ResourceOwner, bool))
 
 type inferencePlaygroundImageLink struct {
 	Owner     orcapi.ResourceOwner
@@ -150,7 +149,10 @@ func initInference() {
 		providerPath := fmt.Sprintf("/ucloud/%s/inference/playground", cfg.Provider.Id)
 		Mux.HandleFunc(providerPath+"/images", inferencePlaygroundServeImage)
 		Mux.HandleFunc(providerPath+"/files", inferencePlaygroundServeFile)
-		upgrader := ws.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+		upgrader := ws.Upgrader{
+			EnableCompression: true,
+			CheckOrigin:       func(r *http.Request) bool { return true },
+		}
 
 		go func() {
 			ticker := time.NewTicker(time.Hour)
@@ -169,30 +171,18 @@ func initInference() {
 			}
 			defer util.SilentClose(conn)
 
-			token, ok := inferencePlaygroundReadAuthToken(conn)
-			if !ok {
+			handler := InferencePlaygroundWsHandler
+			if handler == nil {
 				return
 			}
 
-			session, ok := inferencePlaygroundSessionLookup(token)
-			if !ok {
-				_ = conn.WriteMessage(ws.TextMessage, []byte("Forbidden"))
-				return
-			}
-
-			factory := UcxApplications.InferencePlaygroundFactory
-			if factory == nil {
-				_ = conn.WriteMessage(ws.TextMessage, []byte("Forbidden"))
-				return
-			}
-
-			app := factory(session.Owner, token)
-			if app == nil {
-				_ = conn.WriteMessage(ws.TextMessage, []byte("Forbidden"))
-				return
-			}
-
-			ucx.RunAppWebSocketApplication(conn, context.Background(), app)
+			handler(conn, func(token string) (orcapi.ResourceOwner, bool) {
+				session, ok := inferencePlaygroundSessionLookup(token)
+				if !ok {
+					return orcapi.ResourceOwner{}, false
+				}
+				return session.Owner, true
+			})
 		})
 	}
 
@@ -210,16 +200,6 @@ func initInference() {
 		}, nil
 	})
 
-}
-
-func inferencePlaygroundReadAuthToken(conn *ws.Conn) (string, bool) {
-	messageType, rawMessage, err := conn.ReadMessage()
-	if err != nil || messageType != ws.TextMessage {
-		_ = conn.WriteMessage(ws.TextMessage, []byte("Forbidden"))
-		return "", false
-	}
-
-	return string(rawMessage), true
 }
 
 func inferencePlaygroundSessionStore(token string, owner orcapi.ResourceOwner) {

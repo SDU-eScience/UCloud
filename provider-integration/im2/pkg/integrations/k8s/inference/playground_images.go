@@ -21,7 +21,6 @@ import (
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	apm "ucloud.dk/shared/pkg/accounting"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -350,10 +349,7 @@ func (app *InferencePlaygroundApp) playgroundUpdateImagePart(threadId string, me
 		thread.Messages[messageIndex].Parts = slices.Clone(thread.Messages[messageIndex].Parts)
 		thread.Messages[messageIndex].Parts[partIndex] = part
 		thread.Dirty = true
-		if app.CurrentThreadId == threadId {
-			app.Chat.Messages = slices.Clone(thread.Messages)
-			app.prepareChatMessagesForUi()
-		}
+		app.hubBroadcastMessagePartLocked(threadId, messageIndex, partIndex, true, part)
 	}
 }
 
@@ -721,18 +717,19 @@ func (app *InferencePlaygroundApp) playgroundRunDirectImage(ctx context.Context,
 
 func (app *InferencePlaygroundApp) playgroundFinishTurn(turn *playgroundTurn, text string) {
 	app.mu.Lock()
+	finishedAt := time.Now().UnixMilli()
 	app.updateThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", "", false, turn.ChatModel,
-		turn.StartedAt, turn.StartedAt, time.Now().UnixMilli(), 0, 0)
+		turn.StartedAt, turn.StartedAt, finishedAt, 0, 0)
 	app.unregisterChatCancel(turn.ThreadId)
 	app.setThreadLoading(turn.ThreadId, false)
-	if app.Chat.StreamingThreadId == turn.ThreadId {
-		app.Chat.StreamingThreadId = ""
-		app.Chat.StreamingMessages = nil
+	if thread, ok := app.threadByIdLocked(turn.ThreadId); ok && turn.AssistantIndex >= 0 && turn.AssistantIndex < len(thread.Messages) {
+		thread.Revision++
+		app.hubBroadcastMessageFinishLocked(turn.ThreadId, thread.Revision, turn.AssistantIndex, thread.Messages[turn.AssistantIndex])
+		app.hubBroadcastThreadSummaryLocked(turn.ThreadId)
 	}
-	session := app.session
-	model := ucx.AppSnapshot(app)
+	app.flushThreadImmediateLocked(turn.ThreadId)
+	app.hubScheduleIdleLocked()
 	app.mu.Unlock()
-	ucx.AppUpdateModelLocked(session, model)
 }
 
 func playgroundImageToolDefinitions(generation bool, editing bool) []InferenceChatTool {

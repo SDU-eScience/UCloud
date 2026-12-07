@@ -29,12 +29,8 @@ const playgroundInternetToolRequestAccess = agentloop.AgentToolNameRequestIntern
 const playgroundWorkbenchToolPropose = agentloop.AgentToolNameProposeWorkbench
 const playgroundWorkbenchToolProposeInitScript = agentloop.AgentToolNameProposeInitScriptUpdate
 
-func (app *InferencePlaygroundApp) playgroundToolDefinitions() []InferenceChatTool {
-	return app.playgroundToolDefinitionsForThreadLocked(app.CurrentThreadId)
-}
-
 func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(threadId string) []InferenceChatTool {
-	if app == nil || app.Developer {
+	if app == nil {
 		return nil
 	}
 
@@ -58,7 +54,7 @@ func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(thre
 }
 
 func (app *InferencePlaygroundApp) threadHasWorkbenchLocked(threadId string) bool {
-	workbenchId := strings.TrimSpace(app.Chat.WorkbenchId)
+	workbenchId := ""
 	if thread, ok := app.threadByIdLocked(threadId); ok {
 		workbenchId = strings.TrimSpace(thread.WorkbenchId)
 	}
@@ -96,19 +92,11 @@ func playgroundToolDefinitionWithOptionalFields(name string, description string,
 }
 
 func (app *InferencePlaygroundApp) playgroundToolDispatch(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
-	return app.playgroundToolDispatchWithMode(ctx, threadId, call, false)
-}
-
-func (app *InferencePlaygroundApp) playgroundToolDispatchForDeveloper(ctx context.Context, call InferenceChatToolCall) playgroundToolResult {
-	return app.playgroundToolDispatchWithMode(ctx, "", call, true)
-}
-
-func (app *InferencePlaygroundApp) playgroundToolDispatchWithMode(ctx context.Context, threadId string, call InferenceChatToolCall, allowDeveloper bool) playgroundToolResult {
 	name := strings.TrimSpace(call.Function.Name)
 	if call.Id == "" {
 		call.Id = name
 	}
-	if !app.playgroundToolAvailableForThread(threadId, name, allowDeveloper) {
+	if !app.playgroundToolAvailableForThread(threadId, name) {
 		return playgroundToolResult{Message: playgroundToolError(call.Id, fmt.Sprintf("tool %q is not available", name)), Error: "tool is not available"}
 	}
 
@@ -139,44 +127,6 @@ func (app *InferencePlaygroundApp) playgroundToolDispatchWithMode(ctx context.Co
 	default:
 		return playgroundToolResult{Message: playgroundToolError(call.Id, fmt.Sprintf("tool %q is not supported", name)), Error: "tool is not supported"}
 	}
-}
-
-func playgroundDeveloperSlashToolCall(prompt string) (InferenceChatToolCall, bool, string) {
-	prompt = strings.TrimSpace(prompt)
-	if !strings.HasPrefix(prompt, "/") {
-		return InferenceChatToolCall{}, false, ""
-	}
-	command, rest, _ := strings.Cut(strings.TrimPrefix(prompt, "/"), " ")
-	command = strings.TrimSpace(command)
-	rest = strings.TrimSpace(rest)
-	if command == "" {
-		return InferenceChatToolCall{}, false, ""
-	}
-
-	toolName := command
-	arguments := ""
-	switch command {
-	case "tool":
-		var rawArgs string
-		toolName, rawArgs, _ = strings.Cut(rest, " ")
-		toolName = strings.TrimSpace(toolName)
-		arguments = strings.TrimSpace(rawArgs)
-	case playgroundInternetToolWebFetch:
-		arguments = playgroundToolJSON(map[string]any{"url": rest})
-	default:
-		return InferenceChatToolCall{}, false, ""
-	}
-
-	if toolName == "" {
-		return InferenceChatToolCall{}, true, "missing tool name"
-	}
-	if arguments == "" {
-		return InferenceChatToolCall{}, true, "missing tool arguments"
-	}
-	if !json.Valid([]byte(arguments)) {
-		return InferenceChatToolCall{}, true, "tool arguments must be JSON"
-	}
-	return InferenceChatToolCall{Id: "dev-" + util.SecureToken(), Type: "function", Function: InferenceChatToolCallFunction{Name: toolName, Arguments: arguments}}, true, ""
 }
 
 func (app *InferencePlaygroundApp) inferenceToolWebFetch(ctx context.Context, call InferenceChatToolCall) playgroundToolResult {
@@ -287,7 +237,7 @@ func (app *InferencePlaygroundApp) inferenceToolProposeInitScriptUpdate(ctx cont
 	}
 
 	app.mu.Lock()
-	workbenchId := strings.TrimSpace(app.Chat.WorkbenchId)
+	workbenchId := ""
 	if thread, ok := app.threadByIdLocked(threadId); ok {
 		workbenchId = strings.TrimSpace(thread.WorkbenchId)
 	}
@@ -389,20 +339,13 @@ func playgroundToolJSON(value any) string {
 	return string(data)
 }
 
-func (app *InferencePlaygroundApp) playgroundToolAvailableForThread(threadId string, name string, allowDeveloper bool) bool {
+func (app *InferencePlaygroundApp) playgroundToolAvailableForThread(threadId string, name string) bool {
 	if app == nil {
 		return false
 	}
 	app.mu.Lock()
-	developer := app.Developer
-	if strings.TrimSpace(threadId) == "" {
-		threadId = app.CurrentThreadId
-	}
 	hasWorkbench := app.threadHasWorkbenchLocked(threadId)
 	app.mu.Unlock()
-	if !allowDeveloper && developer {
-		return false
-	}
 
 	switch name {
 	case "transcribe_file":

@@ -11,7 +11,6 @@ import (
 
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	apm "ucloud.dk/shared/pkg/accounting"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -222,53 +221,7 @@ func (app *InferencePlaygroundApp) playgroundInvalidateCompactionsFromLocked(thr
 		app.Threads[i].Compactions = slices.Clone(kept)
 		break
 	}
-	app.syncCurrentThreadCompactionViewLocked()
-}
-
-func (app *InferencePlaygroundApp) syncCurrentThreadCompactionViewLocked() {
-	thread, ok := app.currentThread()
-	if !ok {
-		app.Chat.Compactions = nil
-		if !app.Chat.Compacting {
-			app.Chat.CompactionStatus = ""
-		}
-		return
-	}
-	app.Chat.Compactions = slices.Clone(thread.Compactions)
-	if app.Chat.Compacting {
-		return
-	}
-	var pending *playgroundPendingCompaction
-	if app.pendingCompactions != nil {
-		pending = app.pendingCompactions[thread.Id]
-	}
-	pendingDone := playgroundPendingCompactionDone(pending)
-	pendingReady := pending != nil && pendingDone && pending.err == "" && strings.TrimSpace(pending.summary) != ""
-	pendingRunning := pending != nil && !pendingDone
-
-	if thread.CompactionTestRemaining > 0 {
-		when := "next message"
-		if thread.CompactionTestRemaining > 1 {
-			when = fmt.Sprintf("in %d messages", thread.CompactionTestRemaining)
-		}
-		if pendingReady {
-			app.Chat.CompactionStatus = fmt.Sprintf("Test compaction armed (%s). Pre-compaction ready", when)
-		} else if pendingRunning {
-			app.Chat.CompactionStatus = fmt.Sprintf("Test compaction armed (%s). Pre-compacting in background...", when)
-		} else {
-			app.Chat.CompactionStatus = fmt.Sprintf("Test compaction armed (%s)", when)
-		}
-		return
-	}
-	if pendingReady {
-		app.Chat.CompactionStatus = "Background pre-compaction ready"
-		return
-	}
-	if pendingRunning {
-		app.Chat.CompactionStatus = "Pre-compacting older context in background..."
-		return
-	}
-	app.Chat.CompactionStatus = ""
+	app.hubBroadcastCompactionStatusLocked(threadId)
 }
 
 func (app *InferencePlaygroundApp) playgroundContextWindowForModelLocked(modelId string) int {
@@ -278,7 +231,14 @@ func (app *InferencePlaygroundApp) playgroundContextWindowForModelLocked(modelId
 	return 0
 }
 
-func (app *InferencePlaygroundApp) playgroundEstimateThreadTokensLocked(thread *playgroundChatThread, extraPrompt string, extraAttachments []playgroundChatAttachment) int {
+func (app *InferencePlaygroundApp) playgroundMaxCompletionTokensForModelLocked(modelId string) int64 {
+	if model, ok := app.modelByName(modelId); ok && model.ChatSettings.MaxCompletionTokens > 0 {
+		return int64(model.ChatSettings.MaxCompletionTokens)
+	}
+	return 65536
+}
+
+func (app *InferencePlaygroundApp) playgroundEstimateThreadTokensLocked(thread *playgroundChatThread, modelId string, extraPrompt string, extraAttachments []playgroundChatAttachment) int {
 	if thread == nil {
 		return 0
 	}
@@ -290,7 +250,7 @@ func (app *InferencePlaygroundApp) playgroundEstimateThreadTokensLocked(thread *
 		latest = nil
 	}
 	var msgs []agentloop.AgentChatMessage
-	if sys := app.chatSystemPrompt(); sys != "" {
+	if sys := app.chatSystemPromptForThreadLocked(thread.Id, modelId); sys != "" {
 		msgs = append(msgs, agentloop.AgentChatMessage{Role: "system", Content: agentloop.AgentTextContent(sys)})
 	}
 	if latest != nil {
@@ -373,20 +333,16 @@ func (app *InferencePlaygroundApp) playgroundRunCompactionLLM(
 	return summary, infUsage, err
 }
 
-func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(threadId string, forceCutToEnd bool) bool {
-	var thread *playgroundChatThread
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			thread = &app.Threads[i]
-			break
-		}
-	}
-	if thread == nil || len(thread.Messages) == 0 {
+func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(threadId string, modelId string, forceCutToEnd bool) bool {
+	thread, ok := app.threadByIdLocked(threadId)
+	if !ok || len(thread.Messages) == 0 {
 		return false
 	}
-	modelId := app.Chat.ModelId
-	if threadModel := playgroundMostRecentMessageModel(thread.Messages); threadModel != "" && app.CurrentThreadId != threadId {
-		modelId = threadModel
+	if strings.TrimSpace(modelId) == "" {
+		modelId = playgroundMostRecentMessageModel(thread.Messages)
+	}
+	if modelId == "" {
+		modelId = app.firstModelFor(InferenceTextGeneration)
 	}
 	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
 	prevCut := playgroundCompactionPrevCut(thread.Compactions)
@@ -415,9 +371,9 @@ func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(thr
 	if len(snapshot) == 0 {
 		return false
 	}
-	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, "", nil))
+	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
 	owner := app.walletOwner()
-	bgCtx, bgCancel := context.WithCancel(context.Background())
+	bgCtx, bgCancel := context.WithCancel(app.hubCtx)
 	pending := &playgroundPendingCompaction{
 		threadId:        threadId,
 		prevCutIndex:    prevCut,
@@ -428,7 +384,8 @@ func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(thr
 		cancel:          bgCancel,
 	}
 	app.pendingCompactions[threadId] = pending
-	app.syncCurrentThreadCompactionViewLocked()
+	app.threadCompactionStatus[threadId] = ""
+	app.hubBroadcastCompactionStatusLocked(threadId)
 
 	go func() {
 		defer close(pending.done)
@@ -442,62 +399,45 @@ func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(thr
 
 		app.mu.Lock()
 		if app.pendingCompactions[threadId] == pending && bgCtx.Err() == nil {
-			app.syncCurrentThreadCompactionViewLocked()
-			session := app.session
-			snap := ucx.AppSnapshot(app)
-			app.mu.Unlock()
-			ucx.AppUpdateModelLocked(session, snap)
-			return
+			app.hubBroadcastCompactionStatusLocked(threadId)
 		}
+		app.hubScheduleIdleLocked()
 		app.mu.Unlock()
 	}()
 	return true
 }
 
-func (app *InferencePlaygroundApp) playgroundMaybeTriggerBackgroundCompaction(threadId string) {
+func (app *InferencePlaygroundApp) playgroundMaybeTriggerBackgroundCompaction(threadId string, modelId string) {
 	if threadId == "" {
 		return
 	}
 	app.mu.Lock()
-	var thread *playgroundChatThread
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			thread = &app.Threads[i]
-			break
-		}
-	}
-	if thread == nil || thread.Deleted {
-		app.mu.Unlock()
+	defer app.mu.Unlock()
+	thread, ok := app.threadByIdLocked(threadId)
+	if !ok || thread.Deleted {
 		return
 	}
-	modelId := app.Chat.ModelId
-	if threadModel := playgroundMostRecentMessageModel(thread.Messages); threadModel != "" && app.CurrentThreadId != threadId {
-		modelId = threadModel
+	if strings.TrimSpace(modelId) == "" {
+		modelId = playgroundMostRecentMessageModel(thread.Messages)
+	}
+	if modelId == "" {
+		modelId = app.firstModelFor(InferenceTextGeneration)
 	}
 	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	preThreshold := agentloop.AgentCompactionPreThreshold(contextWindow, app.Chat.MaxCompletionTokens)
+	preThreshold := agentloop.AgentCompactionPreThreshold(contextWindow, app.playgroundMaxCompletionTokensForModelLocked(modelId))
 	if preThreshold <= 0 {
-		app.mu.Unlock()
 		return
 	}
-	tokens := app.playgroundEstimateThreadTokensLocked(thread, "", nil)
+	tokens := app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil)
 	if tokens < preThreshold {
-		app.mu.Unlock()
 		return
 	}
-	started := app.playgroundStartBackgroundCompactionLocked(threadId, false)
-	if !started {
-		app.mu.Unlock()
-		return
-	}
-	session := app.session
-	snap := ucx.AppSnapshot(app)
-	app.mu.Unlock()
-	ucx.AppUpdateModelLocked(session, snap)
+	app.playgroundStartBackgroundCompactionLocked(threadId, modelId, false)
 }
 
 func (app *InferencePlaygroundApp) playgroundApplyCompactionRecordLocked(
 	threadId string,
+	modelId string,
 	cutIdx int,
 	summary string,
 	trigger string,
@@ -505,14 +445,8 @@ func (app *InferencePlaygroundApp) playgroundApplyCompactionRecordLocked(
 	usedPre bool,
 	usage InferenceChatUsage,
 ) (agentloop.AgentCompactionRecord, bool) {
-	var thread *playgroundChatThread
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			thread = &app.Threads[i]
-			break
-		}
-	}
-	if thread == nil {
+	thread, ok := app.threadByIdLocked(threadId)
+	if !ok {
 		return agentloop.AgentCompactionRecord{}, false
 	}
 	rec := agentloop.AgentCompactionRecord{
@@ -525,7 +459,7 @@ func (app *InferencePlaygroundApp) playgroundApplyCompactionRecordLocked(
 	}
 	thread.Compactions = append(thread.Compactions, rec)
 	thread.LastQuery = InferencePlaygroundTokenUsage{}
-	tokensAfter := int64(app.playgroundEstimateThreadTokensLocked(thread, "", nil))
+	tokensAfter := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
 	thread.Compactions[len(thread.Compactions)-1].TokensAfter = tokensAfter
 	rec.TokensAfter = tokensAfter
 	thread.LastQuery = InferencePlaygroundTokenUsage{
@@ -539,14 +473,15 @@ func (app *InferencePlaygroundApp) playgroundApplyCompactionRecordLocked(
 		thread.Usage.Output += turnUsage.Output
 		thread.Usage.Reported += turnUsage.Reported
 	}
+	thread.Revision++
 	thread.UpdatedAt = time.Now().UnixMilli()
 	thread.Dirty = true
-	if app.CurrentThreadId == threadId {
-		app.Chat.Usage.Session = thread.Usage
-		app.Chat.Usage.LastQuery = thread.LastQuery
-		app.Chat.Compactions = slices.Clone(thread.Compactions)
-	}
-	app.syncCurrentThreadCompactionViewLocked()
+	app.threadCompacting[threadId] = false
+	app.threadCompactionStatus[threadId] = ""
+	app.hubBroadcastCompactionAddedLocked(threadId, thread.Revision, rec)
+	app.hubBroadcastCompactionStatusLocked(threadId)
+	app.hubBroadcastUsageLocked(threadId, thread.Usage, thread.LastQuery)
+	app.flushThreadImmediateLocked(threadId)
 	return rec, true
 }
 
@@ -563,14 +498,8 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(
 	}
 
 	app.mu.Lock()
-	var thread *playgroundChatThread
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			thread = &app.Threads[i]
-			break
-		}
-	}
-	if thread == nil {
+	thread, ok := app.threadByIdLocked(threadId)
+	if !ok {
 		app.mu.Unlock()
 		return false
 	}
@@ -580,8 +509,8 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(
 		return false
 	}
 	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	hardThreshold := agentloop.AgentCompactionThreshold(contextWindow, app.Chat.MaxCompletionTokens)
-	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, "", nil))
+	hardThreshold := agentloop.AgentCompactionThreshold(contextWindow, app.playgroundMaxCompletionTokensForModelLocked(modelId))
+	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
 	shouldCompact := forcedByTest || (hardThreshold > 0 && int(tokensBefore) >= hardThreshold)
 	if !shouldCompact {
 		app.mu.Unlock()
@@ -609,19 +538,9 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(
 		fallbackSlice = playgroundChatMessagesToAgentMessages(thread.Messages[prevCut:fallbackCut])
 	}
 	setCompacting := func(active bool, status string) {
-		if app.CurrentThreadId == threadId {
-			app.Chat.Compacting = active
-			if active {
-				app.Chat.CompactionStatus = status
-			} else {
-				app.syncCurrentThreadCompactionViewLocked()
-			}
-			session := app.session
-			snap := ucx.AppSnapshot(app)
-			app.mu.Unlock()
-			ucx.AppUpdateModelLocked(session, snap)
-			return
-		}
+		app.threadCompacting[threadId] = active
+		app.threadCompactionStatus[threadId] = status
+		app.hubBroadcastCompactionStatusLocked(threadId)
 		app.mu.Unlock()
 	}
 
@@ -675,76 +594,64 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(
 	if forcedByTest {
 		trigger = "test"
 	}
-	if app.CurrentThreadId == threadId {
-		app.Chat.Compacting = false
-	}
-	_, applied := app.playgroundApplyCompactionRecordLocked(threadId, cutIdx, summary, trigger, tokensBefore, usedPre, compUsage)
-	if app.CurrentThreadId == threadId {
-		app.Chat.Curl = app.buildChatCurl()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
-		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
-		return applied
-	}
+	_, applied := app.playgroundApplyCompactionRecordLocked(threadId, modelId, cutIdx, summary, trigger, tokensBefore, usedPre, compUsage)
 	app.mu.Unlock()
 	return applied
 }
 
-func (app *InferencePlaygroundApp) playgroundHandleCompactionSlashCommand(prompt string) bool {
+func (app *InferencePlaygroundApp) playgroundHandleCompactionSlashCommandLocked(threadId string, modelId string, prompt string) bool {
 	trimmed := strings.TrimSpace(prompt)
 	command, rest, _ := strings.Cut(trimmed, " ")
 	rest = strings.TrimSpace(rest)
 
 	switch command {
 	case "/compact":
-		return app.playgroundRunManualCompaction(rest)
+		return app.playgroundRunManualCompactionLocked(threadId, modelId, rest)
 	case "/test-compaction":
-		return app.playgroundArmTestCompaction(1, false)
+		return app.playgroundArmTestCompactionLocked(threadId, modelId, 1, false)
 	case "/test-compaction2":
-		return app.playgroundArmTestCompaction(2, true)
+		return app.playgroundArmTestCompactionLocked(threadId, modelId, 2, true)
 	default:
 		return false
 	}
 }
 
-func (app *InferencePlaygroundApp) playgroundArmTestCompaction(messagesUntilTrigger int, triggerBackgroundNow bool) bool {
-	app.Chat.Loading = false
-	app.Chat.Prompt = ""
-	thread, ok := app.currentThread()
+func (app *InferencePlaygroundApp) playgroundArmTestCompactionLocked(threadId string, modelId string, messagesUntilTrigger int, triggerBackgroundNow bool) bool {
+	thread, ok := app.threadByIdLocked(threadId)
 	if !ok || len(thread.Messages) <= playgroundCompactionPrevCut(thread.Compactions) {
-		app.Chat.CompactionStatus = "Send at least one message before arming test compaction."
-		ucx.AppUpdateModel(app)
+		app.threadCompactionStatus[threadId] = "Send at least one message before arming test compaction."
+		app.hubBroadcastCompactionStatusLocked(threadId)
 		return true
 	}
 	app.playgroundCancelPendingCompactionLocked(thread.Id)
 	thread.CompactionTestRemaining = messagesUntilTrigger
+	app.threadCompactionStatus[thread.Id] = ""
 	if triggerBackgroundNow {
-		app.playgroundStartBackgroundCompactionLocked(thread.Id, true)
+		app.playgroundStartBackgroundCompactionLocked(thread.Id, modelId, true)
 	}
-	app.syncCurrentThreadCompactionViewLocked()
-	ucx.AppUpdateModel(app)
+	app.hubBroadcastCompactionStatusLocked(thread.Id)
 	return true
 }
 
-func (app *InferencePlaygroundApp) playgroundRunManualCompaction(focus string) bool {
-	app.Chat.Prompt = ""
-	thread, ok := app.currentThread()
+func (app *InferencePlaygroundApp) playgroundRunManualCompactionLocked(threadId string, modelId string, focus string) bool {
+	thread, ok := app.threadByIdLocked(threadId)
 	if !ok {
-		app.Chat.Loading = false
-		app.Chat.CompactionStatus = "Nothing to compact in an empty conversation."
-		ucx.AppUpdateModel(app)
+		app.threadCompactionStatus[threadId] = "Nothing to compact in an empty conversation."
+		app.hubBroadcastCompactionStatusLocked(threadId)
 		return true
 	}
 	prevCut := playgroundCompactionPrevCut(thread.Compactions)
 	if len(thread.Messages) <= prevCut {
-		app.Chat.Loading = false
-		app.Chat.CompactionStatus = "Nothing new to compact since the last compaction."
-		ucx.AppUpdateModel(app)
+		app.threadCompactionStatus[threadId] = "Nothing new to compact since the last compaction."
+		app.hubBroadcastCompactionStatusLocked(threadId)
 		return true
 	}
-	threadId := thread.Id
-	modelId := app.Chat.ModelId
+	if strings.TrimSpace(modelId) == "" {
+		modelId = playgroundMostRecentMessageModel(thread.Messages)
+	}
+	if modelId == "" {
+		modelId = app.firstModelFor(InferenceTextGeneration)
+	}
 	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
 	prevSummary := ""
 	if latest := playgroundLatestCompaction(thread.Compactions); latest != nil {
@@ -753,22 +660,20 @@ func (app *InferencePlaygroundApp) playgroundRunManualCompaction(focus string) b
 	cutIdx := len(thread.Messages)
 	snapshot := playgroundChatMessagesToAgentMessages(thread.Messages[prevCut:cutIdx])
 	if len(snapshot) == 0 {
-		app.Chat.Loading = false
-		app.Chat.CompactionStatus = "Nothing new to compact in this conversation."
-		ucx.AppUpdateModel(app)
+		app.threadCompactionStatus[threadId] = "Nothing new to compact in this conversation."
+		app.hubBroadcastCompactionStatusLocked(threadId)
 		return true
 	}
-	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, "", nil))
+	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
 	app.playgroundCancelPendingCompactionLocked(threadId)
 	thread.CompactionTestRemaining = 0
 
-	app.Chat.Loading = true
-	app.Chat.Compacting = true
-	app.Chat.CompactionStatus = "Compacting conversation..."
+	app.threadCompacting[threadId] = true
+	app.threadCompactionStatus[threadId] = "Compacting conversation..."
 	app.setThreadLoading(threadId, true)
+	app.hubBroadcastCompactionStatusLocked(threadId)
 	owner := app.walletOwner()
 	ctx := app.startChatContext(threadId)
-	ucx.AppUpdateUi(app)
 
 	go func() {
 		summary, usage, err := app.playgroundRunCompactionLLM(ctx, owner, modelId, contextWindow, prevSummary, snapshot, focus)
@@ -776,29 +681,19 @@ func (app *InferencePlaygroundApp) playgroundRunManualCompaction(focus string) b
 		app.mu.Lock()
 		app.unregisterChatCancel(threadId)
 		app.setThreadLoading(threadId, false)
-		if app.CurrentThreadId == threadId {
-			app.Chat.Loading = false
-			app.Chat.Compacting = false
-		}
+		app.threadCompacting[threadId] = false
 		if err != nil {
-			if app.CurrentThreadId == threadId {
-				if ctx.Err() != nil {
-					app.Chat.CompactionStatus = "Compaction cancelled."
-				} else {
-					app.Chat.CompactionStatus = "Compaction failed: " + err.Error()
-				}
+			if ctx.Err() != nil {
+				app.threadCompactionStatus[threadId] = "Compaction cancelled."
+			} else {
+				app.threadCompactionStatus[threadId] = "Compaction failed: " + err.Error()
 			}
+			app.hubBroadcastCompactionStatusLocked(threadId)
 		} else {
-			app.playgroundApplyCompactionRecordLocked(threadId, cutIdx, summary, "manual", tokensBefore, false, usage)
-			if app.CurrentThreadId == threadId {
-				app.Chat.Curl = app.buildChatCurl()
-			}
+			app.playgroundApplyCompactionRecordLocked(threadId, modelId, cutIdx, summary, "manual", tokensBefore, false, usage)
 		}
-		ui := app.UserInterface()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		app.hubScheduleIdleLocked()
 		app.mu.Unlock()
-		ucx.AppUpdateUiLocked(session, ui, snap)
 	}()
 	return true
 }

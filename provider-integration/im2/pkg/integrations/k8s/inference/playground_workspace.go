@@ -22,7 +22,6 @@ import (
 	inferencetools "ucloud.dk/pkg/integrations/k8s/inference/tools"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -71,9 +70,6 @@ type playgroundProbeJobResponse struct {
 	Supported bool   `json:"supported"`
 	Reason    string `json:"reason"`
 }
-
-var playgroundFolderSuggestRpc = ucx.Rpc[playgroundFolderSuggestRequest, playgroundFolderSuggestResponse]{CallName: "inferenceWorkspaceFolderSuggest"}
-var playgroundProbeJobRpc = ucx.Rpc[playgroundProbeJobRequest, playgroundProbeJobResponse]{CallName: "inferenceWorkspaceProbeJob"}
 
 var playgroundWebFetchTransportOnce sync.Once
 var playgroundWebFetchTransport *http.Transport
@@ -303,83 +299,78 @@ func playgroundEnsureWorkspaceFolderPath(owner orcapi.ResourceOwner, base string
 	return ""
 }
 
-func (app *InferencePlaygroundApp) registerWorkspaceRpcs() {
-	playgroundFolderSuggestRpc.Handler(app.session, func(ctx context.Context, req playgroundFolderSuggestRequest) (playgroundFolderSuggestResponse, error) {
-		threadId := strings.TrimSpace(req.ThreadId)
-		threadTitle := ""
-		existingFolder := ""
-		app.mu.Lock()
-		workbenchId := app.Chat.WorkbenchId
-		for i := range app.Threads {
-			if app.Threads[i].Id != threadId {
-				continue
-			}
-			threadTitle = app.Threads[i].Title
-			if strings.TrimSpace(app.Threads[i].WorkbenchId) != "" {
-				workbenchId = app.Threads[i].WorkbenchId
-			}
-			if app.Threads[i].Workspace != nil {
-				existingFolder = strings.TrimSpace(app.Threads[i].Workspace.FolderPath)
-			}
-			if existingFolder == "" {
-				existingFolder = strings.TrimSpace(app.Threads[i].WorkspaceFolder)
-			}
-			break
+func (app *InferencePlaygroundApp) playgroundSuggestFolder(req playgroundFolderSuggestRequest) (playgroundFolderSuggestResponse, error) {
+	threadId := strings.TrimSpace(req.ThreadId)
+	threadTitle := ""
+	existingFolder := ""
+	app.mu.Lock()
+	workbenchId := ""
+	for i := range app.Threads {
+		if app.Threads[i].Id != threadId {
+			continue
+		}
+		threadTitle = app.Threads[i].Title
+		if strings.TrimSpace(app.Threads[i].WorkbenchId) != "" {
+			workbenchId = app.Threads[i].WorkbenchId
+		}
+		if app.Threads[i].Workspace != nil {
+			existingFolder = strings.TrimSpace(app.Threads[i].Workspace.FolderPath)
 		}
 		if existingFolder == "" {
-			if workbench, ok := app.workbenchByIdLocked(workbenchId); ok {
-				existingFolder = strings.TrimSpace(workbench.FolderPath)
+			existingFolder = strings.TrimSpace(app.Threads[i].WorkspaceFolder)
+		}
+		break
+	}
+	if existingFolder == "" {
+		if workbench, ok := app.workbenchByIdLocked(workbenchId); ok {
+			existingFolder = strings.TrimSpace(workbench.FolderPath)
+		}
+	}
+	app.mu.Unlock()
+
+	if existingFolder != "" {
+		if internalPath, ok, _ := filesystem.UCloudToInternal(existingFolder); ok && playgroundWorkspaceFolderExists(internalPath) {
+			return playgroundFolderSuggestResponse{Path: existingFolder}, nil
+		}
+	}
+
+	base := strings.TrimSpace(req.SuggestedName)
+	if base == "" {
+		base = threadTitle
+	}
+	path := playgroundEnsureWorkspaceFolderPath(app.Owner, base)
+	if path != "" && threadId != "" {
+		app.mu.Lock()
+		for i := range app.Threads {
+			if app.Threads[i].Id == threadId {
+				app.Threads[i].WorkspaceFolder = path
+				app.Threads[i].Dirty = true
+				break
 			}
 		}
 		app.mu.Unlock()
-
-		if existingFolder != "" {
-			if internalPath, ok, _ := filesystem.UCloudToInternal(existingFolder); ok && playgroundWorkspaceFolderExists(internalPath) {
-				return playgroundFolderSuggestResponse{Path: existingFolder}, nil
-			}
-		}
-
-		base := strings.TrimSpace(req.SuggestedName)
-		if base == "" {
-			base = threadTitle
-		}
-		path := playgroundEnsureWorkspaceFolderPath(app.Owner, base)
-		if path != "" && threadId != "" {
-			app.mu.Lock()
-			for i := range app.Threads {
-				if app.Threads[i].Id == threadId {
-					app.Threads[i].WorkspaceFolder = path
-					app.Threads[i].Dirty = true
-					break
-				}
-			}
-			app.mu.Unlock()
-		}
-		return playgroundFolderSuggestResponse{Path: path}, nil
-	})
-
-	playgroundProbeJobRpc.Handler(app.session, func(ctx context.Context, req playgroundProbeJobRequest) (playgroundProbeJobResponse, error) {
-		job, errMsg := playgroundValidateWorkspaceJob(app.Owner, req.JobId)
-		if errMsg != "" {
-			return playgroundProbeJobResponse{Supported: false, Reason: errMsg}, nil
-		}
-		if job.Status.State != orcapi.JobStateRunning {
-			return playgroundProbeJobResponse{Supported: false, Reason: fmt.Sprintf("job is currently %s", job.Status.State)}, nil
-		}
-		ok, reason := playgroundProbeJobAgent(job.Id)
-		return playgroundProbeJobResponse{Supported: ok, Reason: reason}, nil
-	})
+	}
+	return playgroundFolderSuggestResponse{Path: path}, nil
 }
 
-func (app *InferencePlaygroundApp) refreshCurrentWorkspaceStatusLocked() {
-	app.Chat.ProviderId = cfg.Provider.Id
+func (app *InferencePlaygroundApp) playgroundProbeJobRpcHandler(req playgroundProbeJobRequest) playgroundProbeJobResponse {
+	job, errMsg := playgroundValidateWorkspaceJob(app.Owner, req.JobId)
+	if errMsg != "" {
+		return playgroundProbeJobResponse{Supported: false, Reason: errMsg}
+	}
+	if job.Status.State != orcapi.JobStateRunning {
+		return playgroundProbeJobResponse{Supported: false, Reason: fmt.Sprintf("job is currently %s", job.Status.State)}
+	}
+	ok, reason := playgroundProbeJobAgent(job.Id)
+	return playgroundProbeJobResponse{Supported: ok, Reason: reason}
+}
 
-	thread, hasThread := app.currentThread()
-	workbenchId := strings.TrimSpace(app.Chat.WorkbenchId)
+func (app *InferencePlaygroundApp) workspaceStatusForThreadLocked(threadId string) playgroundWorkspaceStatus {
+	thread, hasThread := app.threadByIdLocked(threadId)
+	workbenchId := ""
 	if hasThread {
 		workbenchId = strings.TrimSpace(thread.WorkbenchId)
 	}
-	app.Chat.WorkbenchId = workbenchId
 
 	status := playgroundWorkspaceStatus{
 		ProviderId:  cfg.Provider.Id,
@@ -393,17 +384,11 @@ func (app *InferencePlaygroundApp) refreshCurrentWorkspaceStatusLocked() {
 			status.JobId = workbench.JobId
 		}
 	} else if workbenchId != "" {
-		app.Chat.WorkbenchId = ""
 		status.WorkbenchId = ""
 		if hasThread {
 			thread.WorkbenchId = ""
 			thread.Dirty = true
 		}
-	}
-	if hasThread && hasThreadPendingApproval(thread) {
-		app.Chat.PendingApproval = *thread.PendingApproval
-	} else {
-		app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
 	}
 
 	jobId := status.JobId
@@ -415,31 +400,24 @@ func (app *InferencePlaygroundApp) refreshCurrentWorkspaceStatusLocked() {
 		}
 	}
 	if jobId == "" {
-		app.Chat.Workspace = status
-		return
+		return status
 	}
 
 	job, found := ctrl.JobRetrieve(jobId)
 	if !found || job == nil {
 		status.State = "UNKNOWN"
 		status.Error = "Workbench job is not running; send a message to start it again"
-		app.Chat.Workspace = status
-		return
+		return status
 	}
 	if job.Status.State.IsFinal() {
 		status.State = string(job.Status.State)
 		status.Error = playgroundJobLastStatusMessage(job)
-		app.Chat.Workspace = status
-		return
+		return status
 	}
 
-	threadId := ""
-	if hasThread {
-		threadId = thread.Id
-		if strings.TrimSpace(thread.WorkbenchId) != "" &&
-			(thread.Workspace == nil || strings.TrimSpace(thread.Workspace.JobId) != jobId) {
-			app.applyWorkbenchToThreadLocked(thread)
-		}
+	if hasThread && strings.TrimSpace(thread.WorkbenchId) != "" &&
+		(thread.Workspace == nil || strings.TrimSpace(thread.Workspace.JobId) != jobId) {
+		app.applyWorkbenchToThreadLocked(thread)
 	}
 	wsRef := agentloop.AgentWorkspaceRef{
 		JobId:      jobId,
@@ -467,7 +445,7 @@ func (app *InferencePlaygroundApp) refreshCurrentWorkspaceStatusLocked() {
 	status.DynamicFolderMounts = wsCtx.DynamicFolderMounts
 	status.FolderPath = wsCtx.FolderPath
 	status.Mounts = wsCtx.Mounts
-	app.Chat.Workspace = status
+	return status
 }
 
 func hasThreadPendingApproval(thread *playgroundChatThread) bool {
@@ -551,12 +529,11 @@ func playgroundWorkspaceJobFailureMessage(jobId string) string {
 	return "Lost connection to the workbench job. Send another message to reconnect."
 }
 
-func (app *InferencePlaygroundApp) handleWorkspaceAttach(threadId string, jobId string, folderPath string, workbenchId string, newThread bool) {
+func (app *InferencePlaygroundApp) handleWorkspaceAttachLocked(threadId string, jobId string, folderPath string, workbenchId string, newThread bool) string {
 	job, errMsg := playgroundValidateWorkspaceJob(app.Owner, jobId)
 	if errMsg != "" {
-		app.Chat.Workspace.Error = errMsg
-		ucx.AppUpdateModel(app)
-		return
+		app.hubBroadcastNoticeLocked(threadId, 1, errMsg)
+		return ""
 	}
 
 	workbenchId = strings.TrimSpace(workbenchId)
@@ -579,6 +556,7 @@ func (app *InferencePlaygroundApp) handleWorkspaceAttach(threadId string, jobId 
 		newThread = true
 	}
 
+	createdNew := false
 	if newThread {
 		now := time.Now().UnixMilli()
 		thread := playgroundChatThread{
@@ -587,27 +565,16 @@ func (app *InferencePlaygroundApp) handleWorkspaceAttach(threadId string, jobId 
 			CreatedAt:      now,
 			UpdatedAt:      now,
 			WorkbenchId:    workbenchId,
-			MachineOptions: slices.Clone(app.agentMachineOptionsForCurrentThread()),
+			MachineOptions: slices.Clone(app.agentMachineOptionsForThreadLocked("")),
 			Dirty:          true,
 		}
 		app.Threads = append([]playgroundChatThread{thread}, app.Threads...)
-		app.CurrentThreadId = thread.Id
-		app.Chat.WorkbenchId = workbenchId
-		app.Chat.MachineOptions = slices.Clone(thread.MachineOptions)
-		app.Chat.Messages = nil
-		app.Chat.ImageReference = ""
-		app.Chat.AudioReference = ""
-		app.Chat.Loading = false
-		app.Chat.StreamingMessages = nil
-		app.Chat.StreamingThreadId = ""
-		app.Chat.Usage = InferencePlaygroundTokenUsageState{}
-		app.Chat.InternetPermission = playgroundInternetPermission{}
-		app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
 		target = &app.Threads[0]
 		threadId = thread.Id
+		createdNew = true
 	}
 	if target == nil {
-		return
+		return ""
 	}
 
 	if workbenchId != "" {
@@ -619,7 +586,7 @@ func (app *InferencePlaygroundApp) handleWorkspaceAttach(threadId string, jobId 
 	}
 	workbench := app.ensureWorkbenchForThreadLocked(target, job, folderPath)
 	if workbench == nil {
-		return
+		return ""
 	}
 	app.updateWorkbenchFromJobLocked(workbench, job, folderPath)
 	persisted := inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, workbench)
@@ -627,19 +594,20 @@ func (app *InferencePlaygroundApp) handleWorkspaceAttach(threadId string, jobId 
 	app.applyWorkbenchToThreadLocked(target)
 	target.Dirty = true
 	target.UpdatedAt = time.Now().UnixMilli()
-	if app.CurrentThreadId == threadId {
-		app.Chat.WorkbenchId = workbench.Id
-	}
-	app.refreshCurrentWorkspaceStatusLocked()
+	app.hubBroadcastWorkbenchUpsertLocked(*workbench)
+	app.hubBroadcastThreadSummaryLocked(threadId)
+	app.hubBroadcastWorkspaceStatusLocked(threadId)
 	if !persisted {
-		app.Chat.Workspace.Error = "Could not save the workbench record"
+		app.hubBroadcastNoticeLocked(threadId, 1, "Could not save the workbench record")
 	}
-	app.Chat.Curl = app.buildChatCurl()
-	ucx.AppUpdateModel(app)
 
 	if job.Status.State != orcapi.JobStateRunning && !job.Status.State.IsFinal() {
 		go app.watchWorkspaceJobStartup(threadId, job.Id)
 	}
+	if createdNew {
+		return threadId
+	}
+	return ""
 }
 
 func firstNonEmpty(values ...string) string {
@@ -652,7 +620,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 func (app *InferencePlaygroundApp) watchWorkspaceJobStartup(threadId string, jobId string) {
-	ctx := app.sessionContextLocked()
+	ctx := app.hubCtx
 	deadline := time.Now().Add(playgroundWorkspaceStartWait)
 	for time.Now().Before(deadline) {
 		select {
@@ -665,24 +633,17 @@ func (app *InferencePlaygroundApp) watchWorkspaceJobStartup(threadId string, job
 			return
 		}
 		app.mu.Lock()
-		if app.CurrentThreadId == threadId {
-			app.refreshCurrentWorkspaceStatusLocked()
-			session := app.session
-			model := ucx.AppSnapshot(app)
-			app.mu.Unlock()
-			ucx.AppUpdateModelLocked(session, model)
-		} else {
-			app.mu.Unlock()
-		}
+		app.hubBroadcastWorkspaceStatusLocked(threadId)
+		app.mu.Unlock()
 		if job.Status.State == orcapi.JobStateRunning || job.Status.State.IsFinal() {
 			return
 		}
 	}
 }
 
-func (app *InferencePlaygroundApp) handleWorkspaceDetach(threadId string) {
+func (app *InferencePlaygroundApp) handleWorkspaceDetachLocked(threadId string) {
 	if threadId == "" {
-		threadId = app.CurrentThreadId
+		return
 	}
 	app.closeAgentMux(threadId)
 	inferenceAgentLeaseDelete(threadId)
@@ -700,13 +661,10 @@ func (app *InferencePlaygroundApp) handleWorkspaceDetach(threadId string) {
 			break
 		}
 	}
-	if app.CurrentThreadId == threadId {
-		app.Chat.WorkbenchId = ""
-	}
 	app.setThreadLoading(threadId, false)
-	app.refreshCurrentWorkspaceStatusLocked()
-	app.Chat.Curl = app.buildChatCurl()
-	ucx.AppUpdateModel(app)
+	app.hubBroadcastApprovalLocked(threadId, nil)
+	app.hubBroadcastWorkspaceStatusLocked(threadId)
+	app.hubBroadcastThreadSummaryLocked(threadId)
 }
 
 func (app *InferencePlaygroundApp) closeAgentMux(threadId string) {
@@ -915,15 +873,8 @@ func (app *InferencePlaygroundApp) runWorkspaceTurn(
 		}
 		job = updated
 		app.mu.Lock()
-		if app.CurrentThreadId == threadId {
-			app.refreshCurrentWorkspaceStatusLocked()
-			session := app.session
-			snap := ucx.AppSnapshot(app)
-			app.mu.Unlock()
-			ucx.AppUpdateModelLocked(session, snap)
-		} else {
-			app.mu.Unlock()
-		}
+		app.hubBroadcastWorkspaceStatusLocked(threadId)
+		app.mu.Unlock()
 	}
 
 	if startupPartAdded {
@@ -994,7 +945,7 @@ func (app *InferencePlaygroundApp) runWorkspaceTurn(
 		prev.close()
 	}
 	app.agentMuxClients[threadId] = muxClient
-	app.refreshCurrentWorkspaceStatusLocked()
+	app.hubBroadcastWorkspaceStatusLocked(threadId)
 	app.mu.Unlock()
 
 	startPayload := &agentloop.AgentStartTurnPayload{
@@ -1072,11 +1023,10 @@ func (app *InferencePlaygroundApp) reattachWorkspaceTurnIfActive(threadId string
 			}
 		}
 		app.setThreadLoading(threadId, false)
-		app.refreshCurrentWorkspaceStatusLocked()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		app.hubBroadcastApprovalLocked(threadId, nil)
+		app.hubBroadcastWorkspaceStatusLocked(threadId)
+		app.hubScheduleIdleLocked()
 		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
 		return
 	}
 
@@ -1119,7 +1069,7 @@ func (app *InferencePlaygroundApp) reattachWorkspaceTurnIfActive(threadId string
 }
 
 func (app *InferencePlaygroundApp) consumeAgentMuxLoop(threadId string, client *playgroundAgentMuxClient) bool {
-	sessionCtx := app.sessionContextLocked()
+	sessionCtx := app.hubCtx
 	stopWatch := make(chan struct{})
 	go func() {
 		select {
@@ -1150,15 +1100,10 @@ func (app *InferencePlaygroundApp) consumeAgentMuxLoop(threadId string, client *
 			} else if msg.RunState == agentloop.AgentRunStateIdle {
 				app.mu.Lock()
 				app.setThreadLoading(threadId, false)
-				if app.CurrentThreadId == threadId {
-					app.Chat.Loading = false
-					app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-					app.refreshCurrentWorkspaceStatusLocked()
-				}
-				session := app.session
-				snap := ucx.AppSnapshot(app)
+				app.hubBroadcastApprovalLocked(threadId, nil)
+				app.hubBroadcastWorkspaceStatusLocked(threadId)
+				app.hubScheduleIdleLocked()
 				app.mu.Unlock()
-				ucx.AppUpdateModelLocked(session, snap)
 				return true
 			}
 
@@ -1204,19 +1149,16 @@ func (app *InferencePlaygroundApp) applyAgentSnapshot(threadId string, persisted
 	}
 	isActive := runState == agentloop.AgentRunStateRunning || runState == agentloop.AgentRunStateAwaitingApproval
 	app.setThreadLoading(threadId, isActive)
-	if app.CurrentThreadId == threadId {
-		app.Chat.Messages = slices.Clone(loaded.Messages)
-		app.Chat.Usage.Session = loaded.Usage
-		app.Chat.Usage.LastQuery = loaded.LastQuery
-		app.Chat.Loading = isActive
-		app.syncCurrentThreadCompactionViewLocked()
-		app.prepareChatMessagesForUi()
-		app.refreshCurrentWorkspaceStatusLocked()
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		detail := app.hubThreadDetailLocked(thread)
+		for conn := range app.conns {
+			if conn.activeThreadId == threadId {
+				app.hubSendThreadOpened(conn, detail)
+			}
+		}
 	}
-	session := app.session
-	snap := ucx.AppSnapshot(app)
+	app.hubBroadcastThreadSummaryLocked(threadId)
 	app.mu.Unlock()
-	ucx.AppUpdateModelLocked(session, snap)
 }
 
 func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop.AgentStreamEvent) bool {
@@ -1236,15 +1178,7 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 			ev.OutputTokens,
 			ev.GenerationMs,
 		)
-		if app.CurrentThreadId == threadId && ev.AssistantIndex >= 0 && ev.AssistantIndex < len(app.Chat.Messages) {
-			msg := app.Chat.Messages[ev.AssistantIndex]
-			app.Chat.StreamingMessages = []playgroundChatMessage{msg}
-			app.Chat.StreamingThreadId = threadId
-			app.mu.Unlock()
-			app.sendStreamingMessagePatch()
-		} else {
-			app.mu.Unlock()
-		}
+		app.mu.Unlock()
 		return false
 
 	case "part":
@@ -1258,30 +1192,23 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 
 	case "approval":
 		app.mu.Lock()
+		var activeApproval *agentloop.AgentPendingApproval
 		for i := range app.Threads {
 			if app.Threads[i].Id == threadId {
 				app.Threads[i].RunState = ev.RunState
 				if ev.Approval != nil && ev.Approval.Active {
 					copyApproval := *ev.Approval
 					app.Threads[i].PendingApproval = &copyApproval
+					activeApproval = &copyApproval
 				} else {
 					app.Threads[i].PendingApproval = nil
 				}
 				break
 			}
 		}
-		if app.CurrentThreadId == threadId {
-			if ev.Approval != nil && ev.Approval.Active {
-				app.Chat.PendingApproval = *ev.Approval
-			} else {
-				app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-			}
-			app.refreshCurrentWorkspaceStatusLocked()
-		}
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		app.hubBroadcastApprovalLocked(threadId, activeApproval)
+		app.hubBroadcastWorkspaceStatusLocked(threadId)
 		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
 		return false
 
 	case "complete":
@@ -1303,6 +1230,7 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 			if app.Threads[i].Id == threadId {
 				app.Threads[i].RunState = agentloop.AgentRunStateIdle
 				app.Threads[i].PendingApproval = nil
+				app.Threads[i].Revision++
 				break
 			}
 		}
@@ -1317,24 +1245,17 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 			TotalTokens:         int(ev.LastUsage.TotalTokens),
 			PromptTokensDetails: util.OptValue(InferenceChatTokenDetails{CachedTokens: int(ev.LastUsage.CachedTokens)}),
 		})
-		if app.Chat.StreamingThreadId == threadId {
-			app.Chat.StreamingMessages = nil
-			app.Chat.StreamingThreadId = ""
-		}
 		app.setThreadLoading(threadId, false)
-		if app.CurrentThreadId == threadId {
-			app.Chat.Loading = false
-			app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-			app.prepareChatMessagesForUi()
-			app.refreshCurrentWorkspaceStatusLocked()
+		app.hubBroadcastApprovalLocked(threadId, nil)
+		app.hubBroadcastWorkspaceStatusLocked(threadId)
+		if thread, ok := app.threadByIdLocked(threadId); ok && ev.AssistantIndex >= 0 && ev.AssistantIndex < len(thread.Messages) {
+			app.hubBroadcastMessageFinishLocked(threadId, thread.Revision, ev.AssistantIndex, thread.Messages[ev.AssistantIndex])
+			app.hubBroadcastThreadSummaryLocked(threadId)
 		}
-		app.Chat.Curl = app.buildChatCurl()
-		ui := app.UserInterface()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		app.flushThreadImmediateLocked(threadId)
+		app.hubScheduleIdleLocked()
 		app.mu.Unlock()
-		ucx.AppUpdateUiLocked(session, ui, snap)
-		go app.playgroundMaybeTriggerBackgroundCompaction(threadId)
+		go app.playgroundMaybeTriggerBackgroundCompaction(threadId, ev.ModelName)
 		return true
 	}
 	return false
@@ -1356,7 +1277,7 @@ func (app *InferencePlaygroundApp) detachWorkspaceJobLocked(threadId string) {
 func (app *InferencePlaygroundApp) reportWorkspaceJobFailure(threadId string, jobId string, assistantIndex int, modelName string) {
 	app.mu.Lock()
 	app.detachWorkspaceJobLocked(threadId)
-	app.refreshCurrentWorkspaceStatusLocked()
+	app.hubBroadcastWorkspaceStatusLocked(threadId)
 	app.mu.Unlock()
 	app.finishWorkspaceTurnWithError(threadId, assistantIndex, modelName, playgroundWorkspaceJobFailureMessage(jobId))
 }
@@ -1373,9 +1294,9 @@ func (app *InferencePlaygroundApp) runChatAfterWorkspaceFailure(ctx context.Cont
 
 	app.mu.Lock()
 	app.detachWorkspaceJobLocked(threadId)
-	app.refreshCurrentWorkspaceStatusLocked()
+	app.hubBroadcastWorkspaceStatusLocked(threadId)
 	app.prepareChatToolsForThreadLocked(threadId, &request)
-	if systemPrompt := app.chatSystemPromptForThreadLocked(threadId); systemPrompt != "" {
+	if systemPrompt := app.chatSystemPromptForThreadLocked(threadId, request.Model); systemPrompt != "" {
 		system := InferenceChatMessage{Role: "system", Content: inferenceChatTextContent(systemPrompt)}
 		if len(request.Messages) > 0 && request.Messages[0].Role == "system" {
 			request.Messages[0] = system
@@ -1402,11 +1323,7 @@ func (app *InferencePlaygroundApp) runChatAfterWorkspaceFailure(ctx context.Cont
 			request.Messages[len(request.Messages)-1].Content = inferenceChatTextContent(playgroundToolJSON(updated))
 		}
 	}
-	app.Chat.Curl = app.buildChatCurl()
-	session := app.session
-	snap := ucx.AppSnapshot(app)
 	app.mu.Unlock()
-	ucx.AppUpdateModelLocked(session, snap)
 	app.runChatResponse(ctx, app.walletOwner(), threadId, assistantIndex, request)
 }
 
@@ -1419,25 +1336,21 @@ func (app *InferencePlaygroundApp) finishWorkspaceTurnWithError(threadId string,
 		if app.Threads[i].Id == threadId {
 			app.Threads[i].RunState = agentloop.AgentRunStateIdle
 			app.Threads[i].PendingApproval = nil
+			app.Threads[i].Revision++
 			app.Threads[i].Dirty = true
 			break
 		}
 	}
-	if app.Chat.StreamingThreadId == threadId {
-		app.Chat.StreamingMessages = nil
-		app.Chat.StreamingThreadId = ""
-	}
 	app.setThreadLoading(threadId, false)
-	if app.CurrentThreadId == threadId {
-		app.Chat.Loading = false
-		app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-		app.refreshCurrentWorkspaceStatusLocked()
+	app.hubBroadcastApprovalLocked(threadId, nil)
+	app.hubBroadcastWorkspaceStatusLocked(threadId)
+	if thread, ok := app.threadByIdLocked(threadId); ok && assistantIndex >= 0 && assistantIndex < len(thread.Messages) {
+		app.hubBroadcastMessageFinishLocked(threadId, thread.Revision, assistantIndex, thread.Messages[assistantIndex])
+		app.hubBroadcastThreadSummaryLocked(threadId)
 	}
-	ui := app.UserInterface()
-	session := app.session
-	snap := ucx.AppSnapshot(app)
+	app.flushThreadImmediateLocked(threadId)
+	app.hubScheduleIdleLocked()
 	app.mu.Unlock()
-	ucx.AppUpdateUiLocked(session, ui, snap)
 }
 
 func (app *InferencePlaygroundApp) requestWorkspaceProposal(ctx context.Context, threadId string, approval agentloop.AgentPendingApproval) agentloop.AgentApprovalDecision {
@@ -1460,13 +1373,9 @@ func (app *InferencePlaygroundApp) requestWorkspaceProposal(ctx context.Context,
 			break
 		}
 	}
-	if app.CurrentThreadId == threadId {
-		app.Chat.PendingApproval = approval
-	}
-	session := app.session
-	snap := ucx.AppSnapshot(app)
+	approvalCopy := approval
+	app.hubBroadcastApprovalLocked(threadId, &approvalCopy)
 	app.mu.Unlock()
-	ucx.AppUpdateModelLocked(session, snap)
 
 	defer func() {
 		app.workspaceProposalPendingMu.Lock()
@@ -1485,13 +1394,8 @@ func (app *InferencePlaygroundApp) requestWorkspaceProposal(ctx context.Context,
 				break
 			}
 		}
-		if app.CurrentThreadId == threadId {
-			app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-		}
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		app.hubBroadcastApprovalLocked(threadId, nil)
 		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
 	}()
 
 	select {
@@ -1510,9 +1414,7 @@ func (app *InferencePlaygroundApp) clearPendingApprovalLocked(threadId string) {
 			break
 		}
 	}
-	if app.CurrentThreadId == threadId {
-		app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-	}
+	app.hubBroadcastApprovalLocked(threadId, nil)
 }
 
 func (app *InferencePlaygroundApp) setThreadRunStateLocked(threadId string, state string) {
@@ -1524,28 +1426,14 @@ func (app *InferencePlaygroundApp) setThreadRunStateLocked(threadId string, stat
 	}
 }
 
-func (app *InferencePlaygroundApp) handleApprovalResponse(val ucx.Value) {
-	if val.Kind != ucx.ValueObject {
+func (app *InferencePlaygroundApp) handleApprovalResponseWireLocked(req playgroundWireApprovalRespond) {
+	threadId := strings.TrimSpace(req.ThreadId)
+	if threadId == "" {
 		return
 	}
-	threadId := strings.TrimSpace(val.Object["threadId"].String)
-	if threadId == "" {
-		threadId = app.CurrentThreadId
-	}
-	toolCallId := strings.TrimSpace(val.Object["toolCallId"].String)
-	kind := strings.TrimSpace(val.Object["kind"].String)
-	decision := agentloop.AgentApprovalDecision{
-		Approved:       val.Object["approved"].Bool,
-		WorkbenchId:    strings.TrimSpace(val.Object["workbenchId"].String),
-		JobId:          strings.TrimSpace(val.Object["jobId"].String),
-		ProviderId:     strings.TrimSpace(val.Object["providerId"].String),
-		MountPath:      strings.TrimSpace(val.Object["mountPath"].String),
-		FolderPath:     strings.TrimSpace(val.Object["folderPath"].String),
-		InitScript:     val.Object["initScript"].String,
-		InitScriptPath: strings.TrimSpace(val.Object["initScriptPath"].String),
-		ExtendedByMins: int(val.Object["extendedByMins"].S64),
-		Error:          strings.TrimSpace(val.Object["error"].String),
-	}
+	toolCallId := strings.TrimSpace(req.ToolCallId)
+	kind := strings.TrimSpace(req.Kind)
+	decision := req.Decision
 
 	if kind == agentloop.AgentApprovalWorkbench || kind == agentloop.AgentApprovalInitScriptUpdate {
 		app.workspaceProposalPendingMu.Lock()
@@ -1557,11 +1445,10 @@ func (app *InferencePlaygroundApp) handleApprovalResponse(val ucx.Value) {
 			if ch == nil {
 				app.setThreadRunStateLocked(threadId, agentloop.AgentRunStateIdle)
 			}
-			app.refreshCurrentWorkspaceStatusLocked()
-			ucx.AppUpdateModel(app)
+			app.hubBroadcastWorkspaceStatusLocked(threadId)
 
 			if decision.Approved && decision.JobId != "" {
-				app.handleWorkspaceAttach(threadId, decision.JobId, decision.FolderPath, decision.WorkbenchId, false)
+				app.handleWorkspaceAttachLocked(threadId, decision.JobId, decision.FolderPath, decision.WorkbenchId, false)
 			}
 
 			if ch != nil {
@@ -1582,9 +1469,8 @@ func (app *InferencePlaygroundApp) handleApprovalResponse(val ucx.Value) {
 				ToolCallId:       toolCallId,
 				ApprovalDecision: &decision,
 			})
-			app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-			app.refreshCurrentWorkspaceStatusLocked()
-			ucx.AppUpdateModel(app)
+			app.clearPendingApprovalLocked(threadId)
+			app.hubBroadcastWorkspaceStatusLocked(threadId)
 			return
 		}
 	}

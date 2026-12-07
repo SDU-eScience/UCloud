@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 )
 
 // NOTE(Dan): This is a simple wrapper around a buffer providing convenient functions for dealing with binary messages
@@ -243,4 +244,55 @@ func (b *UBuffer) WriteBytes(val []byte) {
 	if err != nil {
 		b.Error = err
 	}
+}
+
+func (b *UBuffer) Bytes() []byte {
+	return b._buf.Bytes()
+}
+
+func (b *UBuffer) WriteBool(val bool) {
+	if val {
+		b.WriteU8(1)
+	} else {
+		b.WriteU8(0)
+	}
+}
+
+func (b *UBuffer) ReadBool() bool {
+	return b.ReadU8() != 0
+}
+
+func (b *UBuffer) WriteF64(val float64) {
+	b.WriteU64(math.Float64bits(val))
+}
+
+func (b *UBuffer) ReadF64() float64 {
+	return math.Float64frombits(b.ReadU64())
+}
+
+func (b *UBuffer) WriteBytesVarint(val []byte) {
+	b.WriteUvarint(uint64(len(val)))
+	if len(val) > 0 {
+		b.WriteBytes(val)
+	}
+}
+
+func (b *UBuffer) ReadBytesVarintLimited(maxBytes int) []byte {
+	size := b.ReadUvarint()
+	if b.Error != nil || size == 0 {
+		return nil
+	}
+	if size > uint64(maxBytes) || b._buf.Len() < int(size) {
+		b.Error = errors.New("binary payload exceeds bounds")
+		return nil
+	}
+	return b.ReadNext(int(size))
+}
+
+func (b *UBuffer) ReadStringVarintLimited(maxBytes int) string {
+	data := b.ReadBytesVarintLimited(maxBytes)
+	if len(data) == 0 {
+		return ""
+	}
+	return string(data)
 }

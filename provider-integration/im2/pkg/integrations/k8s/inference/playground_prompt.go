@@ -9,21 +9,22 @@ import (
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 )
 
-func (app *InferencePlaygroundApp) chatSystemPrompt() string {
-	return app.chatSystemPromptForThreadLocked(app.CurrentThreadId)
-}
-
-func (app *InferencePlaygroundApp) chatSystemPromptForThreadLocked(threadId string) string {
-	if app == nil || app.Developer {
-		return strings.TrimSpace(app.Chat.SystemPrompt)
+func (app *InferencePlaygroundApp) chatSystemPromptForThreadLocked(threadId string, modelId string) string {
+	if app == nil {
+		return ""
 	}
-	if strings.TrimSpace(threadId) == "" {
-		threadId = app.CurrentThreadId
+	if strings.TrimSpace(modelId) == "" {
+		if thread, ok := app.threadByIdLocked(threadId); ok {
+			modelId = playgroundMostRecentMessageModel(thread.Messages)
+		}
+		if modelId == "" {
+			modelId = app.firstModelFor(InferenceTextGeneration)
+		}
 	}
 
-	model, ok := app.modelByName(app.Chat.ModelId)
+	model, ok := app.modelByName(modelId)
 	if !ok {
-		model = InferenceModel{Name: app.Chat.ModelId, Title: app.Chat.ModelId}
+		model = InferenceModel{Name: modelId, Title: modelId}
 	}
 	title := strings.TrimSpace(model.Title)
 	if title == "" {
@@ -54,7 +55,7 @@ func (app *InferencePlaygroundApp) chatSystemPromptForThreadLocked(threadId stri
 func (app *InferencePlaygroundApp) threadByIdLocked(threadId string) (*playgroundChatThread, bool) {
 	threadId = strings.TrimSpace(threadId)
 	if threadId == "" {
-		return app.currentThread()
+		return nil, false
 	}
 	for i := range app.Threads {
 		if app.Threads[i].Id == threadId {
@@ -76,7 +77,7 @@ func (app *InferencePlaygroundApp) threadInternetDeniedLocked(threadId string) b
 }
 
 func (app *InferencePlaygroundApp) agentWorkbenchStatusForThreadLocked(threadId string) *agentloop.AgentWorkbenchStatus {
-	workbenchId := strings.TrimSpace(app.Chat.WorkbenchId)
+	workbenchId := ""
 	jobId := ""
 	if thread, ok := app.threadByIdLocked(threadId); ok {
 		workbenchId = strings.TrimSpace(thread.WorkbenchId)
@@ -116,12 +117,8 @@ func (app *InferencePlaygroundApp) agentWorkbenchStatusForThreadLocked(threadId 
 	return status
 }
 
-func (app *InferencePlaygroundApp) agentMachineOptionsForCurrentThread() []agentloop.AgentMachineOption {
-	return app.agentMachineOptionsForThreadLocked(app.CurrentThreadId)
-}
-
 func (app *InferencePlaygroundApp) agentMachineOptionsForThreadLocked(threadId string) []agentloop.AgentMachineOption {
-	if app == nil || app.Developer {
+	if app == nil {
 		return nil
 	}
 	if thread, ok := app.threadByIdLocked(threadId); ok {
@@ -129,15 +126,9 @@ func (app *InferencePlaygroundApp) agentMachineOptionsForThreadLocked(threadId s
 			thread.MachineOptions = playgroundAvailableMachineOptions()
 			thread.Dirty = true
 		}
-		if thread.Id == app.CurrentThreadId {
-			app.Chat.MachineOptions = thread.MachineOptions
-		}
 		return thread.MachineOptions
 	}
-	if len(app.Chat.MachineOptions) == 0 {
-		app.Chat.MachineOptions = playgroundAvailableMachineOptions()
-	}
-	return app.Chat.MachineOptions
+	return playgroundAvailableMachineOptions()
 }
 
 func playgroundModelProvider(model InferenceModel) string {

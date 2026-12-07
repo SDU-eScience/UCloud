@@ -229,23 +229,40 @@ const MarkdownDocumentRehypePlugins = [rehypeKatex];
 
 export type MarkdownImageRenderer = (src: string, alt: string) => React.ReactNode;
 
+const MarkdownDocumentImageContext = React.createContext<MarkdownImageRenderer | null>(null);
+
+function MarkdownDocumentImg(p: React.ImgHTMLAttributes<HTMLImageElement>): React.ReactNode {
+    const renderImage = React.useContext(MarkdownDocumentImageContext);
+    if (!renderImage) return null;
+    return renderImage(p.src ?? "", p.alt ?? "");
+}
+
+const MarkdownDocumentComponentsWithImage = {
+    ...MarkdownDocumentComponents,
+    img: MarkdownDocumentImg,
+};
+
+const MarkdownDocumentAllowedElementsWithImage = [...MarkdownDocumentAllowedElements, "img"];
+
 export function MarkdownDocument({text, image}: {text: string; image?: MarkdownImageRenderer}): React.ReactNode {
     if (text.trim() === "") return null;
     const normalizedText = normalizeMath(text);
-    const components = image
-        ? {...MarkdownDocumentComponents, img: (p: React.ImgHTMLAttributes<HTMLImageElement>) => image(p.src ?? "", p.alt ?? "")}
-        : MarkdownDocumentComponents;
-    const allowedElements = image ? [...MarkdownDocumentAllowedElements, "img"] : MarkdownDocumentAllowedElements;
-    return (
+    const content = (
         <DocumentTypography>
             <ReactMarkdown
-                components={components}
-                allowedElements={allowedElements}
+                components={image ? MarkdownDocumentComponentsWithImage : MarkdownDocumentComponents}
+                allowedElements={image ? MarkdownDocumentAllowedElementsWithImage : MarkdownDocumentAllowedElements}
                 children={normalizedText}
                 remarkPlugins={MarkdownDocumentPlugins}
                 rehypePlugins={MarkdownDocumentRehypePlugins}
             />
         </DocumentTypography>
+    );
+    if (!image) return content;
+    return (
+        <MarkdownDocumentImageContext.Provider value={image}>
+            {content}
+        </MarkdownDocumentImageContext.Provider>
     );
 }
 

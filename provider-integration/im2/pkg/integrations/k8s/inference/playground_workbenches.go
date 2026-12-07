@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"context"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -13,7 +12,6 @@ import (
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -53,11 +51,6 @@ type playgroundWorkbenchUpdateInitScriptResponse struct {
 type playgroundWorkbenchDeleteRequest struct {
 	WorkbenchId string `json:"workbenchId"`
 }
-
-var playgroundWorkbenchSaveRpc = ucx.Rpc[playgroundWorkbenchSaveRequest, playgroundWorkbench]{CallName: "inferenceWorkbenchSave"}
-var playgroundWorkbenchInitScriptRpc = ucx.Rpc[playgroundWorkbenchInitScriptRequest, playgroundWorkbenchInitScriptResponse]{CallName: "inferenceWorkbenchInitScript"}
-var playgroundWorkbenchUpdateInitScriptRpc = ucx.Rpc[playgroundWorkbenchUpdateInitScriptRequest, playgroundWorkbenchUpdateInitScriptResponse]{CallName: "inferenceWorkbenchUpdateInitScript"}
-var playgroundWorkbenchDeleteRpc = ucx.Rpc[playgroundWorkbenchDeleteRequest, util.Empty]{CallName: "inferenceWorkbenchDelete"}
 
 func (app *InferencePlaygroundApp) loadWorkbenches() {
 	app.Workbenches = inferencePlaygroundWorkbenchesLoad(app.Owner.CreatedBy, app.Owner.Project)
@@ -278,85 +271,72 @@ func (app *InferencePlaygroundApp) updateWorkbenchFromJobLocked(workbench *playg
 	workbench.UpdatedAt = time.Now().UnixMilli()
 }
 
-func (app *InferencePlaygroundApp) registerWorkbenchRpcs() {
-	playgroundWorkbenchSaveRpc.Handler(app.session, func(ctx context.Context, request playgroundWorkbenchSaveRequest) (playgroundWorkbench, error) {
-		app.mu.Lock()
-		workbench, err := app.saveWorkbenchLocked(request)
-		if err != nil {
-			app.mu.Unlock()
-			return playgroundWorkbench{}, err
-		}
-		response := *workbench
-		app.refreshCurrentWorkspaceStatusLocked()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+func (app *InferencePlaygroundApp) playgroundSaveWorkbenchRpc(request playgroundWorkbenchSaveRequest) (playgroundWorkbench, error) {
+	app.mu.Lock()
+	workbench, err := app.saveWorkbenchLocked(request)
+	if err != nil {
 		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
-		return response, nil
-	})
+		return playgroundWorkbench{}, err
+	}
+	response := *workbench
+	app.hubBroadcastWorkbenchUpsertLocked(response)
+	if strings.TrimSpace(request.ThreadId) != "" {
+		app.hubBroadcastThreadSummaryLocked(request.ThreadId)
+		app.hubBroadcastWorkspaceStatusLocked(request.ThreadId)
+	}
+	app.mu.Unlock()
+	return response, nil
+}
 
-	playgroundWorkbenchInitScriptRpc.Handler(app.session, func(ctx context.Context, request playgroundWorkbenchInitScriptRequest) (playgroundWorkbenchInitScriptResponse, error) {
-		app.mu.Lock()
-		workbench, hasWorkbench := app.workbenchByIdLocked(request.WorkbenchId)
-		var workbenchCopy playgroundWorkbench
-		if hasWorkbench {
-			workbenchCopy = *workbench
-		}
+func (app *InferencePlaygroundApp) playgroundGetWorkbenchInitScriptRpc(workbenchId string) (playgroundWorkbenchInitScriptResponse, error) {
+	app.mu.Lock()
+	workbench, hasWorkbench := app.workbenchByIdLocked(workbenchId)
+	var workbenchCopy playgroundWorkbench
+	if hasWorkbench {
+		workbenchCopy = *workbench
+	}
+	app.mu.Unlock()
+
+	script := ""
+	if hasWorkbench {
+		script = inferencePlaygroundWorkbenchReadInitScriptFor(app.Owner.CreatedBy, app.Owner.Project, workbenchCopy)
+	}
+	return playgroundWorkbenchInitScriptResponse{Script: script}, nil
+}
+
+func (app *InferencePlaygroundApp) playgroundUpdateWorkbenchInitScriptRpc(request playgroundWorkbenchUpdateInitScriptRequest) (playgroundWorkbenchUpdateInitScriptResponse, error) {
+	app.mu.Lock()
+	workbench, ok := app.workbenchByIdLocked(request.WorkbenchId)
+	if !ok {
 		app.mu.Unlock()
-
-		script := ""
-		if hasWorkbench {
-			script = inferencePlaygroundWorkbenchReadInitScriptFor(app.Owner.CreatedBy, app.Owner.Project, workbenchCopy)
-		}
-		return playgroundWorkbenchInitScriptResponse{Script: script}, nil
-	})
-
-	playgroundWorkbenchUpdateInitScriptRpc.Handler(app.session, func(ctx context.Context, request playgroundWorkbenchUpdateInitScriptRequest) (playgroundWorkbenchUpdateInitScriptResponse, error) {
-		app.mu.Lock()
-		workbench, ok := app.workbenchByIdLocked(request.WorkbenchId)
-		if !ok {
-			app.mu.Unlock()
-			return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Workbench not found")
-		}
-		initScript := strings.TrimSpace(request.InitScript)
-		initScriptPath, scriptOk := inferencePlaygroundWorkbenchWriteInitScript(app.Owner.CreatedBy, app.Owner.Project, workbench.Id, initScript)
-		if !scriptOk {
-			app.mu.Unlock()
-			return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Could not save the initialization script")
-		}
-		workbench.InitScriptPath = initScriptPath
-		workbench.UpdatedAt = time.Now().UnixMilli()
-		if !inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, workbench) {
-			app.mu.Unlock()
-			return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Could not save the workbench")
-		}
-		wbId := workbench.Id
-		app.refreshCurrentWorkspaceStatusLocked()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Workbench not found")
+	}
+	initScript := strings.TrimSpace(request.InitScript)
+	initScriptPath, scriptOk := inferencePlaygroundWorkbenchWriteInitScript(app.Owner.CreatedBy, app.Owner.Project, workbench.Id, initScript)
+	if !scriptOk {
 		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
-		return playgroundWorkbenchUpdateInitScriptResponse{
-			WorkbenchId:    wbId,
-			InitScriptPath: initScriptPath,
-			InitScript:     initScript,
-		}, nil
-	})
-
-	playgroundWorkbenchDeleteRpc.Handler(app.session, func(ctx context.Context, request playgroundWorkbenchDeleteRequest) (util.Empty, error) {
-		app.mu.Lock()
-		if err := app.deleteWorkbenchLocked(request.WorkbenchId); err != nil {
-			app.mu.Unlock()
-			return util.Empty{}, err
-		}
-		app.refreshCurrentWorkspaceStatusLocked()
-		app.Chat.Curl = app.buildChatCurl()
-		session := app.session
-		snap := ucx.AppSnapshot(app)
+		return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Could not save the initialization script")
+	}
+	workbench.InitScriptPath = initScriptPath
+	workbench.UpdatedAt = time.Now().UnixMilli()
+	if !inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, workbench) {
 		app.mu.Unlock()
-		ucx.AppUpdateModelLocked(session, snap)
-		return util.Empty{}, nil
-	})
+		return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Could not save the workbench")
+	}
+	wbCopy := *workbench
+	app.hubBroadcastWorkbenchUpsertLocked(wbCopy)
+	app.mu.Unlock()
+	return playgroundWorkbenchUpdateInitScriptResponse{
+		WorkbenchId:    wbCopy.Id,
+		InitScriptPath: initScriptPath,
+		InitScript:     initScript,
+	}, nil
+}
+
+func (app *InferencePlaygroundApp) playgroundDeleteWorkbenchRpc(workbenchId string) error {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.deleteWorkbenchLocked(workbenchId)
 }
 
 func (app *InferencePlaygroundApp) saveWorkbenchLocked(request playgroundWorkbenchSaveRequest) (*playgroundWorkbench, error) {
@@ -541,23 +521,18 @@ func (app *InferencePlaygroundApp) deleteWorkbenchLocked(id string) error {
 		})
 	}
 
-	currentDeleted := threadIds[app.CurrentThreadId]
-	if currentDeleted {
-		app.CurrentThreadId = ""
-		app.Chat.Messages = nil
-		app.Chat.StreamingMessages = nil
-		app.Chat.StreamingThreadId = ""
-		app.Chat.Loading = false
-		app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
-		app.Chat.ImageReference = ""
-		app.Chat.AudioReference = ""
-		app.Chat.WorkbenchId = ""
+	for deletedId := range threadIds {
+		app.playgroundCancelPendingCompactionLocked(deletedId)
+		for conn := range app.conns {
+			if conn.activeThreadId == deletedId {
+				conn.activeThreadId = ""
+			}
+		}
+		app.hubBroadcastThreadRemovedLocked(deletedId)
 	}
 
 	app.removeWorkbenchLocked(id)
 	app.sortWorkbenchesLocked()
-	if currentDeleted {
-		app.ensureCurrentThread()
-	}
+	app.hubBroadcastWorkbenchRemovedLocked(id)
 	return nil
 }
