@@ -1260,7 +1260,7 @@ const CancelButton: React.FunctionComponent<{
                 onConfirm: onTerminate,
             });
         }
-    }, []);
+    }, [state]);
 
     if (isJobStateTerminal(state)) return null;
 
