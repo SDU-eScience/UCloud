@@ -403,3 +403,46 @@ func TestAppVMGetProbe(t *testing.T) {
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
+
+func TestVMAttachProbe(t *testing.T) {
+	input := []string{"vm", "attach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestPublicLinkListProbe(t *testing.T) {
+	input := []string{"public-link", "list", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMDeAttachProbe(t *testing.T) {
+	input := []string{"vm", "detach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMAttachWithPublicIpProbe(t *testing.T) {
+	input := []string{"vm", "attach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+}
+
+func TestVMDetachWithPublicIpProbe(t *testing.T) {
+	input := []string{"vm", "detach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+}
