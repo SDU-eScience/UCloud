@@ -1241,8 +1241,7 @@ const CancelButton: React.FunctionComponent<{
     }, [loading, job.id]);
 
     const confirmTermination = useCallback(() => {
-        if (state !== "IN_QUEUE") {
-            // Stop
+        if (state === "IN_QUEUE") {
             addStandardDialog({
                 title: "Cancel reservation?",
                 message: "This will remove the job reservation from the queue.",
@@ -1253,7 +1252,6 @@ const CancelButton: React.FunctionComponent<{
                 onConfirm: onTerminate,
             });
         } else {
-            // Cancel
             addStandardDialog({
                 title: "Stop application?",
                 message: "The current job will be terminated and cannot be resumed.",
