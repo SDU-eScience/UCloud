@@ -45,7 +45,7 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {isVmNetworkValue, JobHeader, SystemInformation, useResourcesById, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
+import {isVmNetworkValue, JobHeader, useResourcesById, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
@@ -353,7 +353,6 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     useJobUpdates(job, jobUpdateListener);
 
     const stream = useMemo(() => new JobViz.StreamProcessor(), [id]);
-    const streamProperties = useJobVizProperties(stream);
 
     if (jobFetcher.error !== undefined) {
         return <MainContainer main={<Heading.h2>An error occurred</Heading.h2>} />;
@@ -381,7 +380,6 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
             </JobHeader>}
             <div className={VmContentGrid}>
                 {!job || !status ? null : (<>
-                    <SystemInformation job={job} streamProperties={streamProperties} />
                     {status.state === "IN_QUEUE" ? (
                         <QueueContent job={job} jobUpdateState={jobUpdateState} />
                     ): null}
