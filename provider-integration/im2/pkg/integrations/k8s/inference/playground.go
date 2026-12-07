@@ -18,6 +18,7 @@ import (
 	"time"
 
 	ctrl "ucloud.dk/pkg/controller"
+	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	apm "ucloud.dk/shared/pkg/accounting"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
@@ -65,6 +66,12 @@ type InferencePlaygroundApp struct {
 	internetPermissionPending   map[string]chan struct{} `ucx:"-"`
 	internetPermissionPendingMu sync.Mutex               `ucx:"-"`
 
+	workspaceProposalPending   map[string]chan agentloop.AgentApprovalDecision `ucx:"-"`
+	workspaceProposalPendingMu sync.Mutex                                      `ucx:"-"`
+
+	agentMuxClients    map[string]*playgroundAgentMuxClient    `ucx:"-"`
+	pendingCompactions map[string]*playgroundPendingCompaction `ucx:"-"`
+
 	threadInternetAccessMu   sync.Mutex        `ucx:"-"`
 	threadInternetAccessById map[string]string `ucx:"-"`
 
@@ -77,6 +84,7 @@ type InferencePlaygroundApp struct {
 
 	Models               []InferenceModel
 	Threads              []playgroundChatThread
+	Workbenches          []playgroundWorkbench
 	LoadingThreadIds     []string
 	DeletedThreadIds     []string `ucx:"-"`
 	DeletedThreadPaths   []string `ucx:"-"`
@@ -111,9 +119,18 @@ type InferencePlaygroundAppChat struct {
 	Messages            []playgroundChatMessage
 
 	InternetPermission playgroundInternetPermission
+	Workspace          playgroundWorkspaceStatus
+	WorkbenchId        string
+	MachineOptions     []agentloop.AgentMachineOption `ucx:"-"`
+	PendingApproval    agentloop.AgentPendingApproval
+	ProviderId         string
 
 	StreamingMessages []playgroundChatMessage
 	StreamingThreadId string
+
+	Compactions      []agentloop.AgentCompactionRecord
+	Compacting       bool
+	CompactionStatus string
 
 	Curl string
 }
@@ -149,6 +166,7 @@ type playgroundChatMessage struct {
 	FirstTokenAt        int64
 	FinishedAt          int64
 	OutputTokens        int64
+	GenerationMs        int64
 	MessageIndex        int64
 	ImageReference      string
 	DirectImage         bool
@@ -157,26 +175,29 @@ type playgroundChatMessage struct {
 }
 
 type playgroundChatMessagePart struct {
-	Kind                string
-	Text                string
-	Summary             string
-	Body                string
-	Open                bool
-	FileName            string
-	Url                 string
-	ToolName            string
-	Status              string
-	ImageId             string
-	ImagePath           string
-	ModelName           string
-	Prompt              string
-	RevisedPrompt       string
-	FileId              string
-	FilePath            string
-	TranscriptPath      string
-	TranscriptUrl       string
-	TranscriptionFormat string
-	AudioMilliseconds   int64
+	Kind                   string
+	Text                   string
+	Summary                string
+	Body                   string
+	Open                   bool
+	FileName               string
+	Url                    string
+	ToolName               string
+	Status                 string
+	ImageId                string
+	ImagePath              string
+	ModelName              string
+	Prompt                 string
+	RevisedPrompt          string
+	FileId                 string
+	FilePath               string
+	TranscriptPath         string
+	TranscriptUrl          string
+	TranscriptionFormat    string
+	AudioMilliseconds      int64
+	WorkspacePath          string
+	WorkspaceContainerPath string
+	WorkspaceMimeType      string
 }
 
 type playgroundChatAttachment struct {
@@ -188,17 +209,27 @@ type playgroundChatAttachment struct {
 }
 
 type playgroundChatThread struct {
-	Id             string
-	Title          string
-	CreatedAt      int64
-	UpdatedAt      int64
-	Usage          InferencePlaygroundTokenUsage
-	LastQuery      InferencePlaygroundTokenUsage `ucx:"-"`
-	Messages       []playgroundChatMessage       `ucx:"-"`
-	InternetAccess string                        `ucx:"-"`
-	Dirty          bool                          `ucx:"-"`
-	Deleted        bool                          `ucx:"-"`
-	StoragePath    string                        `ucx:"-"`
+	Id                      string
+	Title                   string
+	CreatedAt               int64
+	UpdatedAt               int64
+	Revision                int64 `ucx:"-"`
+	Usage                   InferencePlaygroundTokenUsage
+	LastQuery               InferencePlaygroundTokenUsage `ucx:"-"`
+	Messages                []playgroundChatMessage       `ucx:"-"`
+	InternetAccess          string                        `ucx:"-"`
+	Workspace               *agentloop.AgentWorkspaceRef  `ucx:"-"`
+	WorkspaceJobId          string
+	WorkspaceFolder         string `ucx:"-"`
+	WorkbenchId             string
+	MachineOptions          []agentloop.AgentMachineOption `ucx:"-"`
+	RunState                string
+	PendingApproval         *agentloop.AgentPendingApproval   `ucx:"-"`
+	Compactions             []agentloop.AgentCompactionRecord `ucx:"-"`
+	CompactionTestRemaining int                               `ucx:"-"`
+	Dirty                   bool                              `ucx:"-"`
+	Deleted                 bool                              `ucx:"-"`
+	StoragePath             string                            `ucx:"-"`
 }
 
 type playgroundAttachmentCreateRequest struct {
@@ -292,6 +323,8 @@ func InferencePlayground(owner orcapi.ResourceOwner, sessionId string) *Inferenc
 		chatCancels:               map[string]context.CancelFunc{},
 		threadInternetAccessById:  map[string]string{},
 		internetPermissionPending: map[string]chan struct{}{},
+		workspaceProposalPending:  map[string]chan agentloop.AgentApprovalDecision{},
+		agentMuxClients:           map[string]*playgroundAgentMuxClient{},
 		Chat: InferencePlaygroundAppChat{
 			Streaming:           true,
 			Temperature:         0.8,
@@ -317,10 +350,14 @@ func (app *InferencePlaygroundApp) sessionContextLocked() context.Context {
 
 func (app *InferencePlaygroundApp) OnInit() {
 	app.refreshModels()
+	app.loadWorkbenches()
 	app.loadThreads()
 	app.registerAttachmentRpcs()
+	app.registerWorkspaceRpcs()
+	app.registerWorkbenchRpcs()
 	app.Chat.ModelId = app.firstModelFor(InferenceTextGeneration)
 	app.applyChatModelDefaults()
+	app.refreshCurrentWorkspaceStatusLocked()
 	app.startThreadFlusher()
 
 	app.Chat.Curl = app.buildChatCurl()
@@ -363,6 +400,9 @@ func (app *InferencePlaygroundApp) OnMessage(message ucx.Frame) {
 		switch message.UiEvent.NodeId {
 		case "newThread":
 			app.createThread()
+			ucx.AppUpdateUi(app)
+		case "newThreadInWorkbench":
+			app.createThreadInWorkbench(message.UiEvent.Value.String)
 			ucx.AppUpdateUi(app)
 		case "openThread":
 			app.openThread(message.UiEvent.Value.String)
@@ -411,6 +451,28 @@ func (app *InferencePlaygroundApp) OnMessage(message ucx.Frame) {
 				threadId := message.UiEvent.Value.Object["threadId"].String
 				app.resolveInternetPermission(threadId, granted)
 			}
+		case "workspaceAttach":
+			if message.UiEvent.Value.Kind == ucx.ValueObject {
+				threadId := message.UiEvent.Value.Object["threadId"].String
+				jobId := message.UiEvent.Value.Object["jobId"].String
+				folderPath := message.UiEvent.Value.Object["folderPath"].String
+				workbenchId := message.UiEvent.Value.Object["workbenchId"].String
+				newThread := message.UiEvent.Value.Object["newThread"].Bool
+				app.handleWorkspaceAttach(threadId, jobId, folderPath, workbenchId, newThread)
+			}
+		case "workspaceDetach":
+			threadId := ""
+			if message.UiEvent.Value.Kind == ucx.ValueObject {
+				threadId = message.UiEvent.Value.Object["threadId"].String
+			} else {
+				threadId = message.UiEvent.Value.String
+			}
+			app.handleWorkspaceDetach(threadId)
+		case "workspaceRefresh":
+			app.refreshCurrentWorkspaceStatusLocked()
+			ucx.AppUpdateModel(app)
+		case "approvalResponse":
+			app.handleApprovalResponse(message.UiEvent.Value)
 		}
 		return
 	}
@@ -473,13 +535,31 @@ func (app *InferencePlaygroundApp) UserInterface() ucx.UiNode {
 
 func (app *InferencePlaygroundApp) loadThreads() {
 	app.Threads = inferencePlaygroundThreadsLoad(app.Owner.CreatedBy, app.Owner.Project)
+	app.migrateThreadsToWorkbenchesLocked()
+	leases := inferenceAgentLeaseMapForOwner(app.Owner.CreatedBy, app.Owner.Project.Value)
 
 	app.threadInternetAccessMu.Lock()
-	for _, thread := range app.Threads {
+	for i := range app.Threads {
+		thread := &app.Threads[i]
+		if thread.Workspace != nil {
+			thread.WorkspaceJobId = thread.Workspace.JobId
+		}
+		if lease, ok := leases[thread.Id]; ok {
+			if lease.RunState != "" {
+				thread.RunState = lease.RunState
+			}
+			if lease.PendingApproval != nil && lease.PendingApproval.Active {
+				thread.PendingApproval = lease.PendingApproval
+			}
+			if lease.JobId != "" {
+				thread.WorkspaceJobId = lease.JobId
+			}
+		}
 		if thread.InternetAccess != playgroundInternetUndecided {
 			app.threadInternetAccessById[thread.Id] = thread.InternetAccess
 		}
 	}
+	app.applyWorkbenchesToThreadsLocked()
 	app.threadInternetAccessMu.Unlock()
 }
 
@@ -496,6 +576,7 @@ func (app *InferencePlaygroundApp) startThreadFlusher() {
 			select {
 			case <-ctx.Done():
 				app.mu.Lock()
+				app.closeAllAgentMux()
 				app.flushThreadsLocked()
 				app.mu.Unlock()
 				return
@@ -515,6 +596,7 @@ func (app *InferencePlaygroundApp) ensureCurrentThread() {
 	if app.CurrentThreadId != "" {
 		if thread, ok := app.currentThread(); ok && !thread.Deleted {
 			app.Chat.Messages = slices.Clone(thread.Messages)
+			app.syncCurrentThreadCompactionViewLocked()
 			app.prepareChatMessagesForUi()
 			return
 		}
@@ -527,7 +609,23 @@ func (app *InferencePlaygroundApp) ensureCurrentThread() {
 }
 
 func (app *InferencePlaygroundApp) createThread() {
+	workbenchId := strings.TrimSpace(app.Chat.WorkbenchId)
+	if thread, ok := app.currentThread(); ok && strings.TrimSpace(thread.WorkbenchId) != "" {
+		workbenchId = strings.TrimSpace(thread.WorkbenchId)
+	}
+	app.createThreadInWorkbench(workbenchId)
+}
+
+func (app *InferencePlaygroundApp) createThreadInWorkbench(workbenchId string) {
+	workbenchId = strings.TrimSpace(workbenchId)
+	if workbenchId != "" {
+		if _, ok := app.workbenchIndexLocked(workbenchId); !ok {
+			workbenchId = ""
+		}
+	}
 	app.CurrentThreadId = ""
+	app.Chat.WorkbenchId = workbenchId
+	app.Chat.MachineOptions = nil
 	app.Chat.Messages = nil
 	app.Chat.ImageReference = ""
 	app.Chat.AudioReference = ""
@@ -536,6 +634,11 @@ func (app *InferencePlaygroundApp) createThread() {
 	app.Chat.StreamingThreadId = ""
 	app.Chat.Usage = InferencePlaygroundTokenUsageState{}
 	app.Chat.InternetPermission = playgroundInternetPermission{}
+	app.Chat.PendingApproval = agentloop.AgentPendingApproval{}
+	app.Chat.Compactions = nil
+	app.Chat.Compacting = false
+	app.Chat.CompactionStatus = ""
+	app.refreshCurrentWorkspaceStatusLocked()
 }
 
 func (app *InferencePlaygroundApp) materializeCurrentThread() {
@@ -545,12 +648,16 @@ func (app *InferencePlaygroundApp) materializeCurrentThread() {
 
 	now := time.Now().UnixMilli()
 	thread := playgroundChatThread{
-		Id:        "thread-" + util.SecureToken(),
-		Title:     "New thread",
-		CreatedAt: now,
-		UpdatedAt: now,
-		Dirty:     true,
+		Id:             "thread-" + util.SecureToken(),
+		Title:          "New thread",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		WorkbenchId:    strings.TrimSpace(app.Chat.WorkbenchId),
+		MachineOptions: slices.Clone(app.agentMachineOptionsForCurrentThread()),
+		Dirty:          true,
 	}
+	app.Chat.MachineOptions = slices.Clone(thread.MachineOptions)
+	app.applyWorkbenchToThreadLocked(&thread)
 	app.Threads = append([]playgroundChatThread{thread}, app.Threads...)
 	app.CurrentThreadId = thread.Id
 }
@@ -593,13 +700,19 @@ func (app *InferencePlaygroundApp) openThread(id string) {
 			app.Chat.StreamingThreadId = ""
 			app.Chat.Usage.Session = app.Threads[i].Usage
 			app.Chat.Usage.LastQuery = app.Threads[i].LastQuery
+			app.Chat.WorkbenchId = app.Threads[i].WorkbenchId
+			app.Chat.MachineOptions = slices.Clone(app.Threads[i].MachineOptions)
 			app.Chat.Loading = app.threadLoading(id)
+			app.Chat.Compacting = false
+			app.syncCurrentThreadCompactionViewLocked()
 			if modelId := playgroundMostRecentMessageModel(app.Chat.Messages); modelId != "" {
 				app.Chat.ModelId = modelId
 				app.applyChatModelDefaults()
 			}
 			app.prepareChatMessagesForUi()
+			app.refreshCurrentWorkspaceStatusLocked()
 			app.Chat.Curl = app.buildChatCurl()
+			go app.reattachWorkspaceTurnIfActive(id)
 			return
 		}
 	}
@@ -656,6 +769,9 @@ func (app *InferencePlaygroundApp) renameThread(id string, requestedTitle string
 }
 
 func (app *InferencePlaygroundApp) deleteThread(id string) {
+	app.playgroundCancelPendingCompactionLocked(id)
+	app.closeAgentMux(id)
+	inferenceAgentLeaseDelete(id)
 	if cancel := app.chatCancels[id]; cancel != nil {
 		cancel()
 	}
@@ -821,9 +937,6 @@ func (app *InferencePlaygroundApp) ensureInternetAccessForTool(ctx context.Conte
 			return "internet access is not enabled in this session"
 		}
 	}
-	if err := shared.InferenceSandboxInternetEnable(app.Owner); err != nil {
-		return "failed to enable sandbox internet access: " + err.Why
-	}
 	return ""
 }
 
@@ -949,14 +1062,22 @@ func (app *InferencePlaygroundApp) applyChatModelDefaults() {
 // state, and usage after streaming and tool iterations end.
 
 func (app *InferencePlaygroundApp) prepareChatMessagesForUi() {
+	knownImages := map[string]playgroundChatMessagePart{}
 	for i := range app.Chat.Messages {
 		app.Chat.Messages[i].MessageIndex = int64(i)
 		parts := slices.Clone(app.Chat.Messages[i].Parts)
 		for j := range parts {
-			if parts[j].Kind == "image" && parts[j].ImagePath != "" {
+			if parts[j].Kind == "workspace_file" {
+				parts[j].Url = ""
+				if parts[j].Status != "missing" && parts[j].ImagePath != "" {
+					parts[j].Url = ctrl.InferencePlaygroundImageURL(app.Owner, parts[j].ImagePath)
+					knownImages[parts[j].ImagePath] = parts[j]
+				}
+			} else if parts[j].Kind == "image" && parts[j].ImagePath != "" {
 				parts[j].Url = ""
 				if parts[j].Status != "missing" {
 					parts[j].Url = ctrl.InferencePlaygroundImageURL(app.Owner, parts[j].ImagePath)
+					knownImages[parts[j].ImagePath] = parts[j]
 				}
 			} else if (parts[j].Kind == "audio" || parts[j].Kind == "transcript") && parts[j].FilePath != "" {
 				parts[j].Url = ""
@@ -971,21 +1092,106 @@ func (app *InferencePlaygroundApp) prepareChatMessagesForUi() {
 		}
 		app.Chat.Messages[i].Parts = parts
 	}
+
+	for i := range app.Chat.Messages {
+		parts := app.Chat.Messages[i].Parts
+		present := map[string]bool{}
+		var referenced []string
+		hasTextPart := false
+		for _, part := range parts {
+			if part.ImagePath != "" && (part.Kind == "workspace_file" || part.Kind == "image") {
+				present[part.ImagePath] = true
+			}
+			if part.Kind == "text" {
+				hasTextPart = true
+				referenced = append(referenced, playgroundMarkdownImagePaths(part.Text)...)
+			}
+		}
+		if !hasTextPart && app.Chat.Messages[i].Content != "" {
+			referenced = append(referenced, playgroundMarkdownImagePaths(app.Chat.Messages[i].Content)...)
+		}
+		if len(referenced) == 0 {
+			continue
+		}
+		var hydrated []playgroundChatMessagePart
+		for _, imgPath := range referenced {
+			if present[imgPath] {
+				continue
+			}
+			if known, ok := knownImages[imgPath]; ok {
+				fileName := known.FileName
+				if fileName == "" {
+					fileName = filepath.Base(imgPath)
+				}
+				hydrated = append(hydrated, playgroundChatMessagePart{
+					Kind:                   "workspace_file",
+					FileName:               fileName,
+					ImagePath:              imgPath,
+					Url:                    known.Url,
+					Status:                 "completed",
+					WorkspacePath:          known.WorkspacePath,
+					WorkspaceContainerPath: known.WorkspaceContainerPath,
+					WorkspaceMimeType:      known.WorkspaceMimeType,
+				})
+				present[imgPath] = true
+				continue
+			}
+			if playgroundImagePathValid(imgPath) {
+				part := playgroundChatMessagePart{
+					Kind:      "workspace_file",
+					FileName:  filepath.Base(imgPath),
+					ImagePath: imgPath,
+					Url:       ctrl.InferencePlaygroundImageURL(app.Owner, imgPath),
+					Status:    "completed",
+				}
+				hydrated = append(hydrated, part)
+				knownImages[imgPath] = part
+				present[imgPath] = true
+			}
+		}
+		if len(hydrated) == 0 {
+			continue
+		}
+		if len(parts) == 0 && app.Chat.Messages[i].Content != "" {
+			parts = append(parts, playgroundChatMessagePart{
+				Kind: "text",
+				Text: app.Chat.Messages[i].Content,
+			})
+		}
+		app.Chat.Messages[i].Parts = append(parts, hydrated...)
+	}
 }
 
 func (app *InferencePlaygroundApp) runChat(attachments []playgroundChatAttachment) {
 	app.refreshModels()
-	prompt := strings.TrimSpace(app.Chat.Prompt)
-	prompt = playgroundPromptWithTextAttachments(prompt, attachments)
+	rawPrompt := strings.TrimSpace(app.Chat.Prompt)
+	prompt := playgroundPromptWithTextAttachments(rawPrompt, attachments)
 
 	app.Chat.Loading = true
 
-	directImage := playgroundImageCommand(prompt)
-	directTranscription := playgroundTranscriptionCommand(prompt)
-	if strings.HasPrefix(prompt, "/") && !directImage && !directTranscription {
-		if app.runDeveloperSlashCommand(prompt) {
+	directImage := playgroundImageCommand(rawPrompt)
+	directTranscription := playgroundTranscriptionCommand(rawPrompt)
+	if strings.HasPrefix(rawPrompt, "/") && !directImage && !directTranscription {
+		if app.playgroundHandleCompactionSlashCommand(rawPrompt) {
+			return
+		}
+		if app.runDeveloperSlashCommand(rawPrompt) {
 			ucx.AppUpdateModel(app)
 			return
+		}
+		command, _, _ := strings.Cut(rawPrompt, " ")
+		app.Chat.Loading = false
+		app.Chat.CompactionStatus = fmt.Sprintf("Unknown command %q. Messages starting with '/' are reserved for commands.", command)
+		ucx.AppUpdateModel(app)
+		return
+	}
+
+	preNewMsgLen := len(app.Chat.Messages)
+	forcedCompaction := false
+	if thread, ok := app.currentThread(); ok && thread.CompactionTestRemaining > 0 {
+		thread.CompactionTestRemaining--
+		if thread.CompactionTestRemaining == 0 {
+			forcedCompaction = true
 		}
 	}
 
@@ -1029,6 +1235,7 @@ func (app *InferencePlaygroundApp) runChat(attachments []playgroundChatAttachmen
 	app.prepareChatMessagesForUi()
 	app.Chat.Prompt = ""
 	app.markCurrentThreadDirty()
+	app.syncCurrentThreadCompactionViewLocked()
 	threadId := app.CurrentThreadId
 	app.setThreadLoading(threadId, true)
 	// Register the stop-context and mark the thread as streaming before the model update is sent, so
@@ -1049,8 +1256,8 @@ func (app *InferencePlaygroundApp) runChat(attachments []playgroundChatAttachmen
 	app.Chat.StreamingThreadId = threadId
 	ucx.AppUpdateUi(app)
 
+	_, hasWorkspaceJob := app.threadHasAttachedJobLocked(threadId)
 	go func() {
-		// The response performs blocking network IO and must not run on the UI event loop.
 		if directTranscription {
 			if err := app.playgroundPrepareAudio(ctx, threadId); err != nil {
 				app.playgroundFinishTurn(turn, err.Why)
@@ -1066,6 +1273,11 @@ func (app *InferencePlaygroundApp) runChat(attachments []playgroundChatAttachmen
 			}
 			app.playgroundRunDirectImage(ctx, turn, strings.TrimSpace(strings.TrimPrefix(prompt, "/image")),
 				attachments)
+			return
+		}
+		app.playgroundMaybeCompactBeforeTurn(ctx, owner, threadId, request.Model, preNewMsgLen, forcedCompaction)
+		if hasWorkspaceJob {
+			app.runWorkspaceTurn(ctx, threadId, assistantIndex, request, attachments)
 			return
 		}
 		app.runChatResponse(ctx, owner, threadId, assistantIndex, request)
@@ -1118,6 +1330,7 @@ func (app *InferencePlaygroundApp) regenerateChat(modelId string, messageIndex i
 	}
 
 	app.Chat.Messages = slices.Delete(app.Chat.Messages, assistantIndex, len(app.Chat.Messages))
+	app.playgroundInvalidateCompactionsFromLocked(app.CurrentThreadId, assistantIndex)
 	app.Chat.Loading = true
 	ucx.AppUpdateUi(app)
 
@@ -1170,8 +1383,8 @@ func (app *InferencePlaygroundApp) regenerateChat(modelId string, messageIndex i
 	app.Chat.StreamingThreadId = threadId
 	ucx.AppUpdateModel(app)
 
+	_, hasWorkspaceJob := app.threadHasAttachedJobLocked(threadId)
 	go func() {
-		// The response performs blocking network IO and must not run on the UI event loop.
 		if directTranscription {
 			if err := app.playgroundPrepareAudio(ctx, threadId); err != nil {
 				app.playgroundFinishTurn(turn, err.Why)
@@ -1187,6 +1400,10 @@ func (app *InferencePlaygroundApp) regenerateChat(modelId string, messageIndex i
 			}
 			app.playgroundRunDirectImage(ctx, turn, strings.TrimSpace(strings.TrimPrefix(userMessage.Content, "/image")),
 				imageAttachments)
+			return
+		}
+		if hasWorkspaceJob {
+			app.runWorkspaceTurn(ctx, threadId, assistantIndex, request, imageAttachments)
 			return
 		}
 		app.runChatResponse(ctx, owner, threadId, assistantIndex, request)
@@ -1215,6 +1432,7 @@ func (app *InferencePlaygroundApp) runChatResponse(ctx context.Context, owner ap
 	}
 	app.mu.Lock()
 	var history []playgroundChatMessage
+	var latestCompaction *agentloop.AgentCompactionRecord
 	vision := false
 	nativeAudio := false
 	inlineImages := false
@@ -1225,11 +1443,7 @@ func (app *InferencePlaygroundApp) runChatResponse(ctx context.Context, owner ap
 			vision = slices.Contains(model.Capabilities, InferenceVision)
 			nativeAudio = slices.Contains(model.Capabilities, InferenceAudio)
 			inlineImages = !inferenceModelEndpointIsLocal(model)
-			history = make([]playgroundChatMessage, assistantIndex)
-			for i := range history {
-				history[i] = thread.Messages[i]
-				history[i].Parts = slices.Clone(thread.Messages[i].Parts)
-			}
+			history, latestCompaction = playgroundThreadHistorySliceForRequest(thread, assistantIndex)
 			found = true
 			break
 		}
@@ -1237,6 +1451,7 @@ func (app *InferencePlaygroundApp) runChatResponse(ctx context.Context, owner ap
 	app.mu.Unlock()
 	if found {
 		request.Messages = app.playgroundImageRequestMessages(request.Messages, history, vision, inlineImages, nativeAudio)
+		request.Messages = playgroundInsertCompactionMessages(request.Messages, latestCompaction)
 		app.playgroundAddTranscriptHistory(&request, history)
 	}
 	assistant := ""
@@ -1245,8 +1460,15 @@ func (app *InferencePlaygroundApp) runChatResponse(ctx context.Context, owner ap
 	lastRequestUsage := InferenceChatUsage{}
 	startedAt := time.Now().UnixMilli()
 	firstTokenAt := int64(0)
-	assistant, reasoning, usageSeen, lastRequestUsage, firstTokenAt, err := app.runChatResponseStreaming(ctx, owner,
+	assistant, reasoning, usageSeen, lastRequestUsage, firstTokenAt, handoff, err := app.runChatResponseStreaming(ctx, owner,
 		&request, threadId, assistantIndex, startedAt)
+	if handoff {
+		app.mu.Lock()
+		app.applyChatUsage(threadId, usageSeen, lastRequestUsage)
+		app.mu.Unlock()
+		app.runWorkspaceTurn(ctx, threadId, assistantIndex, request, nil)
+		return
+	}
 	if err != nil && ctx.Err() == nil {
 		assistant = err.Why
 	}
@@ -1262,7 +1484,7 @@ func (app *InferencePlaygroundApp) runChatResponse(ctx context.Context, owner ap
 		firstTokenAt = finishedAt
 	}
 	app.updateThreadAssistant(threadId, assistantIndex, assistant, reasoning, "", false, request.Model,
-		startedAt, firstTokenAt, finishedAt, int64(usageSeen.CompletionTokens))
+		startedAt, firstTokenAt, finishedAt, int64(usageSeen.CompletionTokens), max(0, finishedAt-firstTokenAt))
 	app.Chat.Curl = app.buildChatCurl()
 	if app.Chat.StreamingThreadId == threadId {
 		app.Chat.StreamingMessages = nil
@@ -1275,15 +1497,22 @@ func (app *InferencePlaygroundApp) runChatResponse(ctx context.Context, owner ap
 	model := ucx.AppSnapshot(app)
 	app.mu.Unlock()
 	ucx.AppUpdateUiLocked(session, ui, model)
+	if ctx.Err() == nil && err == nil {
+		go app.playgroundMaybeTriggerBackgroundCompaction(threadId)
+	}
 }
 
 func (app *InferencePlaygroundApp) prepareChatTools(request *InferenceChatRequest) {
+	app.prepareChatToolsForThreadLocked(app.CurrentThreadId, request)
+}
+
+func (app *InferencePlaygroundApp) prepareChatToolsForThreadLocked(threadId string, request *InferenceChatRequest) {
 	request.Tools = []InferenceChatTool{}
 	model, ok := app.modelByName(request.Model)
 	if ok && model.ChatSettings.DisableTools {
 		return
 	}
-	tools := app.playgroundToolDefinitions()
+	tools := app.playgroundToolDefinitionsForThreadLocked(threadId)
 	if len(tools) == 0 {
 		return
 	}
@@ -1406,6 +1635,7 @@ func (p *playgroundStreamingPublisher) flush() {
 		firstTokenAt,
 		0,
 		outputTokens,
+		0,
 	)
 	if p.app.CurrentThreadId == p.threadId && p.assistantIndex >= 0 && p.assistantIndex < len(p.app.Chat.Messages) {
 		msg := &p.app.Chat.Messages[p.assistantIndex]
@@ -1447,7 +1677,7 @@ func (app *InferencePlaygroundApp) sendStreamingMessagePatch() {
 	})
 }
 
-func (app *InferencePlaygroundApp) runChatResponseStreaming(ctx context.Context, owner apm.WalletOwner, request *InferenceChatRequest, threadId string, assistantIndex int, startedAt int64) (string, string, InferenceChatUsage, InferenceChatUsage, int64, *util.HttpError) {
+func (app *InferencePlaygroundApp) runChatResponseStreaming(ctx context.Context, owner apm.WalletOwner, request *InferenceChatRequest, threadId string, assistantIndex int, startedAt int64) (string, string, InferenceChatUsage, InferenceChatUsage, int64, bool, *util.HttpError) {
 	ctx = inferenceAuditSource(ctx, "playground")
 	usageSeen := InferenceChatUsage{}
 	lastRequestUsage := InferenceChatUsage{}
@@ -1456,13 +1686,13 @@ func (app *InferencePlaygroundApp) runChatResponseStreaming(ctx context.Context,
 	publisher := app.newStreamingPublisher(threadId, assistantIndex, request.Model, startedAt)
 	go publisher.run()
 
-	content, reasoning, result := app.runChatResponseStreamingInner(ctx, owner, request, threadId, assistantIndex, startedAt, publisher, &usageSeen, &lastRequestUsage, &firstTokenAt)
+	content, reasoning, handoff, result := app.runChatResponseStreamingInner(ctx, owner, request, threadId, assistantIndex, startedAt, publisher, &usageSeen, &lastRequestUsage, &firstTokenAt)
 
 	publisher.sealReasoning(request.Model, startedAt)
 	publisher.stop()
 	app.sendStreamingMessagePatch()
 
-	return strings.TrimSpace(content), strings.TrimSpace(reasoning), usageSeen, lastRequestUsage, firstTokenAt, result
+	return strings.TrimSpace(content), strings.TrimSpace(reasoning), usageSeen, lastRequestUsage, firstTokenAt, handoff, result
 }
 
 func (app *InferencePlaygroundApp) runChatResponseStreamingInner(
@@ -1476,13 +1706,17 @@ func (app *InferencePlaygroundApp) runChatResponseStreamingInner(
 	usageSeen *InferenceChatUsage,
 	lastRequestUsage *InferenceChatUsage,
 	firstTokenAt *int64,
-) (string, string, *util.HttpError) {
-	for iteration := 0; iteration < playgroundToolMaxIterations; iteration++ {
+) (string, string, bool, *util.HttpError) {
+	var doomLoop agentloop.AgentDoomLoopTracker
+	forceFinal := false
+	compactor := playgroundTier1CompactorNew(app, owner, threadId, assistantIndex, startedAt, request.Model, int64(request.MaxCompletionTokens.GetOrDefault(0)))
+	defer playgroundTier1CompactorClose(compactor)
+	for iteration := 0; playgroundToolMaxIterations <= 0 || iteration < playgroundToolMaxIterations; iteration++ {
 		if ctx.Err() != nil {
 			content, reasoning, _ := publisher.snapshot()
-			return content, reasoning, nil
+			return content, reasoning, false, nil
 		}
-		if iteration == playgroundToolMaxIterations-1 {
+		if playgroundToolMaxIterations > 0 && iteration == playgroundToolMaxIterations-1 {
 			request.Messages = append(
 				request.Messages,
 				InferenceChatMessage{
@@ -1491,17 +1725,27 @@ func (app *InferencePlaygroundApp) runChatResponseStreamingInner(
 				},
 			)
 			request.ToolChoice = "none"
+			forceFinal = true
+		} else if forceFinal {
+			request.ToolChoice = "none"
 		}
 		app.playgroundPruneToolHistory(request)
+		playgroundTier1CompactorBeforeStream(ctx, compactor, request, usageSeen, lastRequestUsage)
 		chunks, err := InferenceChatStreaming(ctx, owner, app.tokenUsername(), *request)
 		if err != nil {
+			if playgroundTier1CompactorOnOverflow(ctx, compactor, request, usageSeen, lastRequestUsage, err.Why) {
+				continue
+			}
 			content, reasoning, _ := publisher.snapshot()
-			return content, reasoning, err
+			return content, reasoning, false, err
 		}
+		compactor.retriedOverflow = false
 
 		toolCallsByIndex := map[int]*playgroundStreamingToolCall{}
 		toolCallOrder := []int{}
 		streamUsage := InferenceChatUsage{}
+		var iterContent strings.Builder
+		var iterReasoning strings.Builder
 		for chunk := range chunks {
 			streamUsage = chunk.Usage
 			*lastRequestUsage = streamUsage
@@ -1536,28 +1780,70 @@ func (app *InferencePlaygroundApp) runChatResponseStreamingInner(
 			if contentDelta == "" && reasoningDelta == "" {
 				continue
 			}
+			if contentDelta != "" {
+				iterContent.WriteString(contentDelta)
+			}
+			if reasoningDelta != "" {
+				iterReasoning.WriteString(reasoningDelta)
+			}
 			usageForUi := inferenceChatUsageAdd(*usageSeen, *lastRequestUsage)
 			publisher.publish(contentDelta, reasoningDelta, int64(usageForUi.CompletionTokens))
 		}
 		*usageSeen = inferenceChatUsageAdd(*usageSeen, streamUsage)
+		playgroundTier1CompactorOnUsage(compactor, len(request.Messages), streamUsage)
 		_, _, publisherFirstTokenAt := publisher.snapshot()
 		*firstTokenAt = publisherFirstTokenAt
 
-		if len(toolCallOrder) == 0 {
+		if len(toolCallOrder) == 0 || forceFinal {
 			content, reasoning, _ := publisher.snapshot()
-			return content, reasoning, nil
+			return content, reasoning, false, nil
 		}
 
 		if ctx.Err() != nil {
 			content, reasoning, _ := publisher.snapshot()
-			return content, reasoning, nil
+			return content, reasoning, false, nil
 		}
 
 		toolCalls := playgroundStreamingToolCalls(toolCallsByIndex, toolCallOrder)
-		request.Messages = append(request.Messages, InferenceChatMessage{Role: "assistant", Content: inferenceChatTextContent(""), ToolCalls: toolCalls})
+		request.Messages = append(request.Messages, InferenceChatMessage{
+			Role:      "assistant",
+			Content:   inferenceChatTextContent(iterContent.String()),
+			Reasoning: inferenceChatTextContent(iterReasoning.String()),
+			ToolCalls: toolCalls,
+		})
 
 		publisher.sealReasoning(request.Model, startedAt)
-		app.playgroundRunToolCalls(ctx, request, threadId, assistantIndex, startedAt, toolCalls)
+
+		sigParts := make([]string, len(toolCalls))
+		for i, call := range toolCalls {
+			sigParts[i] = agentloop.AgentToolCallSignature(call.Function.Name, call.Function.Arguments)
+		}
+		streak := doomLoop.RecordSignature(strings.Join(sigParts, "\n"))
+		if streak >= agentloop.AgentDoomLoopThreshold {
+			for _, call := range toolCalls {
+				errMsg := fmt.Sprintf("Doom-loop protection: repeated identical call to %q %d times in a row. Stop repeating the same call, try a different approach, or explain what is blocking you.", call.Function.Name, streak)
+				result := playgroundToolResult{
+					Message: playgroundToolError(call.Id, errMsg),
+					Error:   errMsg,
+				}
+				app.appendThreadAssistantPart(threadId, assistantIndex, playgroundToolChatPart(call, playgroundToolStatus(result), playgroundToolPartBody(call, result)), request.Model, startedAt)
+				request.Messages = append(request.Messages, result.Message)
+			}
+			if streak > agentloop.AgentDoomLoopThreshold {
+				request.Messages = append(request.Messages, InferenceChatMessage{
+					Role:    "system",
+					Content: inferenceChatTextContent("Doom-loop protection: repeated identical tool call detected again. Provide a final answer now explaining what happened and do not call any tools."),
+				})
+				request.ToolChoice = "none"
+				forceFinal = true
+			}
+			continue
+		}
+
+		if app.playgroundRunToolCalls(ctx, request, threadId, assistantIndex, startedAt, toolCalls) {
+			content, reasoning, _ := publisher.snapshot()
+			return content, reasoning, true, nil
+		}
 	}
 
 	content, reasoning, _ := publisher.snapshot()
@@ -1565,7 +1851,7 @@ func (app *InferencePlaygroundApp) runChatResponseStreamingInner(
 		publisher.publish("Tool call limit reached before a final answer was produced.", "", 0)
 		content, reasoning, _ = publisher.snapshot()
 	}
-	return content, reasoning, nil
+	return content, reasoning, false, nil
 }
 
 func playgroundStreamingToolCalls(callsByIndex map[int]*playgroundStreamingToolCall, order []int) []InferenceChatToolCall {
@@ -1639,7 +1925,9 @@ func (app *InferencePlaygroundApp) appendThreadAssistantPart(threadId string, as
 		msg.Parts = playgroundUpsertToolPart(msg.Parts, part)
 		msg.ModelName = modelName
 		msg.StartedAt = startedAt
-		msg.FirstTokenAt = now
+		if msg.FirstTokenAt == 0 {
+			msg.FirstTokenAt = now
+		}
 		thread.UpdatedAt = now
 		thread.Dirty = true
 		if app.CurrentThreadId == threadId {
@@ -1648,6 +1936,10 @@ func (app *InferencePlaygroundApp) appendThreadAssistantPart(threadId string, as
 			if app.Chat.StreamingThreadId == threadId && assistantIndex < len(app.Chat.Messages) {
 				app.Chat.StreamingMessages = []playgroundChatMessage{app.Chat.Messages[assistantIndex]}
 			}
+		}
+		if part.Kind == "text" && part.Status == "running" {
+			app.mu.Unlock()
+			return
 		}
 		session := app.session
 		model := ucx.AppSnapshot(app)
@@ -1660,7 +1952,9 @@ func (app *InferencePlaygroundApp) appendThreadAssistantPart(threadId string, as
 		msg.Parts = playgroundUpsertToolPart(msg.Parts, part)
 		msg.ModelName = modelName
 		msg.StartedAt = startedAt
-		msg.FirstTokenAt = now
+		if msg.FirstTokenAt == 0 {
+			msg.FirstTokenAt = now
+		}
 		session := app.session
 		model := ucx.AppSnapshot(app)
 		app.mu.Unlock()
@@ -1680,15 +1974,37 @@ func playgroundUpsertToolPart(parts []playgroundChatMessagePart, part playground
 			}
 		}
 	}
-	if part.Kind == "thinking" && part.Status != "running" {
-		for len(parts) > 0 {
-			last := parts[len(parts)-1]
-			if last.Kind != "text" && last.Kind != "thinking" {
-				break
+	if part.Kind == "text" {
+		for i := len(parts) - 1; i >= 0; i-- {
+			if parts[i].Kind == "text" && parts[i].Status == "running" {
+				updated := slices.Clone(parts)
+				updated[i] = part
+				return updated
 			}
-			parts = parts[:len(parts)-1]
 		}
 		return append(parts, part)
+	}
+	if part.Kind == "thinking" {
+		for i := len(parts) - 1; i >= 0; i-- {
+			if parts[i].Kind == "thinking" && parts[i].Status == "running" {
+				updated := slices.Clone(parts)
+				updated[i] = part
+				return updated
+			}
+		}
+		updated := make([]playgroundChatMessagePart, 0, len(parts)+1)
+		inserted := false
+		for i := range parts {
+			if !inserted && parts[i].Kind == "text" && parts[i].Status == "running" {
+				updated = append(updated, part)
+				inserted = true
+			}
+			updated = append(updated, parts[i])
+		}
+		if !inserted {
+			updated = append(updated, part)
+		}
+		return updated
 	}
 	if part.Kind != "tool" {
 		return append(parts, part)
@@ -1750,6 +2066,15 @@ func (app *InferencePlaygroundApp) stopChat(requestedThreadId string) {
 		return
 	}
 
+	if app.agentMuxClients != nil {
+		if client, ok := app.agentMuxClients[threadId]; ok {
+			_ = client.send(agentloop.AgentMuxMessage{
+				Op:       agentloop.AgentMuxOpStopTurn,
+				ThreadId: threadId,
+			})
+		}
+	}
+
 	cancel, ok := app.chatCancels[threadId]
 	if !ok {
 		return
@@ -1778,7 +2103,88 @@ func (app *InferencePlaygroundApp) unregisterChatCancel(threadId string) {
 	delete(app.chatCancels, threadId)
 }
 
-func (app *InferencePlaygroundApp) updateThreadAssistant(threadId string, assistantIndex int, content string, reasoning string, reasoningSegment string, reasoningOpen bool, modelName string, startedAt int64, firstTokenAt int64, finishedAt int64, outputTokens int64) {
+func (app *InferencePlaygroundApp) updateAgentThreadAssistant(
+	threadId string,
+	assistantIndex int,
+	content string,
+	reasoning string,
+	reasoningSegment string,
+	modelName string,
+	startedAt int64,
+	firstTokenAt int64,
+	finishedAt int64,
+	outputTokens int64,
+	generationMs int64,
+) {
+	for i := range app.Threads {
+		thread := &app.Threads[i]
+		if thread.Id != threadId || assistantIndex < 0 || assistantIndex >= len(thread.Messages) {
+			continue
+		}
+		msg := &thread.Messages[assistantIndex]
+		playgroundApplyAgentAssistantFields(msg, content, reasoning, modelName, startedAt, firstTokenAt, finishedAt, outputTokens, generationMs)
+		msg.Parts = playgroundApplyRunningReasoning(msg.Parts, reasoningSegment)
+		if finishedAt > 0 && strings.TrimSpace(content) != "" && !playgroundHasTextPart(msg.Parts) {
+			msg.Parts = append(msg.Parts, playgroundChatMessagePart{Kind: "text", Text: content, Status: "completed"})
+		}
+		thread.UpdatedAt = time.Now().UnixMilli()
+		thread.Dirty = true
+		if app.CurrentThreadId == threadId {
+			app.Chat.Messages = slices.Clone(thread.Messages)
+			app.prepareChatMessagesForUi()
+		}
+		return
+	}
+	if threadId == "" && assistantIndex >= 0 && assistantIndex < len(app.Chat.Messages) {
+		msg := &app.Chat.Messages[assistantIndex]
+		playgroundApplyAgentAssistantFields(msg, content, reasoning, modelName, startedAt, firstTokenAt, finishedAt, outputTokens, generationMs)
+		msg.Parts = playgroundApplyRunningReasoning(msg.Parts, reasoningSegment)
+		if finishedAt > 0 && strings.TrimSpace(content) != "" && !playgroundHasTextPart(msg.Parts) {
+			msg.Parts = append(msg.Parts, playgroundChatMessagePart{Kind: "text", Text: content, Status: "completed"})
+		}
+	}
+}
+
+func playgroundHasTextPart(parts []playgroundChatMessagePart) bool {
+	for _, part := range parts {
+		if part.Kind == "text" {
+			return true
+		}
+	}
+	return false
+}
+
+func playgroundApplyRunningReasoning(parts []playgroundChatMessagePart, segment string) []playgroundChatMessagePart {
+	segment = strings.TrimLeft(segment, "\n")
+	if strings.TrimSpace(segment) == "" {
+		result := make([]playgroundChatMessagePart, 0, len(parts))
+		for _, part := range parts {
+			if part.Kind == "thinking" && part.Status == "running" {
+				continue
+			}
+			result = append(result, part)
+		}
+		return result
+	}
+	return playgroundUpsertToolPart(parts, playgroundChatMessagePart{
+		Kind:   "thinking",
+		Body:   segment,
+		Status: "running",
+	})
+}
+
+func playgroundApplyAgentAssistantFields(msg *playgroundChatMessage, content string, reasoning string, modelName string, startedAt int64, firstTokenAt int64, finishedAt int64, outputTokens int64, generationMs int64) {
+	msg.Content = content
+	msg.Reasoning = reasoning
+	msg.ModelName = modelName
+	msg.StartedAt = startedAt
+	msg.FirstTokenAt = firstTokenAt
+	msg.FinishedAt = finishedAt
+	msg.OutputTokens = outputTokens
+	msg.GenerationMs = generationMs
+}
+
+func (app *InferencePlaygroundApp) updateThreadAssistant(threadId string, assistantIndex int, content string, reasoning string, reasoningSegment string, reasoningOpen bool, modelName string, startedAt int64, firstTokenAt int64, finishedAt int64, outputTokens int64, generationMs int64) {
 	parts := playgroundChatMessageParts(content, "")
 	segment := strings.TrimLeft(reasoningSegment, "\n")
 	hasSegment := strings.TrimSpace(segment) != ""
@@ -1803,6 +2209,7 @@ func (app *InferencePlaygroundApp) updateThreadAssistant(threadId string, assist
 		msg.FirstTokenAt = firstTokenAt
 		msg.FinishedAt = finishedAt
 		msg.OutputTokens = outputTokens
+		msg.GenerationMs = generationMs
 		thread.UpdatedAt = time.Now().UnixMilli()
 		thread.Dirty = true
 		if app.CurrentThreadId == threadId {
@@ -1821,6 +2228,7 @@ func (app *InferencePlaygroundApp) updateThreadAssistant(threadId string, assist
 		msg.FirstTokenAt = firstTokenAt
 		msg.FinishedAt = finishedAt
 		msg.OutputTokens = outputTokens
+		msg.GenerationMs = generationMs
 	}
 }
 
@@ -1835,7 +2243,10 @@ func playgroundAssistantParts(existing []playgroundChatMessagePart, parts []play
 func playgroundPersistentParts(parts []playgroundChatMessagePart) []playgroundChatMessagePart {
 	result := make([]playgroundChatMessagePart, 0)
 	for _, part := range parts {
-		if part.Kind != "tool" && part.Kind != "image" && part.Kind != "transcript" && !(part.Kind == "thinking" && part.Status != "running") {
+		if part.Kind == "text" {
+			continue
+		}
+		if part.Kind == "thinking" && part.Status == "running" {
 			continue
 		}
 		if part.Kind == "image" && part.ImagePath != "" {
@@ -2094,11 +2505,18 @@ func playgroundTokenUsageFromChatUsage(usage InferenceChatUsage) InferencePlaygr
 // their stored text, including embedded text attachment blocks.
 
 func (app *InferencePlaygroundApp) chatRequestMessages(prompt string, attachments []playgroundChatAttachment) []InferenceChatMessage {
-	messages := make([]InferenceChatMessage, 0, len(app.Chat.Messages)+2)
+	latest := playgroundLatestCompaction(app.Chat.Compactions)
+	start := 0
+	if latest != nil && latest.CutMessageIndex > 0 && latest.CutMessageIndex <= len(app.Chat.Messages) {
+		start = latest.CutMessageIndex
+	} else {
+		latest = nil
+	}
+	messages := make([]InferenceChatMessage, 0, len(app.Chat.Messages)-start+4)
 	if systemPrompt := app.chatSystemPrompt(); systemPrompt != "" {
 		messages = append(messages, InferenceChatMessage{Role: "system", Content: inferenceChatTextContent(systemPrompt)})
 	}
-	for _, msg := range app.Chat.Messages {
+	for _, msg := range app.Chat.Messages[start:] {
 		messages = append(messages, InferenceChatMessage{Role: msg.Role, Content: playgroundInferenceContent(msg)})
 	}
 	for _, attachment := range attachments {
@@ -2108,18 +2526,25 @@ func (app *InferencePlaygroundApp) chatRequestMessages(prompt string, attachment
 		messages = append(messages, InferenceChatMessage{Role: "user", Content: playgroundInferenceAttachmentContent(attachment.Kind, attachment.Url)})
 	}
 	messages = append(messages, InferenceChatMessage{Role: "user", Content: inferenceChatTextContent(prompt)})
-	return messages
+	return playgroundInsertCompactionMessages(messages, latest)
 }
 
 func (app *InferencePlaygroundApp) chatRequestMessagesFromHistory() []InferenceChatMessage {
-	messages := make([]InferenceChatMessage, 0, len(app.Chat.Messages)+1)
+	latest := playgroundLatestCompaction(app.Chat.Compactions)
+	start := 0
+	if latest != nil && latest.CutMessageIndex > 0 && latest.CutMessageIndex <= len(app.Chat.Messages) {
+		start = latest.CutMessageIndex
+	} else {
+		latest = nil
+	}
+	messages := make([]InferenceChatMessage, 0, len(app.Chat.Messages)-start+3)
 	if systemPrompt := app.chatSystemPrompt(); systemPrompt != "" {
 		messages = append(messages, InferenceChatMessage{Role: "system", Content: inferenceChatTextContent(systemPrompt)})
 	}
-	for _, msg := range app.Chat.Messages {
+	for _, msg := range app.Chat.Messages[start:] {
 		messages = append(messages, InferenceChatMessage{Role: msg.Role, Content: playgroundInferenceContent(msg)})
 	}
-	return messages
+	return playgroundInsertCompactionMessages(messages, latest)
 }
 
 func playgroundInferenceContent(msg playgroundChatMessage) InferenceChatMessageContent {
@@ -2198,11 +2623,29 @@ func (app *InferencePlaygroundApp) buildChatCurl() string {
 }
 
 func (app *InferencePlaygroundApp) chatCurlMessages() []map[string]string {
-	messages := make([]map[string]string, 0, len(app.Chat.Messages)+2)
+	latest := playgroundLatestCompaction(app.Chat.Compactions)
+	start := 0
+	if latest != nil && latest.CutMessageIndex > 0 && latest.CutMessageIndex <= len(app.Chat.Messages) {
+		start = latest.CutMessageIndex
+	} else {
+		latest = nil
+	}
+	messages := make([]map[string]string, 0, len(app.Chat.Messages)-start+4)
 	if systemPrompt := app.chatSystemPrompt(); systemPrompt != "" {
 		messages = append(messages, map[string]string{"role": "system", "content": systemPrompt})
 	}
-	for _, msg := range app.Chat.Messages {
+	if latest != nil {
+		nextRole := ""
+		if start < len(app.Chat.Messages) {
+			nextRole = app.Chat.Messages[start].Role
+		} else if strings.TrimSpace(app.Chat.Prompt) != "" {
+			nextRole = "user"
+		}
+		for _, cm := range agentloop.AgentCompactionContinuationMessages(latest.Summary, nextRole) {
+			messages = append(messages, map[string]string{"role": cm.Role, "content": cm.Content.String()})
+		}
+	}
+	for _, msg := range app.Chat.Messages[start:] {
 		messages = append(messages, map[string]string{"role": msg.Role, "content": msg.Content})
 	}
 	if strings.TrimSpace(app.Chat.Prompt) != "" {
@@ -2336,7 +2779,7 @@ func (app *InferencePlaygroundApp) runDeveloperSlashCommand(prompt string) bool 
 
 		app.mu.Lock()
 		finishedAt := time.Now().UnixMilli()
-		app.updateThreadAssistant(threadId, assistantIndex, "Developer tool command completed.", "", "", false, modelId, startedAt, startedAt, finishedAt, 0)
+		app.updateThreadAssistant(threadId, assistantIndex, "Developer tool command completed.", "", "", false, modelId, startedAt, startedAt, finishedAt, 0, 0)
 		app.Chat.Loading = false
 		app.setThreadLoading(threadId, false)
 		app.Chat.Curl = app.buildChatCurl()
@@ -2428,7 +2871,7 @@ func (app *InferencePlaygroundApp) runDeveloperSimulatedResponse(prompt string, 
 		app.mu.Lock()
 		app.unregisterChatCancel(threadId)
 		finishedAt := time.Now().UnixMilli()
-		app.updateThreadAssistant(threadId, assistantIndex, content, "", "", false, modelId, now, now, finishedAt, outputTokens)
+		app.updateThreadAssistant(threadId, assistantIndex, content, "", "", false, modelId, now, now, finishedAt, outputTokens, 0)
 		app.Chat.Curl = app.buildChatCurl()
 		app.Chat.Loading = false
 		app.Chat.StreamingMessages = nil

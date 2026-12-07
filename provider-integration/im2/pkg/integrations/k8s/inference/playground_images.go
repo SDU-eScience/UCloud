@@ -73,21 +73,37 @@ func playgroundDefaultModel(owner apm.WalletOwner, capability InferenceCapabilit
 	return ""
 }
 
-func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
+func playgroundAssetPathValid(path string) bool {
 	components := strings.Split(path, "/")
 	if len(components) != 5 || filepath.Clean(path) != path || !strings.HasPrefix(components[3], "thread-") {
-		return "", util.HttpErr(http.StatusNotFound, "image not found")
+		return false
 	}
 	if _, err := time.Parse("2006/01/02", strings.Join(components[:3], "/")); err != nil {
-		return "", util.HttpErr(http.StatusNotFound, "image not found")
+		return false
 	}
 	for _, component := range components[3:] {
 		for _, c := range component {
 			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
 				c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
-				return "", util.HttpErr(http.StatusNotFound, "image not found")
+				return false
 			}
 		}
+	}
+	return true
+}
+
+func playgroundImagePathValid(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return playgroundAssetPathValid(path)
+	default:
+		return false
+	}
+}
+
+func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
+	if !playgroundAssetPathValid(path) {
+		return "", util.HttpErr(http.StatusNotFound, "image not found")
 	}
 	basePath, _, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project)
 	if err != nil {
@@ -97,12 +113,49 @@ func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util
 }
 
 func playgroundImagePath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
-	switch filepath.Ext(path) {
-	case ".png", ".jpg", ".webp", ".gif":
-		return playgroundAssetPath(owner, path)
-	default:
+	if !playgroundImagePathValid(path) {
 		return "", util.HttpErr(http.StatusNotFound, "image not found")
 	}
+	return playgroundAssetPath(owner, path)
+}
+
+func playgroundMarkdownImagePaths(text string) []string {
+	const prefix = "#ucloud-image:"
+	if !strings.Contains(text, prefix) {
+		return nil
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for rest := text; ; {
+		idx := strings.Index(rest, prefix)
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+len(prefix):]
+		end := strings.IndexAny(rest, ")> \t\r\n")
+		var candidate string
+		if end < 0 {
+			candidate = rest
+			rest = ""
+		} else {
+			candidate = rest[:end]
+			rest = rest[end:]
+		}
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && !seen[candidate] {
+			seen[candidate] = true
+			paths = append(paths, candidate)
+		}
+	}
+	return paths
+}
+
+func playgroundImageMarkdown(label string, imagePath string) string {
+	label = strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(strings.TrimSpace(label))
+	if label == "" {
+		label = "image"
+	}
+	return "![" + label + "](#ucloud-image:" + imagePath + ")"
 }
 
 func playgroundImageRead(owner orcapi.ResourceOwner, path string) ([]byte, *util.HttpError) {
@@ -669,7 +722,7 @@ func (app *InferencePlaygroundApp) playgroundRunDirectImage(ctx context.Context,
 func (app *InferencePlaygroundApp) playgroundFinishTurn(turn *playgroundTurn, text string) {
 	app.mu.Lock()
 	app.updateThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", "", false, turn.ChatModel,
-		turn.StartedAt, turn.StartedAt, time.Now().UnixMilli(), 0)
+		turn.StartedAt, turn.StartedAt, time.Now().UnixMilli(), 0, 0)
 	app.unregisterChatCancel(turn.ThreadId)
 	app.setThreadLoading(turn.ThreadId, false)
 	if app.Chat.StreamingThreadId == turn.ThreadId {

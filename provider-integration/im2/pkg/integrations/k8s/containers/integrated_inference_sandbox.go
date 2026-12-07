@@ -122,7 +122,5 @@ func inferenceSandboxMutateJobNonPersistent(job *orc.Job, configuration json.Raw
 }
 
 func inferenceSandboxShouldRun(job *orc.Job, configuration json.RawMessage) bool {
-	return integratedSandboxShouldRun(job, configuration, true, shared.InferenceSandboxLeaseUntil, func(owner orc.ResourceOwner) {
-		_ = shared.InferenceSandboxLease(owner, inferenceSandboxInactivityDuration)
-	})
+	return false
 }

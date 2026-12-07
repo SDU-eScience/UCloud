@@ -227,14 +227,20 @@ const MarkdownDocumentAllowedElements = [
 const MarkdownDocumentPlugins = [remarkGfm, remarkMath];
 const MarkdownDocumentRehypePlugins = [rehypeKatex];
 
-export function MarkdownDocument({text}: { text: string }): React.ReactNode {
+export type MarkdownImageRenderer = (src: string, alt: string) => React.ReactNode;
+
+export function MarkdownDocument({text, image}: {text: string; image?: MarkdownImageRenderer}): React.ReactNode {
     if (text.trim() === "") return null;
     const normalizedText = normalizeMath(text);
+    const components = image
+        ? {...MarkdownDocumentComponents, img: (p: React.ImgHTMLAttributes<HTMLImageElement>) => image(p.src ?? "", p.alt ?? "")}
+        : MarkdownDocumentComponents;
+    const allowedElements = image ? [...MarkdownDocumentAllowedElements, "img"] : MarkdownDocumentAllowedElements;
     return (
         <DocumentTypography>
             <ReactMarkdown
-                components={MarkdownDocumentComponents}
-                allowedElements={MarkdownDocumentAllowedElements}
+                components={components}
+                allowedElements={allowedElements}
                 children={normalizedText}
                 remarkPlugins={MarkdownDocumentPlugins}
                 rehypePlugins={MarkdownDocumentRehypePlugins}

@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
+	"ucloud.dk/pkg/integrations/k8s/inference"
 	"ucloud.dk/pkg/integrations/k8s/registry"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	db "ucloud.dk/shared/pkg/database"
@@ -218,8 +219,15 @@ func initScriptImagesPrepare(job *orc.Job, recoverMissingBuilder bool) (bool, *u
 		}
 		builderActive := false
 		if decision.Entry.BuilderJobId.Valid {
-			builder, found := controller.JobRetrieve(decision.Entry.BuilderJobId.String)
-			builderActive = found && builder.Status.State == orc.JobStateInQueue
+			builderId := decision.Entry.BuilderJobId.String
+			if strings.HasPrefix(builderId, "test-") {
+				_, prepActive := shared.BatchBackgroundJobs.Retrieve(shared.ServiceConfig.Compute.TaskNamespace + "/" + initScriptImagesPreparationName(builderId))
+				_, snapActive := shared.BatchBackgroundJobs.Retrieve(shared.ServiceConfig.Compute.TaskNamespace + "/" + initScriptImagesSnapshotName(builderId))
+				builderActive = prepActive || snapActive
+			} else {
+				builder, found := controller.JobRetrieve(builderId)
+				builderActive = found && builder.Status.State == orc.JobStateInQueue
+			}
 		}
 		if !builderActive {
 			if decision.Entry.BuilderJobId.Valid {
@@ -1407,4 +1415,563 @@ func initScriptImagesOwnerFromEntry(entry initScriptImagesCacheEntry) orc.Resour
 		return orc.ResourceOwner{Project: util.OptValue(entry.WorkspaceId)}
 	}
 	return orc.ResourceOwner{CreatedBy: entry.WorkspaceId}
+}
+
+func initScriptImagesTestReserve(buildId string, desired initScriptImagesCacheEntry) initScriptImagesPreparationDecision {
+	return db.NewTx(func(tx *db.Transaction) initScriptImagesPreparationDecision {
+		_, inserted := db.Get[struct{ CacheKey string }](
+			tx,
+			`
+				insert into k8s.init_script_image_cache(
+					workspace_type,
+					workspace_id,
+					cache_key,
+					repository_name,
+					tag,
+					state,
+					builder_job_id
+				) values (
+					:workspace_type,
+					:workspace_id,
+					:cache_key,
+					:repository_name,
+					:tag,
+					'building',
+					:build_id
+				)
+				on conflict(workspace_type, workspace_id, cache_key) do nothing
+				returning cache_key
+			`,
+			db.Params{
+				"workspace_type":  desired.WorkspaceType,
+				"workspace_id":    desired.WorkspaceId,
+				"cache_key":       desired.CacheKey,
+				"repository_name": desired.RepositoryName,
+				"tag":             desired.Tag,
+				"build_id":        buildId,
+			},
+		)
+		if inserted {
+			desired.State = "building"
+			desired.BuilderJobId = sql.NullString{String: buildId, Valid: true}
+			return initScriptImagesPreparationDecision{Build: true, Entry: desired}
+		}
+
+		row, found := db.Get[initScriptImagesCacheEntry](
+			tx,
+			`
+				select
+					workspace_type,
+					workspace_id,
+					cache_key,
+					repository_name,
+					tag,
+					image_digest,
+					exact_bytes,
+					state,
+					builder_job_id,
+					created_at,
+					last_used_at
+				from
+					k8s.init_script_image_cache
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+				for update
+			`,
+			db.Params{
+				"workspace_type": desired.WorkspaceType,
+				"workspace_id":   desired.WorkspaceId,
+				"cache_key":      desired.CacheKey,
+			},
+		)
+		if found && row.State == "ready" {
+			return initScriptImagesPreparationDecision{Entry: row}
+		}
+		if found && row.State == "building" {
+			return initScriptImagesPreparationDecision{Wait: true, Entry: row}
+		}
+		if !found {
+			log.Fatal("Init-script image cache entry disappeared during test reservation")
+		}
+		db.Exec(
+			tx,
+			`
+				update k8s.init_script_image_cache
+				set
+					repository_name = :repository_name,
+					tag = :tag,
+					image_digest = null,
+					exact_bytes = 0,
+					state = 'building',
+					builder_job_id = :build_id,
+					created_at = now(),
+					last_used_at = now()
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+			`,
+			db.Params{
+				"workspace_type":  desired.WorkspaceType,
+				"workspace_id":    desired.WorkspaceId,
+				"cache_key":       desired.CacheKey,
+				"repository_name": desired.RepositoryName,
+				"tag":             desired.Tag,
+				"build_id":        buildId,
+			},
+		)
+		desired.State = "building"
+		desired.BuilderJobId = sql.NullString{String: buildId, Valid: true}
+		return initScriptImagesPreparationDecision{Build: true, Entry: desired}
+	})
+}
+
+func initScriptImagesTestEntryGet(entry initScriptImagesCacheEntry) (initScriptImagesCacheEntry, bool) {
+	return db.NewTx2[initScriptImagesCacheEntry, bool](func(tx *db.Transaction) (initScriptImagesCacheEntry, bool) {
+		return db.Get[initScriptImagesCacheEntry](
+			tx,
+			`
+				select
+					workspace_type,
+					workspace_id,
+					cache_key,
+					repository_name,
+					tag,
+					image_digest,
+					exact_bytes,
+					state,
+					builder_job_id,
+					created_at,
+					last_used_at
+				from
+					k8s.init_script_image_cache
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+			`,
+			db.Params{
+				"workspace_type": entry.WorkspaceType,
+				"workspace_id":   entry.WorkspaceId,
+				"cache_key":      entry.CacheKey,
+			},
+		)
+	})
+}
+
+func initScriptImagesTestMarkFailed(entry initScriptImagesCacheEntry, buildId string, message string, logs []byte) {
+	linked := []struct{ JobId string }{}
+	claimed := db.NewTx(func(tx *db.Transaction) bool {
+		_, found := db.Get[struct{ CacheKey string }](
+			tx,
+			`
+				update k8s.init_script_image_cache
+				set
+					state = 'failed',
+					builder_job_id = null
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+					and state = 'building'
+					and builder_job_id = :builder_job_id
+				returning cache_key
+			`,
+			db.Params{
+				"workspace_type": entry.WorkspaceType,
+				"workspace_id":   entry.WorkspaceId,
+				"cache_key":      entry.CacheKey,
+				"builder_job_id": buildId,
+			},
+		)
+		if !found {
+			return false
+		}
+		linked = db.Select[struct{ JobId string }](
+			tx,
+			`
+				select
+					job_id
+				from
+					k8s.init_script_image_cache_jobs
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+			`,
+			db.Params{
+				"workspace_type": entry.WorkspaceType,
+				"workspace_id":   entry.WorkspaceId,
+				"cache_key":      entry.CacheKey,
+			},
+		)
+		db.Exec(
+			tx,
+			`
+				delete from k8s.init_script_image_cache_jobs
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+			`,
+			db.Params{
+				"workspace_type": entry.WorkspaceType,
+				"workspace_id":   entry.WorkspaceId,
+				"cache_key":      entry.CacheKey,
+			},
+		)
+		return true
+	})
+	if !claimed {
+		return
+	}
+	_ = registry.InitScriptImagesDelete(initScriptImagesOwnerFromEntry(entry), entry.RepositoryName, entry.Tag)
+	initScriptImagesCleanupPreparation(buildId)
+	for _, row := range linked {
+		if waitingJob, ok := controller.JobRetrieve(row.JobId); ok && waitingJob.Status.State == orc.JobStateInQueue {
+			initScriptImagesFailJob(waitingJob, message, logs)
+		}
+	}
+}
+
+func initScriptImagesTestBuild(
+	ctx context.Context,
+	job *orc.Job,
+	canonicalScriptPath string,
+	internalScriptPath string,
+) inference.InferenceInitScriptTestBuildResult {
+	if !shared.ServiceConfig.Registry.Enabled {
+		return inference.InferenceInitScriptTestBuildResult{Error: "cached init-script builds are not enabled on this provider"}
+	}
+	if job == nil || !job.Status.ResolvedApplication.Present {
+		return inference.InferenceInitScriptTestBuildResult{Error: "resolved application metadata is not available for this job"}
+	}
+
+	fd, ok := filesystem.OpenFile(internalScriptPath, unix.O_RDONLY, 0)
+	if !ok {
+		return inference.InferenceInitScriptTestBuildResult{Error: "unable to read initialization script"}
+	}
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, "ucloud-init-cache-v1\x00")
+	_, _ = io.WriteString(hash, job.Specification.Application.Name+"\x00")
+	_, _ = io.WriteString(hash, job.Specification.Application.Version+"\x00")
+	_, _ = io.WriteString(hash, filepath.Clean(canonicalScriptPath)+"\x00")
+	_, copyErr := io.Copy(hash, fd)
+	util.SilentClose(fd)
+	if copyErr != nil {
+		return inference.InferenceInitScriptTestBuildResult{Error: "unable to hash initialization script"}
+	}
+	cacheKey := hex.EncodeToString(hash.Sum(nil))
+
+	rootRepository, herr := registry.RepositoryFindDefault(job.Owner)
+	if herr != nil {
+		return inference.InferenceInitScriptTestBuildResult{Error: herr.Why}
+	}
+	workspaceType := "personal"
+	workspaceId := job.Owner.CreatedBy
+	if job.Owner.Project.Present {
+		workspaceType = "project"
+		workspaceId = job.Owner.Project.Value
+	}
+	entry := initScriptImagesCacheEntry{
+		WorkspaceType:  workspaceType,
+		WorkspaceId:    workspaceId,
+		CacheKey:       cacheKey,
+		RepositoryName: rootRepository + "/" + initScriptImagesCacheRepository,
+		Tag:            "sha256-" + cacheKey,
+	}
+
+	buildId := "test-" + util.SecureToken()
+	decision := initScriptImagesTestReserve(buildId, entry)
+	if decision.Entry.State == "ready" && decision.Entry.ImageDigest.Valid {
+		if image, _, resolveErr := registry.InitScriptImagesResolve(job.Owner, decision.Entry.RepositoryName, decision.Entry.Tag); resolveErr == nil {
+			db.NewTx0(func(tx *db.Transaction) {
+				db.Exec(
+					tx,
+					`
+						update k8s.init_script_image_cache
+						set
+							image_digest = :image,
+							last_used_at = now()
+						where
+							workspace_type = :workspace_type
+							and workspace_id = :workspace_id
+							and cache_key = :cache_key
+					`,
+					db.Params{
+						"image":          image,
+						"workspace_type": decision.Entry.WorkspaceType,
+						"workspace_id":   decision.Entry.WorkspaceId,
+						"cache_key":      decision.Entry.CacheKey,
+					},
+				)
+			})
+			return inference.InferenceInitScriptTestBuildResult{
+				Success: true,
+				Cached:  true,
+				Stage:   "cached",
+				Image:   image,
+			}
+		}
+		db.NewTx0(func(tx *db.Transaction) {
+			db.Exec(
+				tx,
+				`
+					update k8s.init_script_image_cache
+					set
+						state = 'failed',
+						image_digest = null,
+						builder_job_id = null
+					where
+						workspace_type = :workspace_type
+						and workspace_id = :workspace_id
+						and cache_key = :cache_key
+						and state = 'ready'
+				`,
+				db.Params{
+					"workspace_type": decision.Entry.WorkspaceType,
+					"workspace_id":   decision.Entry.WorkspaceId,
+					"cache_key":      decision.Entry.CacheKey,
+				},
+			)
+		})
+		decision = initScriptImagesTestReserve(buildId, decision.Entry)
+	}
+
+	if decision.Wait {
+		for util.IsAlive {
+			select {
+			case <-ctx.Done():
+				return inference.InferenceInitScriptTestBuildResult{Stage: "wait", Error: "cancelled while waiting for an existing build of this init script"}
+			case <-time.After(2 * time.Second):
+			}
+			current, found := initScriptImagesTestEntryGet(entry)
+			if !found {
+				return inference.InferenceInitScriptTestBuildResult{Stage: "wait", Error: "init-script cache entry disappeared"}
+			}
+			if current.State == "ready" && current.ImageDigest.Valid {
+				return inference.InferenceInitScriptTestBuildResult{
+					Success: true,
+					Cached:  true,
+					Stage:   "cached",
+					Image:   current.ImageDigest.String,
+				}
+			}
+			if current.State != "building" {
+				return inference.InferenceInitScriptTestBuildResult{
+					Stage: "script",
+					Error: "another build for this exact initialization script failed",
+				}
+			}
+		}
+		return inference.InferenceInitScriptTestBuildResult{Error: "provider shutting down"}
+	}
+
+	if !decision.Build {
+		return inference.InferenceInitScriptTestBuildResult{Error: "unable to reserve init-script test build"}
+	}
+
+	prepJob := *job
+	prepJob.Id = buildId
+	if herr := initScriptImagesCreatePreparationJob(&prepJob, decision.Entry, internalScriptPath); herr != nil {
+		initScriptImagesTestMarkFailed(decision.Entry, buildId, "Unable to start image preparation: "+herr.Why, nil)
+		return inference.InferenceInitScriptTestBuildResult{Stage: "start", Error: herr.Why}
+	}
+
+	published := false
+	defer func() {
+		if !published {
+			initScriptImagesTestMarkFailed(decision.Entry, buildId, "Initialization script test build did not complete", nil)
+		}
+	}()
+
+	name := initScriptImagesPreparationName(buildId)
+	observed := false
+	var preparationPod *core.Pod
+	for util.IsAlive {
+		if ctx.Err() != nil {
+			logs := initScriptImagesLogsForJob(name, initScriptImagesPreparationContainer)
+			return inference.InferenceInitScriptTestBuildResult{
+				Stage: "cancelled",
+				Error: "init-script test build cancelled",
+				Logs:  string(logs),
+			}
+		}
+		k8sJob, present := shared.BatchBackgroundJobs.Retrieve(shared.ServiceConfig.Compute.TaskNamespace + "/" + name)
+		if !present {
+			if observed {
+				return inference.InferenceInitScriptTestBuildResult{Stage: "script", Error: "image preparation job disappeared"}
+			}
+			select {
+			case <-ctx.Done():
+				return inference.InferenceInitScriptTestBuildResult{Stage: "cancelled", Error: "init-script test build cancelled"}
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
+		observed = true
+		if initScriptImagesKubernetesJobFailed(k8sJob) {
+			logs := initScriptImagesLogsForJob(name, initScriptImagesPreparationContainer)
+			initScriptImagesTestMarkFailed(decision.Entry, buildId, "Initialization script failed", logs)
+			published = true
+			return inference.InferenceInitScriptTestBuildResult{
+				Success: false,
+				Stage:   "script",
+				Error:   "Initialization script failed",
+				Logs:    string(logs),
+			}
+		}
+		for _, pod := range shared.BatchBackgroundPods.List() {
+			if pod.Labels["job-name"] != name && pod.Labels["batch.kubernetes.io/job-name"] != name {
+				continue
+			}
+			for _, status := range pod.Status.ContainerStatuses {
+				if status.Name == initScriptImagesPreparationContainer && status.Ready && status.State.Running != nil {
+					preparationPod = pod
+					break
+				}
+			}
+			if preparationPod != nil {
+				break
+			}
+		}
+		if preparationPod != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			logs := initScriptImagesLogsForJob(name, initScriptImagesPreparationContainer)
+			return inference.InferenceInitScriptTestBuildResult{
+				Stage: "cancelled",
+				Error: "init-script test build cancelled",
+				Logs:  string(logs),
+			}
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	if preparationPod == nil {
+		return inference.InferenceInitScriptTestBuildResult{Error: "provider shutting down"}
+	}
+
+	prepLogs := initScriptImagesLogsForJob(name, initScriptImagesPreparationContainer)
+	image, snapshotLogs, herr := initScriptImagesSnapshotPreparation(buildId, decision.Entry, preparationPod)
+	if herr != nil {
+		combined := append([]byte{}, prepLogs...)
+		if len(snapshotLogs) > 0 {
+			combined = append(combined, []byte("\n\nSnapshot helper:\n")...)
+			combined = append(combined, snapshotLogs...)
+		}
+		initScriptImagesTestMarkFailed(decision.Entry, buildId, "Unable to publish the prepared container environment: "+herr.Why, combined)
+		published = true
+		return inference.InferenceInitScriptTestBuildResult{
+			Success: false,
+			Stage:   "snapshot",
+			Error:   herr.Why,
+			Logs:    string(combined),
+		}
+	}
+
+	_, exactBytes, herr := registry.InitScriptImagesResolve(initScriptImagesOwnerFromEntry(decision.Entry), decision.Entry.RepositoryName, decision.Entry.Tag)
+	if herr != nil {
+		initScriptImagesTestMarkFailed(decision.Entry, buildId, "Unable to validate the prepared container environment: "+herr.Why, prepLogs)
+		published = true
+		return inference.InferenceInitScriptTestBuildResult{
+			Success: false,
+			Stage:   "validate",
+			Error:   herr.Why,
+			Logs:    string(prepLogs),
+		}
+	}
+
+	updated := db.NewTx(func(tx *db.Transaction) bool {
+		_, found := db.Get[struct{ CacheKey string }](
+			tx,
+			`
+				update k8s.init_script_image_cache
+				set
+					state = 'ready',
+					image_digest = :image,
+					exact_bytes = :exact_bytes,
+					builder_job_id = null,
+					last_used_at = now()
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+					and state = 'building'
+					and builder_job_id = :builder_job_id
+				returning cache_key
+			`,
+			db.Params{
+				"image":          image,
+				"exact_bytes":    exactBytes,
+				"workspace_type": decision.Entry.WorkspaceType,
+				"workspace_id":   decision.Entry.WorkspaceId,
+				"cache_key":      decision.Entry.CacheKey,
+				"builder_job_id": buildId,
+			},
+		)
+		if !found {
+			return false
+		}
+		db.Exec(
+			tx,
+			`
+				update k8s.init_script_image_cache_jobs
+				set state = 'ready'
+				where
+					workspace_type = :workspace_type
+					and workspace_id = :workspace_id
+					and cache_key = :cache_key
+			`,
+			db.Params{
+				"workspace_type": decision.Entry.WorkspaceType,
+				"workspace_id":   decision.Entry.WorkspaceId,
+				"cache_key":      decision.Entry.CacheKey,
+			},
+		)
+		return true
+	})
+	published = true
+	initScriptImagesCleanupPreparation(buildId)
+	if updated {
+		waitingJobs := db.NewTx(func(tx *db.Transaction) []struct{ JobId string } {
+			return db.Select[struct{ JobId string }](
+				tx,
+				`
+					select
+						job_id
+					from
+						k8s.init_script_image_cache_jobs
+					where
+						workspace_type = :workspace_type
+						and workspace_id = :workspace_id
+						and cache_key = :cache_key
+						and state = 'ready'
+				`,
+				db.Params{
+					"workspace_type": decision.Entry.WorkspaceType,
+					"workspace_id":   decision.Entry.WorkspaceId,
+					"cache_key":      decision.Entry.CacheKey,
+				},
+			)
+		})
+		for _, row := range waitingJobs {
+			if waitingJob, ok := controller.JobRetrieve(row.JobId); ok && waitingJob.Status.State == orc.JobStateInQueue {
+				shared.RequestSchedule(waitingJob)
+			}
+		}
+		go initScriptImagesMaintainCache(util.OptValue(initScriptImagesOwnerFromEntry(decision.Entry)))
+	}
+
+	return inference.InferenceInitScriptTestBuildResult{
+		Success: true,
+		Cached:  false,
+		Stage:   "published",
+		Image:   image,
+		Logs:    string(prepLogs),
+	}
 }

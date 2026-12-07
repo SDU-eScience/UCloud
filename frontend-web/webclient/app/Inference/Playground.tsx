@@ -33,6 +33,7 @@ import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import {IconName} from "@/ui-components/Icon";
 import {inferenceThreadStore} from "./ThreadStore";
+import {NewWorkbenchButton, PendingApprovalCard, pendingApprovalFromModel, prepareWorkbenchForThread, formatRemainingTime, workbenchesFromModel, workspaceStatusFromModel, WorkspaceSwitcher} from "./WorkspaceControls";
 import {findDomAttributeFromAncestors} from "@/Utilities/HTMLUtilities";
 
 type PlaygroundSession = {
@@ -95,6 +96,110 @@ const TraceRowClass = injectStyle("inference-trace-row", k => `
     }
 `);
 
+const TraceSummaryClusterClass = injectStyle("inference-trace-summary-cluster", k => `
+    ${k} {
+        --trace-chip-bg: var(--playground-surface, var(--backgroundDefault));
+        --trace-chip-ring: var(--playground-panel, var(--backgroundDefault));
+        display: inline-flex;
+        align-items: center;
+        flex: none;
+        padding-right: 2px;
+    }
+
+    ${k} .trace-summary-chip {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        box-sizing: border-box;
+        border-radius: 999px;
+        background: var(--trace-chip-bg);
+        border: 1px solid var(--playground-border, var(--borderColor));
+        color: var(--textSecondary);
+        box-shadow: 0 0 0 1.5px var(--trace-chip-ring);
+        margin-left: -6px;
+        transition: margin-left 170ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease;
+    }
+
+    ${k} .trace-summary-chip:first-child {
+        margin-left: 0;
+        z-index: 4;
+    }
+
+    ${k} .trace-summary-chip[data-depth="1"] {
+        z-index: 3;
+        opacity: 0.82;
+    }
+
+    ${k} .trace-summary-chip[data-depth="2"] {
+        z-index: 2;
+        opacity: 0.66;
+    }
+
+    ${k} .trace-summary-chip[data-depth="3"] {
+        z-index: 1;
+        opacity: 0.5;
+    }
+
+    ${k} .trace-summary-more {
+        font-size: 9px;
+        font-weight: 600;
+        color: var(--textSecondary);
+        opacity: 1;
+    }
+
+    ${TraceRowClass}:hover ${k} .trace-summary-chip {
+        margin-left: -1px;
+        opacity: 1;
+        color: var(--textPrimary);
+    }
+`);
+
+const TraceSummaryNumberClass = injectStyle("inference-trace-summary-number", k => `
+    ${k} {
+        display: inline-block;
+        position: relative;
+        line-height: inherit;
+        clip-path: inset(0);
+        font-variant-numeric: tabular-nums;
+    }
+
+    ${k} .trace-summary-number-old {
+        position: absolute;
+        left: 0;
+        top: 0;
+        line-height: inherit;
+        white-space: nowrap;
+        animation: inference-trace-number-out 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    ${k} .trace-summary-number-new {
+        display: inline-block;
+        line-height: inherit;
+        white-space: nowrap;
+        animation: inference-trace-number-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    @keyframes inference-trace-number-out {
+        from { transform: translateY(0); opacity: 1; }
+        to { transform: translateY(-110%); opacity: 0; }
+    }
+
+    @keyframes inference-trace-number-in {
+        from { transform: translateY(110%); opacity: 0; }
+        to { transform: translateY(0); opacity: 1; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        ${k} .trace-summary-number-old,
+        ${k} .trace-summary-number-new {
+            animation: none;
+        }
+    }
+`);
+
 const PlaygroundThemeClass = injectStyle("inference-playground-theme", k => `
     ${k} {
         --playground-panel: #ffffff;
@@ -130,21 +235,151 @@ const PlaygroundThemeClass = injectStyle("inference-playground-theme", k => `
 `);
 
 const ThreadListClass = injectStyle("inference-thread-list", k => `
+    ${k} {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 2px;
+    }
+
+    ${k} .inference-workbench-group {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+
+    ${k} .inference-workbench-heading {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 26px;
+        padding: 0 2px;
+        border-radius: 6px;
+        color: var(--textSecondary);
+    }
+
+    ${k} .inference-workbench-heading:hover {
+        background: var(--rowHover);
+    }
+
+    ${k} .inference-workbench-group[data-active="true"] .inference-workbench-heading {
+        color: var(--textPrimary);
+    }
+
+    ${k} .inference-workbench-icon {
+        flex: none;
+        opacity: 0.8;
+    }
+
+    ${k} .inference-workbench-title-btn {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        padding: 0 4px 0 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: left;
+    }
+
+    ${k} .inference-workbench-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    ${k} .inference-workbench-time {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: var(--warningMain);
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    ${k} .inference-workbench-empty {
+        padding: 2px 8px 4px 18px;
+        font-size: 12px;
+        color: var(--textSecondary);
+        opacity: 0.75;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    ${k} .inference-workbench-add {
+        flex: none;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--textSecondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+    }
+
+    ${k} .inference-workbench-add:hover {
+        background: var(--borderColorHover);
+        color: var(--textPrimary);
+    }
+
+    ${k} .inference-thread-tabs {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
     ${k} .inference-thread-row {
         display: flex;
         align-items: center;
-        gap: 4px;
-        border-radius: 8px;
+        gap: 2px;
+        width: 100%;
+        height: 30px;
+        border: 0;
+        border-radius: 6px;
         background: transparent;
+        color: var(--textSecondary);
+        box-sizing: border-box;
+        transition: background-color 120ms ease, color 120ms ease;
     }
 
-    ${k} .inference-thread-row[data-active="true"],
-    ${k} .inference-thread-row:hover[data-active="true"] {
-        background: var(--playground-active, var(--secondaryMain));
+    ${k} .inference-thread-row > button:first-child {
+        height: 100%;
     }
 
     ${k} .inference-thread-row:hover {
-        background: var(--playground-hover, var(--dialogToolbar));
+        background: var(--rowHover);
+        color: var(--textPrimary);
+    }
+
+    ${k} .inference-thread-row[data-active="true"] {
+        background: var(--rowActive);
+        color: var(--textPrimary);
+    }
+
+    html.dark ${k} .inference-thread-row:hover {
+        background: #15181c;
+    }
+
+    html.dark ${k} .inference-thread-row[data-active="true"] {
+        background: #1a1e23;
     }
 `);
 
@@ -167,6 +402,7 @@ const PLAYGROUND_REHYDRATE_PATHS = [
 const PlaygroundProviderDomainContext = React.createContext("");
 const PlaygroundImageAccessContext = React.createContext<PlaygroundSession | null>(null);
 const PlaygroundImageOpenContext = React.createContext<(part: ChatMessagePart) => void>(() => undefined);
+const PlaygroundThreadImagesContext = React.createContext<Map<string, ChatMessagePart>>(new Map());
 const PlaygroundTranscriptionAvailableContext = React.createContext(false);
 const PlaygroundTranscriptionCapabilitiesContext = React.createContext<string[]>([]);
 
@@ -222,7 +458,8 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
         const uploadCancelRef = React.useRef<Record<string, {cancelled: boolean; attachmentId: string | null}>>({});
         const [attachments, setAttachments] = React.useState<PlaygroundUploadAttachment[]>([]);
         const [dragActive, setDragActive] = React.useState(false);
-        const canSend = !disabled && value.trim() !== "" && attachments.every(attachment => attachment.status === "uploaded");
+        const [preparingWorkbench, setPreparingWorkbench] = React.useState(false);
+        const canSend = !disabled && !preparingWorkbench && value.trim() !== "" && attachments.every(attachment => attachment.status === "uploaded");
         const streaming = streamingThreadId !== "" && streamingThreadId === currentThreadId;
 
         const stop = () => {
@@ -233,16 +470,31 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
             });
         };
 
-        const send = () => {
+        const send = async () => {
             if (!canSend) return;
-            if (/^\/image(?:\s|$)/.test(value) &&
+            const trimmedValue = value.trim();
+            const developmentMode = boolValue(fn.modelValue(model, "developmentMode"));
+            const isSlashCommand = trimmedValue.startsWith("/");
+            const slashCommand = isSlashCommand ? trimmedValue.split(/\s+/, 1)[0] : "";
+            const isCompactionCommand = slashCommand === "/compact" || slashCommand === "/test-compaction" || slashCommand === "/test-compaction2";
+            if (isSlashCommand && !isCompactionCommand && slashCommand !== "/image" && slashCommand !== "/transcribe" && !developmentMode) {
+                sendFailureNotification(`Unknown command "${slashCommand}". Messages starting with "/" are reserved for commands.`);
+                return;
+            }
+            if (/^\/image(?:\s|$)/.test(trimmedValue) &&
                 attachments.filter(attachment => attachment.kind === "image").length > 1) {
                 sendFailureNotification("Attach one image when using /image.");
                 return;
             }
-            if (/^\/transcribe(?:\s|$)/.test(value) && attachments.filter(attachment => attachment.kind === "audio").length > 1) {
+            if (/^\/transcribe(?:\s|$)/.test(trimmedValue) && attachments.filter(attachment => attachment.kind === "audio").length > 1) {
                 sendFailureNotification("Attach one audio file when using /transcribe.");
                 return;
+            }
+            if (!isCompactionCommand) {
+                setPreparingWorkbench(true);
+                const ready = await prepareWorkbenchForThread(model, fn, currentThreadId);
+                setPreparingWorkbench(false);
+                if (!ready) return;
             }
             const sentAttachments = attachments.filter(attachment =>
                 attachment.kind === "text" || attachment.kind === "convertible" || attachment.attachmentId !== null);
@@ -480,12 +732,15 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                 {/^\/image(?:\s|$)/.test(value) ? (
                     <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
                         {attachments.some(attachment => attachment.kind === "image")
-                            ? `Edit image · ${playgroundModelTitle(model, imageEditModel) || "No image-edit default configured"}`
-                            : `Generate image · ${playgroundModelTitle(model, imageGenerationModel) || "No image default configured"}`}
+                            ? `Edit image with ${playgroundModelTitle(model, imageEditModel) || "No image-edit default configured"}`
+                            : `Generate image with ${playgroundModelTitle(model, imageGenerationModel) || "No image default configured"}`}
                     </div>
                 ) : null}
                 {/^\/transcribe(?:\s|$)/.test(value) ? <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
-                    Transcribe audio · {playgroundModelTitle(model, transcriptionModel) || "No transcription default configured"}
+                    Transcribe audio with {playgroundModelTitle(model, transcriptionModel) || "No transcription default configured"}
+                </div> : null}
+                {/^\/compact(?:\s|$)/.test(value.trimStart()) ? <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
+                    Compact conversation history. Optional: add focus instructions after /compact
                 </div> : null}
                 <div
                     style={{
@@ -556,22 +811,24 @@ function PlaygroundChatComposer({node, model, scope, fn}: UcxRenderContext): Rea
                             ) : (
                                 <button type="button" disabled={!canSend} onClick={send}
                                         className={ComposerActionButtonClass}>
-                                    <Icon name={sendIcon as any} size={18}/>
+                                    {preparingWorkbench
+                                        ? <UcxSpinner size={16} color="currentColor"/>
+                                        : <Icon name={sendIcon as any} size={18}/>}
                                 </button>
                             )}
                         </span>
                     }>
-                        {streaming ? "Stop" : "Send"}
+                        {streaming ? "Stop" : preparingWorkbench ? "Starting workbench…" : "Send"}
                     </Tooltip>
                 </div>
             </Box>
         );
 }
 
-type ThreadListItem = { id: string; title: string; updatedAt: number };
+type ThreadListItem = { id: string; title: string; updatedAt: number; runState?: string; workspaceJobId?: string; workbenchId?: string };
 
 type ChatMessagePart = {
-    kind: "text" | "thinking" | "image" | "video" | "audio" | "attachment" | "tool" | "transcript";
+    kind: "text" | "thinking" | "image" | "video" | "audio" | "attachment" | "tool" | "transcript" | "workspace_file" | "compaction";
     fileId?: string;
     filePath?: string;
     transcriptPath?: string;
@@ -583,6 +840,8 @@ type ChatMessagePart = {
     modelName?: string;
     prompt?: string;
     revisedPrompt?: string;
+    workspacePath?: string;
+    workspaceContainerPath?: string;
     text: string;
     summary: string;
     body: string;
@@ -613,6 +872,7 @@ type ChatMessageViewModel = {
     startedAt: number;
     firstTokenAt: number;
     finishedAt: number;
+    generationMs: number;
     outputTokens: number;
     messageIndex: number;
     hidden: boolean;
@@ -670,16 +930,23 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         background: var(--playground-panel, transparent);
     }
 
-    ${k} .playground-sidebar[data-collapsed="true"] {
-        box-sizing: border-box;
-        width: 64px;
-        padding: 15px;
-        align-items: center;
-    }
-
     ${k} .playground-sidebar-header,
     ${k} .playground-sidebar-footer {
         flex-shrink: 0;
+    }
+
+    ${k} .playground-thread-header {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding-top: 8px;
+    }
+
+    ${k} .playground-thread-actions {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
     }
 
     ${k} .playground-sidebar-footer {
@@ -891,7 +1158,8 @@ function PlaygroundTranscriptPart({part, fn}: {part: ChatMessagePart; fn: UcxFun
         <div style={{display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10}}>
             <Icon name="heroDocumentText" size={20}/>
             <strong style={{minWidth: 0, overflowWrap: "anywhere"}}>Transcript: {part.fileName}</strong>
-            <span style={{fontSize: 12, color: "var(--textSecondary)"}}>Model: {part.modelName}{(part.audioMilliseconds ?? 0) > 0 ? ` · Audio: ${playgroundAudioDuration(part.audioMilliseconds!)}` : ""}</span>
+            <span style={{fontSize: 12, color: "var(--textSecondary)"}}>Model: {part.modelName}</span>
+            {(part.audioMilliseconds ?? 0) > 0 ? <span style={{fontSize: 12, color: "var(--textSecondary)"}}>Audio: {playgroundAudioDuration(part.audioMilliseconds!)}</span> : null}
         </div>
         {part.body ? <p role="status">{part.body}</p> : null}
         <div style={{display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10}}>
@@ -1052,7 +1320,11 @@ function ReasoningEffortOption({option, selected, onSelect, dataProps}: {
     </div>;
 }
 
-function PlaygroundImagePart({part}: {part: ChatMessagePart}): React.ReactNode {
+function PlaygroundImagePart({part, inline = false, thumbnail = false}: {
+    part: ChatMessagePart;
+    inline?: boolean;
+    thumbnail?: boolean;
+}): React.ReactNode {
     const access = React.useContext(PlaygroundImageAccessContext);
     const openImage = React.useContext(PlaygroundImageOpenContext);
     const [source, setSource] = React.useState("");
@@ -1087,42 +1359,68 @@ function PlaygroundImagePart({part}: {part: ChatMessagePart}): React.ReactNode {
             if (objectUrl) URL.revokeObjectURL(objectUrl);
         };
     }, [access?.connectTo, access?.sessionToken, part.imagePath, part.url]);
+    const content = failed ? (
+        thumbnail
+            ? <span role="status" title="Image unavailable"><Icon name="heroExclamationTriangle" size={14}/></span>
+            : <span role="status">Image unavailable. The file may have been deleted.</span>
+    ) : source ? (
+        <button
+            type="button"
+            aria-label={`Open ${part.fileName || "image"}`}
+            onClick={() => openImage(part)}
+            style={{
+                display: "inline-block",
+                maxWidth: thumbnail ? undefined : "100%",
+                width: thumbnail ? 144 : undefined,
+                height: thumbnail ? 144 : undefined,
+                padding: 0,
+                border: 0,
+                background: "transparent",
+                cursor: "zoom-in",
+                lineHeight: 0,
+            }}
+        >
+            <img
+                src={source}
+                alt={part.fileName || "Image"}
+                onError={() => setFailed(true)}
+                style={{
+                    display: "block",
+                    maxWidth: thumbnail ? 144 : "100%",
+                    width: thumbnail ? 144 : "auto",
+                    height: thumbnail ? 144 : "auto",
+                    maxHeight: thumbnail ? 144 : 540,
+                    objectFit: thumbnail ? "cover" : "contain",
+                    borderRadius: thumbnail ? 6 : 8,
+                }}
+            />
+        </button>
+    ) : (
+        <UcxSpinner size={thumbnail ? 24 : 32}/>
+    );
+    if (thumbnail) {
+        return <figure style={{
+            margin: 0,
+            width: 146,
+            height: 146,
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            border: "1px solid var(--playground-border, var(--borderColor))",
+            borderRadius: 8,
+            background: "var(--playground-surface, var(--backgroundDefault))",
+            overflow: "hidden",
+            flex: "none",
+        }}>
+            {content}
+        </figure>;
+    }
+    if (inline) {
+        return <span style={{display: "block", minWidth: 0, maxWidth: "100%"}}>{content}</span>;
+    }
     return (
         <figure style={{margin: 0, minWidth: 0, maxWidth: "100%"}}>
-            {failed ? (
-                <div role="status">Image unavailable. The file may have been deleted.</div>
-            ) : source ? (
-                <button
-                    type="button"
-                    aria-label={`Open ${part.fileName || "image"}`}
-                    onClick={() => openImage(part)}
-                    style={{
-                        display: "inline-block",
-                        maxWidth: "100%",
-                        padding: 0,
-                        border: 0,
-                        background: "transparent",
-                        cursor: "zoom-in",
-                        lineHeight: 0,
-                    }}
-                >
-                    <img
-                        src={source}
-                        alt={part.fileName || "Image"}
-                        onError={() => setFailed(true)}
-                        style={{
-                            display: "block",
-                            maxWidth: "100%",
-                            width: "auto",
-                            maxHeight: 540,
-                            objectFit: "contain",
-                            borderRadius: 8,
-                        }}
-                    />
-                </button>
-            ) : (
-                <UcxSpinner/>
-            )}
+            {content}
         </figure>
     );
 }
@@ -1130,6 +1428,115 @@ function PlaygroundImagePart({part}: {part: ChatMessagePart}): React.ReactNode {
 function playgroundImageKey(part: ChatMessagePart): string {
     if (part.imageId) return part.imageId;
     return `${part.imagePath || ""}:${part.url || ""}:${part.fileName || ""}`;
+}
+
+const PlaygroundMarkdownImagePrefix = "#ucloud-image:";
+
+function playgroundMarkdownImagePart(imagePath: string, alt: string): ChatMessagePart {
+    return {
+        kind: "image",
+        imagePath,
+        fileName: alt || "Image",
+        text: "",
+        summary: "",
+        body: "",
+        open: false,
+        url: "",
+        toolName: "",
+        status: "",
+    };
+}
+
+function PlaygroundMarkdownImage({src, alt, parts}: {
+    src: string;
+    alt: string;
+    parts: ChatMessagePart[];
+}): React.ReactNode {
+    const threadImagesByPath = React.useContext(PlaygroundThreadImagesContext);
+    if (!src.startsWith(PlaygroundMarkdownImagePrefix)) return null;
+    const imagePath = src.slice(PlaygroundMarkdownImagePrefix.length);
+    if (imagePath === "") return null;
+    const part = parts.find(candidate =>
+        candidate.imagePath === imagePath &&
+        (candidate.kind === "image" || candidate.kind === "workspace_file")
+    ) ?? threadImagesByPath.get(imagePath);
+    return <PlaygroundImagePart part={part ?? playgroundMarkdownImagePart(imagePath, alt)} inline/>;
+}
+
+function playgroundMarkdownImagePaths(parts: ChatMessagePart[]): Set<string> {
+    const paths = new Set<string>();
+    for (const part of parts) {
+        if (part.kind !== "text" || !part.text.includes(PlaygroundMarkdownImagePrefix)) continue;
+        for (const match of part.text.matchAll(/!\[[^\]]*\]\(\s*<?#ucloud-image:([^)>\s]+)>?\s*\)/g)) {
+            if (match[1]) paths.add(match[1]);
+        }
+    }
+    return paths;
+}
+
+function PlaygroundAttachmentGallery({parts}: {parts: ChatMessagePart[]}): React.ReactNode {
+    if (parts.length === 0) return null;
+    return <div
+        role="group"
+        aria-label="Attachments"
+        style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 6,
+            marginTop: 8,
+        }}
+    >
+        {parts.map((part, index) => part.imagePath !== ""
+            ? <PlaygroundImagePart
+                key={part.imagePath || index}
+                part={part}
+                thumbnail
+            />
+            : <PlaygroundAttachmentFileTile
+                key={part.workspacePath || part.filePath || index}
+                part={part}
+            />
+        )}
+    </div>;
+}
+
+function PlaygroundAttachmentFileTile({part}: {part: ChatMessagePart}): React.ReactNode {
+    const filePath = part.workspacePath || part.filePath || "";
+    const parentPath = filePath.includes("/")
+        ? filePath.slice(0, filePath.lastIndexOf("/")) || "/"
+        : "/";
+    const label = part.fileName || part.workspaceContainerPath || "File";
+    return <Link
+        to={AppRoutes.files.path(parentPath)}
+        title={part.workspaceContainerPath || filePath || label}
+        style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+            maxWidth: 200,
+            height: 34,
+            padding: "0 9px",
+            border: "1px solid var(--playground-border, var(--borderColor))",
+            borderRadius: 8,
+            background: "var(--playground-surface, var(--backgroundDefault))",
+            color: "var(--textSecondary)",
+            textDecoration: "none",
+            boxSizing: "border-box",
+        }}
+    >
+        <Icon name="heroDocument" size={13}/>
+        <span style={{
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontSize: 12,
+        }}>
+            {label}
+        </span>
+    </Link>;
 }
 
 function PlaygroundImageModal({images, activeKey, onClose, onSelect}: {
@@ -1380,13 +1787,14 @@ const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptio
                         >
                             <div style={{display: "flex", flexDirection: "column", gap: 4, textAlign: "left"}}>
                                 <span>Time to first token: {formatDuration(message.firstTokenAt > 0 && message.startedAt > 0 ? message.firstTokenAt - message.startedAt : 0)}</span>
+                                <span>Model time: {formatDuration(message.generationMs)}</span>
                                 <span>Output tokens: {message.outputTokens || "Unknown"}</span>
                                 <span>Finished: {formatTimeOfDay(message.finishedAt)}</span>
                             </div>
                         </Tooltip>
                     )}
                     {!message.directImage && !message.directTranscription ? (
-                        <span>{formatTokensPerSecond(message.outputTokens, message.firstTokenAt, message.finishedAt)}</span>
+                        <span>{formatTokensPerSecond(message.outputTokens, message.generationMs)}</span>
                     ) : null}
                 </Flex>
             )}
@@ -1417,19 +1825,35 @@ function formatResponseDuration(startedAt: number, finishedAt: number): string {
 function formatDuration(ms: number): string {
     if (ms <= 0) return "Unknown";
     if (ms < 1000) return `${formatNumber(Math.round(ms))} ms`;
-    return `${formatNumber(ms / 1000, {precision: ms < 10000 ? 1 : 0, removeTrailingZeros: true})} s`;
+    if (ms < 60_000) return `${formatNumber(ms / 1000, {precision: 1, removeTrailingZeros: true})} s`;
+    const totalSeconds = Math.round(ms / 1000);
+    if (ms < 3_600_000) {
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        return seconds === 0 ? `${formatNumber(minutes)}m` : `${formatNumber(minutes)}m ${formatNumber(seconds)}s`;
+    }
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    return minutes === 0 ? `${formatNumber(hours)}h` : `${formatNumber(hours)}h ${formatNumber(minutes)}m`;
 }
 
-function formatTokensPerSecond(outputTokens: number, firstTokenAt: number, finishedAt: number): string {
-    if (outputTokens <= 0 || firstTokenAt <= 0 || finishedAt <= firstTokenAt) return "Unknown";
-    return `${formatNumber(outputTokens / ((finishedAt - firstTokenAt) / 1000), {precision: 1})} tok/s`;
+function formatTokensPerSecond(outputTokens: number, generationMs: number): string {
+    if (outputTokens <= 0 || generationMs <= 0) return "Unknown";
+    return `${formatNumber(outputTokens / (generationMs / 1000), {precision: 1})} tok/s`;
 }
 
-const StreamingMarkdownPart = React.memo(function StreamingMarkdownPart({text, streaming}: {text: string; streaming: boolean}): React.ReactNode {
-    if (!streaming) return <MarkdownDocument text={text}/>;
+const StreamingMarkdownPart = React.memo(function StreamingMarkdownPart({text, streaming, parts}: {
+    text: string;
+    streaming: boolean;
+    parts: ChatMessagePart[];
+}): React.ReactNode {
+    const image = React.useCallback((src: string, alt: string) => (
+        <PlaygroundMarkdownImage src={src} alt={alt} parts={parts}/>
+    ), [parts]);
+    if (!streaming) return <MarkdownDocument text={text} image={image}/>;
 
     const stableText = stableStreamingMarkdownPrefix(text);
-    return <MarkdownDocument text={stableText}/>;
+    return <MarkdownDocument text={stableText} image={image}/>;
 });
 
 const ToolDisplayNames: Record<string, string> = {
@@ -1437,8 +1861,19 @@ const ToolDisplayNames: Record<string, string> = {
     generate_image: "Generating image",
     edit_image: "Editing image",
     bash: "Shell",
+    read: "Read file",
+    write: "Wrote file",
+    edit: "Edited file",
+    glob: "Found files",
+    grep: "Searched files",
+    process: "Process",
     web_fetch: "Fetching web page",
     request_internet_access: "Requesting internet access",
+    propose_workbench: "Proposing workbench",
+    request_folder_mount: "Requesting folder mount",
+    request_extend_time: "Requesting time extension",
+    attach_job_file: "Attaching job file",
+    workbench_start: "Starting workbench job",
 };
 
 const ToolIcons: Record<string, IconName> = {
@@ -1446,18 +1881,42 @@ const ToolIcons: Record<string, IconName> = {
     generate_image: "heroPhoto",
     edit_image: "heroPhoto",
     bash: "heroCommandLine",
+    read: "heroDocumentText",
+    write: "heroDocumentPlus",
+    edit: "heroPencilSquare",
+    glob: "heroFolderOpen",
+    grep: "heroMagnifyingGlass",
+    process: "heroCog6Tooth",
     web_fetch: "heroGlobeEuropeAfrica",
     request_internet_access: "heroGlobeEuropeAfrica",
+    propose_workbench: "heroBriefcase",
+    request_folder_mount: "heroFolderPlus",
+    request_extend_time: "heroClock",
+    attach_job_file: "heroDocumentArrowDown",
+    workbench_start: "heroServer",
 };
 
 function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, fn: UcxFunctionRegistry): React.ReactNode[] {
     const result: React.ReactNode[] = [];
+    const attachments: ChatMessagePart[] = [];
+    if (parts.length === 0) {
+        if (streaming) {
+            result.push(<TraceGroup key="trace-waiting" parts={parts} streaming={streaming} waitingForResponse/>);
+        }
+        return result;
+    }
     const hasText = parts.some(part => part.kind === "text" && part.text.trim() !== "");
     const thinkingStreaming = streaming && !hasText;
+    const referencedImages = playgroundMarkdownImagePaths(parts);
     for (let index = 0; index < parts.length;) {
         const part = parts[index];
         if (part.kind === "transcript") {
             result.push(<PlaygroundTranscriptPart key={part.transcriptPath || index} part={part} fn={fn}/>);
+            index++;
+            continue;
+        }
+        if (part.kind === "compaction") {
+            result.push(<PlaygroundCompactionPart key={`compaction-${index}`} part={part}/>);
             index++;
             continue;
         }
@@ -1466,41 +1925,263 @@ function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, fn: Uc
             index++;
             continue;
         }
+        if (part.kind === "workspace_file") {
+            const imagePath = part.imagePath || "";
+            if (imagePath !== "" && referencedImages.has(imagePath)) {
+                index++;
+                continue;
+            }
+            if (!streaming) attachments.push(part);
+            index++;
+            continue;
+        }
         if (part.kind === "thinking" || part.kind === "tool") {
+            const start = index;
             const activity: ChatMessagePart[] = [];
-            while (parts[index]?.kind === "thinking" || parts[index]?.kind === "tool") {
-                activity.push(parts[index++]);
+            while (index < parts.length) {
+                const next = parts[index];
+                if (next.kind === "thinking" || next.kind === "tool") {
+                    activity.push(next);
+                    index++;
+                    continue;
+                }
+                if (next.kind === "workspace_file") {
+                    const imagePath = next.imagePath || "";
+                    if (!(imagePath !== "" && referencedImages.has(imagePath)) && !streaming) {
+                        attachments.push(next);
+                    }
+                    index++;
+                    continue;
+                }
+                break;
             }
             result.push(
                 <TraceGroup
-                    key={`trace-${index - activity.length}`}
+                    key={`trace-${start}`}
                     parts={activity}
                     streaming={thinkingStreaming}
+                    waitingForResponse={streaming && !parts.slice(index).some(part =>
+                        part.kind === "thinking" ||
+                        part.kind === "tool" ||
+                        (part.kind === "text" && part.text.trim() !== "") ||
+                        part.kind === "image" ||
+                        part.kind === "transcript" ||
+                        part.kind === "audio"
+                    )}
                 />
             );
             continue;
         }
-        result.push(<StreamingMarkdownPart key={index} text={part.text} streaming={streaming}/>);
+        result.push(<StreamingMarkdownPart
+            key={index}
+            text={part.text}
+            streaming={streaming && part.status !== "completed"}
+            parts={parts}
+        />);
         index++;
+    }
+    if (attachments.length > 0) {
+        result.push(<PlaygroundAttachmentGallery key="attachment-gallery" parts={attachments}/>);
     }
     return result;
 }
 
-function TraceGroup({parts, streaming}: {
+function TraceGroup({parts, streaming, waitingForResponse}: {
     parts: ChatMessagePart[];
     streaming: boolean;
+    waitingForResponse: boolean;
 }): React.ReactNode {
-    return <div style={{display: "flex", flexDirection: "column", marginBottom: 16}}>
-        {parts.map((part, index) => (
+    const [expanded, setExpanded] = React.useState(false);
+    const indexed = parts.map((part, index) => ({part, index}));
+    const toolRunning = parts.some(part => tracePartRunning(part, streaming));
+    const showSpinner = toolRunning || waitingForResponse;
+    const errors = indexed.filter(({part}) => !tracePartRunning(part, streaming) && part.status === "error");
+    const rows = expanded ? indexed : errors;
+    const headerStyle: React.CSSProperties = {
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        padding: "5px 8px",
+        marginLeft: -8,
+        marginBottom: rows.length > 0 ? 6 : 0,
+        border: 0,
+        background: "transparent",
+        color: "var(--textSecondary)",
+        fontSize: 13,
+        lineHeight: 1.4,
+        textAlign: "left",
+    };
+    return <div style={{display: "flex", flexDirection: "column", margin: "12px 0"}}>
+        {parts.length === 0 ? (
+            waitingForResponse ? <div
+                className={TraceRowClass}
+                style={{...headerStyle, cursor: "default"}}
+            >
+                <TraceSummaryIconCluster types={[]} showSpinner/>
+            </div> : null
+        ) : (
+            <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(value => !value)}
+                className={TraceRowClass}
+                style={{...headerStyle, cursor: "pointer"}}
+            >
+                <TraceSummaryIconCluster types={traceGroupTypes(parts)} showSpinner={showSpinner}/>
+                <span style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                }}>
+                    <AnimatedTraceSummaryText text={traceGroupSummary(parts, streaming)}/>
+                </span>
+                <span style={{flex: 1}}/>
+                <Icon name={expanded ? "heroChevronDown" : "heroChevronRight"} size={14}/>
+            </button>
+        )}
+        {rows.map(({part, index}, rowIndex) => (
             <TraceRow
                 key={`${part.kind}-${index}-${part.toolName || ""}`}
                 part={part}
                 kind={part.kind === "thinking" ? "thinking" : "tool"}
                 streaming={streaming}
-                isLast={index === parts.length - 1}
+                isLast={rowIndex === rows.length - 1}
             />
         ))}
     </div>;
+}
+
+function AnimatedTraceSummaryText({text}: {text: string}): React.ReactNode {
+    const [fromText, setFromText] = React.useState(text);
+    const [toText, setToText] = React.useState(text);
+
+    React.useEffect(() => {
+        if (text === toText) return;
+        setFromText(toText);
+        setToText(text);
+    }, [text, toText]);
+
+    const change = traceSummaryNumberChange(fromText, toText);
+    if (!change) return <>{toText}</>;
+    return <>
+        {change.prefix}
+        <span className={TraceSummaryNumberClass}>
+            <span key={`old-${change.from}`} className="trace-summary-number-old">{change.from}</span>
+            <span key={`new-${change.to}`} className="trace-summary-number-new">{change.to}</span>
+        </span>
+        {change.suffix}
+    </>;
+}
+
+function traceSummaryNumberChange(from: string, to: string): {
+    prefix: string;
+    from: string;
+    to: string;
+    suffix: string;
+} | null {
+    if (from === to) return null;
+    let prefix = 0;
+    while (prefix < from.length && prefix < to.length && from[prefix] === to[prefix]) prefix++;
+    let suffix = 0;
+    while (
+        suffix < from.length - prefix &&
+        suffix < to.length - prefix &&
+        from[from.length - 1 - suffix] === to[to.length - 1 - suffix]
+    ) {
+        suffix++;
+    }
+    const oldNumber = from.slice(prefix, from.length - suffix);
+    const newNumber = to.slice(prefix, to.length - suffix);
+    if (!/^\d+$/.test(oldNumber) || !/^\d+$/.test(newNumber) || oldNumber === newNumber) return null;
+    return {
+        prefix: from.slice(0, prefix),
+        from: oldNumber,
+        to: newNumber,
+        suffix: from.slice(from.length - suffix),
+    };
+}
+
+function tracePartRunning(part: ChatMessagePart, streaming: boolean): boolean {
+    return part.status === "running" || (part.kind === "thinking" && part.status === "" && streaming);
+}
+
+function traceGroupSummary(parts: ChatMessagePart[], streaming: boolean): string {
+    if (parts.length === 1) return tracePartTitle(parts[0], streaming);
+    const counts = new Map<string, number>();
+    let hasThinking = false;
+    for (const part of parts) {
+        if (part.kind === "thinking") {
+            hasThinking = true;
+            continue;
+        }
+        const name = (part.toolName || part.summary || "").trim();
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    const clauses = Array.from(counts, ([name, count]) => traceSummaryClause(name, count));
+    if (clauses.length === 0 && hasThinking) clauses.push("thought");
+    if (clauses.length === 0) return "Completed";
+    const summary = clauses.length === 1 ? clauses[0] : `${clauses.slice(0, -1).join(", ")} and ${clauses[clauses.length - 1]}`;
+    return summary.charAt(0).toUpperCase() + summary.slice(1);
+}
+
+function traceGroupTypes(parts: ChatMessagePart[]): string[] {
+    const types: string[] = [];
+    for (const part of parts) {
+        const type = part.kind === "thinking" ? "thinking" : (part.toolName || part.summary || "").trim();
+        if (type !== "" && !types.includes(type)) types.push(type);
+    }
+    return types;
+}
+
+function TraceSummaryIconCluster({types, showSpinner}: {types: string[]; showSpinner: boolean}): React.ReactNode {
+    if (types.length === 0 && !showSpinner) return null;
+    const visibleTypeCount = showSpinner ? 2 : 3;
+    const shown = types.slice(0, visibleTypeCount);
+    const hidden = types.length - shown.length;
+    const offset = showSpinner ? 1 : 0;
+    return <span
+        className={TraceSummaryClusterClass}
+        title={[showSpinner ? "Working" : "", ...types.map(type => type === "thinking" ? "Thought" : toolDisplayName(type))].filter(Boolean).join(", ")}
+    >
+        {showSpinner ? <span className="trace-summary-chip" data-depth={0}>
+            <UcxSpinner size={11}/>
+        </span> : null}
+        {shown.map((type, index) => {
+            const icon = type === "thinking" ? "heroSparkles" : toolIcon(type);
+            return <span key={type} className="trace-summary-chip" data-depth={index + offset}>
+                <Icon name={icon as any} size={11}/>
+            </span>;
+        })}
+        {hidden > 0 ? <span className="trace-summary-chip trace-summary-more" data-depth={shown.length + offset}>+{hidden}</span> : null}
+    </span>;
+}
+
+function traceSummaryClause(name: string, count: number): string {
+    switch (name) {
+        case "bash": return `ran ${traceSummaryCount(count, "command")}`;
+        case "read": return `read ${traceSummaryCount(count, "file")}`;
+        case "write": return `wrote ${traceSummaryCount(count, "file")}`;
+        case "edit": return `edited ${traceSummaryCount(count, "file")}`;
+        case "glob": return count === 1 ? "searched for files" : `searched for files ${formatNumber(count)} times`;
+        case "grep": return count === 1 ? "searched file contents" : `searched file contents ${formatNumber(count)} times`;
+        case "process": return `managed ${traceSummaryCount(count, "process", "processes")}`;
+        case "attach_job_file": return `attached ${traceSummaryCount(count, "file")}`;
+        case "workbench_start": return "started the workbench job";
+        case "web_fetch": return `fetched ${traceSummaryCount(count, "page")}`;
+        case "propose_workbench": return `proposed ${traceSummaryCount(count, "workbench", "workbenches")}`;
+        case "request_folder_mount": return `requested ${traceSummaryCount(count, "folder mount")}`;
+        case "request_extend_time": return count === 1 ? "requested more time" : `requested ${formatNumber(count)} time extensions`;
+        case "request_internet_access": return count === 1 ? "requested internet access" : `requested internet access ${formatNumber(count)} times`;
+        case "transcribe_file": return count === 1 ? "transcribed audio" : `transcribed audio ${formatNumber(count)} times`;
+        case "generate_image": return count === 1 ? "generated an image" : `generated ${formatNumber(count)} images`;
+        case "edit_image": return count === 1 ? "edited an image" : `edited ${formatNumber(count)} images`;
+        default: return count === 1 ? `used ${toolDisplayName(name)}` : `used ${toolDisplayName(name)} ${formatNumber(count)} times`;
+    }
+}
+
+function traceSummaryCount(count: number, singular: string, plural = `${singular}s`): string {
+    return count === 1 ? `a ${singular}` : `${formatNumber(count)} ${plural}`;
 }
 
 function TraceRow({part, kind, streaming, isLast}: {
@@ -1510,13 +2191,10 @@ function TraceRow({part, kind, streaming, isLast}: {
     isLast: boolean;
 }): React.ReactNode {
     const error = part.status === "error";
-    const running = part.status === "running" || (kind === "thinking" && part.status === "" && streaming);
-    const [open, setOpen] = React.useState(error);
-    React.useEffect(() => {
-        if (error) setOpen(true);
-    }, [error]);
-    const title = kind === "thinking" ? (running ? "Thinking" : "Thought") : traceToolTitle(part, running, error);
-    const icon = kind === "thinking" ? "heroSparkles" : toolIcon(part.toolName || part.summary);
+    const running = tracePartRunning(part, streaming);
+    const [open, setOpen] = React.useState(false);
+    const title = tracePartTitle(part, streaming);
+    const icon = error ? "heroExclamationTriangle" : kind === "thinking" ? "heroSparkles" : toolIcon(part.toolName || part.summary);
     const body = (part.body || part.text).trim();
     return <div style={{display: "grid", gridTemplateColumns: "22px minmax(0, 1fr)", columnGap: 12}}>
         <div style={{display: "flex", justifyContent: "center", position: "relative", paddingTop: 1}}>
@@ -1596,15 +2274,36 @@ function TraceRow({part, kind, streaming, isLast}: {
     </div>;
 }
 
+function tracePartTitle(part: ChatMessagePart, streaming: boolean): string {
+    const running = tracePartRunning(part, streaming);
+    if (part.kind === "thinking") return running ? "Thinking" : "Thought";
+    return traceToolTitle(part, running, part.status === "error");
+}
+
 function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean): string {
     const name = (part.toolName || part.summary || "tool").trim();
+    if (name === "bash" && !running && !error) {
+        const args = toolJson(part.text);
+        if (args?.background === true) return "Started background process";
+    }
     if (error) {
         switch (name) {
             case "transcribe_file": return "Failed to transcribe audio";
             case "generate_image": return "Failed to generate image";
             case "edit_image": return "Failed to edit image";
             case "bash": return "Command failed";
+            case "read": return "Failed to read file";
+            case "write": return "Failed to write file";
+            case "edit": return "Failed to edit file";
+            case "glob": return "Failed to find files";
+            case "grep": return "Failed to search files";
+            case "process": return "Process command failed";
             case "web_fetch": return "Failed to fetch web page";
+            case "propose_workbench": return "Workbench proposal failed";
+            case "attach_job_file": return "Failed to attach job file";
+            case "workbench_start": return "Failed to start workbench job";
+            case "request_folder_mount": return "Folder mount request failed";
+            case "request_extend_time": return "Time extension request failed";
             case "request_internet_access": return "Internet access request failed";
             default: return `Failed to run ${toolDisplayName(name)}`;
         }
@@ -1615,7 +2314,18 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
             case "generate_image": return "Generating image";
             case "edit_image": return "Editing image";
             case "bash": return "Running command";
+            case "read": return "Reading file";
+            case "write": return "Writing file";
+            case "edit": return "Editing file";
+            case "glob": return "Finding files";
+            case "grep": return "Searching files";
+            case "process": return "Managing process";
             case "web_fetch": return "Fetching web page";
+            case "propose_workbench": return "Proposing workbench";
+            case "attach_job_file": return "Attaching job file";
+            case "workbench_start": return "Starting workbench job";
+            case "request_folder_mount": return "Requesting folder mount";
+            case "request_extend_time": return "Requesting time extension";
             case "request_internet_access": return "Requesting internet access";
             default: return `Running ${toolDisplayName(name)}`;
         }
@@ -1625,33 +2335,172 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
         case "generate_image": return "Generated image";
         case "edit_image": return "Edited image";
         case "bash": return "Ran command";
+        case "read": return "Read file";
+        case "write": return "Wrote file";
+        case "edit": return "Edited file";
+        case "glob": return "Found files";
+        case "grep": return "Searched files";
+        case "process": return "Managed process";
         case "web_fetch": return "Fetched web page";
+        case "propose_workbench": return "Proposed workbench";
+        case "attach_job_file": return "Attached job file";
+        case "workbench_start": return "Started workbench job";
+        case "request_folder_mount": return "Requested folder mount";
+        case "request_extend_time": return "Requested more time";
         case "request_internet_access": return "Requested internet access";
         default: return `Used ${toolDisplayName(name)}`;
     }
 }
 
 function ToolPartBody({part, body}: {part: ChatMessagePart; body: string}): React.ReactNode {
+    if (part.toolName === "workbench_start") {
+        return body === "" ? <UcxSpinner/> : <div style={{whiteSpace: "pre-wrap"}}>{body}</div>;
+    }
     const output = toolOutput(body);
-    if (part.toolName === "bash") return <BashToolResult command={toolArgument(part)} output={output.text}/>;
     const argumentsValue = toolArguments(part);
+    const value = output.value;
+    const rawResult = toolJson(toolResult(body));
+    if (part.toolName === "bash") {
+        if (rawResult && argumentsValue?.background === true && !output.error) {
+            return <ProcessToolResult argumentsValue={argumentsValue} result={rawResult}/>;
+        }
+        return <BashToolResult command={toolArgument(part)} output={output.text}/>;
+    }
 
     if (part.toolName === "web_fetch") {
         const error = output.error || (part.status === "error" ? toolSection(body, "Error:") || output.text || "Tool failed without an error message." : "");
-        return <WebFetchToolResult argumentsValue={argumentsValue} result={output.value} error={error} running={part.status === "running"}/>;
+        return <WebFetchToolResult argumentsValue={argumentsValue} result={value} error={error} running={part.status === "running"}/>;
+    }
+
+    if (part.toolName === "process" && rawResult) {
+        return <ProcessToolResult argumentsValue={argumentsValue} result={rawResult}/>;
     }
 
     if (output.error || part.status === "error") {
         return <CodeSnippet lang="text">{output.error || toolSection(body, "Error:") || output.text || "Tool failed without an error message."}</CodeSnippet>;
     }
-    if (!output.value) {
+
+    if (value) {
+        switch (part.toolName) {
+            case "read": return <ReadToolResult argumentsValue={argumentsValue} result={value}/>;
+            case "write": return <WriteToolResult argumentsValue={argumentsValue} result={value}/>;
+            case "edit": return <EditToolResult argumentsValue={argumentsValue} result={value}/>;
+            case "glob": return <MatchesToolResult result={value}/>;
+            case "grep": return <MatchesToolResult result={value}/>;
+        }
+    }
+
+    if (!value) {
         if (part.status === "running") {
             return <UcxSpinner />;
         }
         return <CodeSnippet lang="text">{output.text || "The tool returned no content."}</CodeSnippet>;
     }
 
-    return <CodeSnippet lang="json">{JSON.stringify(output.value, null, 2)}</CodeSnippet>;
+    return <CodeSnippet lang="json">{JSON.stringify(value, null, 2)}</CodeSnippet>;
+}
+
+function ReadToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {
+    const path = toolText(result, "path", "file_path", "filePath") || toolText(argumentsValue, "path", "file_path", "filePath");
+    const content = toolText(result, "content", "text");
+    const start = toolNumber(result, "start_line", "startLine");
+    const count = toolNumber(result, "lines", "line_count", "lineCount");
+    const total = toolNumber(result, "total_lines", "totalLines");
+    const end = toolNumber(result, "end_line", "endLine") ?? (start !== null && count !== null && count > 0 ? start + count - 1 : null);
+    const lines = start !== null && end !== null && end >= start
+        ? total !== null ? `${formatNumber(start)}-${formatNumber(end)} of ${formatNumber(total)}` : `${formatNumber(start)}-${formatNumber(end)}`
+        : total !== null ? formatNumber(total) : "";
+    return <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+        <ToolFields fields={[
+            {label: "Path", value: path},
+            {label: "Lines", value: lines},
+        ]}/>
+        {content === "" ? <span>The tool returned no content.</span> : <CodeSnippet lang="text">{content}</CodeSnippet>}
+    </div>;
+}
+
+function WriteToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {
+    const path = toolText(result, "path", "file_path", "filePath") || toolText(argumentsValue, "path", "file_path", "filePath");
+    const bytes = toolNumber(result, "bytes", "bytes_written", "bytesWritten", "size");
+    const created = result.created === true;
+    const diff = toolText(result, "diff");
+    const diffTruncated = result.diff_truncated === true;
+    return <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+        <ToolFields fields={[
+            {label: "Path", value: path},
+            {label: "Action", value: created ? "Created" : "Updated"},
+            {label: "Bytes", value: bytes === null ? "" : formatNumber(bytes)},
+        ]}/>
+        {diff === "" ? (diffTruncated ? <span>Diff unavailable for this file.</span> : null) : <CodeSnippet lang="diff">{diff}</CodeSnippet>}
+    </div>;
+}
+
+function EditToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {
+    const path = toolText(result, "path", "file_path", "filePath") || toolText(argumentsValue, "path", "file_path", "filePath");
+    const replacements = toolNumber(result, "replacements", "replacement_count", "replacementCount", "replacements_made", "replacementsMade");
+    const diff = toolText(result, "diff");
+    const preview = toolText(result, "preview", "patch") || toolText(argumentsValue, "new_string", "newString");
+    const diffTruncated = result.diff_truncated === true;
+    const display = diff || preview;
+    return <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+        <ToolFields fields={[
+            {label: "Path", value: path},
+            {label: "Replacements", value: replacements === null ? "" : formatNumber(replacements)},
+        ]}/>
+        {display === "" ? (diffTruncated ? <span>Diff unavailable for this file.</span> : null) : <CodeSnippet lang={diff ? "diff" : "text"}>{display}</CodeSnippet>}
+    </div>;
+}
+
+function MatchesToolResult({result}: {result: ToolJson}): React.ReactNode {
+    const matches = toolList(result, "matches", "files", "paths").flatMap(item => {
+        if (typeof item === "string") return [item];
+        if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+        const match = item as ToolJson;
+        const path = toolText(match, "path", "file", "file_path", "filePath");
+        const line = toolNumber(match, "line", "line_number", "lineNumber");
+        const text = toolText(match, "text", "line_text", "lineText", "content", "match");
+        const location = [path, line === null ? "" : formatNumber(line)].filter(Boolean).join(":");
+        const lineText = [location, text].filter(Boolean).join(": ");
+        return lineText === "" ? [] : [lineText];
+    });
+    if (matches.length === 0) return <span>No matches.</span>;
+    return <CodeSnippet lang="text">{matches.join("\n")}</CodeSnippet>;
+}
+
+function ProcessToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {
+    const processes = jsonList(result.processes);
+    if (processes.length > 0) {
+        const lines = processes.map(process => {
+            const id = toolText(process, "id", "process_id", "processId");
+            const status = toolText(process, "status");
+            const command = toolText(process, "command");
+            return [id, status, command].filter(Boolean).join(": ");
+        }).filter(line => line !== "");
+        return <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+            <ToolFields fields={[{label: "Processes", value: formatNumber(processes.length)}]}/>
+            <CodeSnippet lang="text">{lines.join("\n")}</CodeSnippet>
+        </div>;
+    }
+
+    const info = toolObject(result, "info");
+    const status = toolText(result, "status", "state") || toolText(info, "status");
+    const processId = toolText(result, "process_id", "processId") || toolText(info, "id", "pid") || toolText(argumentsValue, "process_id", "processId");
+    const stdout = toolText(result, "stdout", "output");
+    const stderr = toolText(result, "stderr");
+    const exitCode = toolNumber(result, "exit_code", "exitCode") ?? toolNumber(info, "exit_code", "exitCode");
+    const showExitCode = exitCode !== null && status !== "running";
+    if (status === "" && processId === "" && stdout === "" && stderr === "" && exitCode === null) {
+        return <CodeSnippet lang="json">{JSON.stringify(result, null, 2)}</CodeSnippet>;
+    }
+    return <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+        <ToolFields fields={[
+            {label: "Status", value: status},
+            {label: "Process ID", value: processId},
+            {label: "Exit code", value: showExitCode ? formatNumber(exitCode) : ""},
+        ]}/>
+        {stdout === "" ? null : <CodeSnippet lang="text">{stdout}</CodeSnippet>}
+        {stderr === "" ? null : <CodeSnippet lang="text">{stderr}</CodeSnippet>}
+    </div>;
 }
 
 function BashToolResult({command, output}: {command: string; output: string}): React.ReactNode {
@@ -1702,6 +2551,40 @@ function stringValueFrom(value: unknown): string {
 
 function numberValueFrom(value: unknown): number | null {
     return typeof value === "number" ? value : null;
+}
+
+function toolText(value: ToolJson | null, ...keys: string[]): string {
+    if (!value) return "";
+    for (const key of keys) {
+        const item = value[key];
+        if (typeof item === "string" && item !== "") return item;
+        if (typeof item === "number") return String(item);
+    }
+    return "";
+}
+
+function toolNumber(value: ToolJson | null, ...keys: string[]): number | null {
+    if (!value) return null;
+    for (const key of keys) {
+        const item = numberValueFrom(value[key]);
+        if (item !== null) return item;
+    }
+    return null;
+}
+
+function toolList(value: ToolJson | null, ...keys: string[]): unknown[] {
+    if (!value) return [];
+    for (const key of keys) {
+        const item = value[key];
+        if (Array.isArray(item)) return item;
+    }
+    return [];
+}
+
+function toolObject(value: ToolJson | null, key: string): ToolJson | null {
+    if (!value) return null;
+    const item = value[key];
+    return item && typeof item === "object" && !Array.isArray(item) ? item as ToolJson : null;
 }
 
 function jsonList(value: unknown): ToolJson[] {
@@ -1938,14 +2821,24 @@ function ThreadListNode({
     node,
     model,
     fn,
-}: Pick<UcxRenderContext, "node" | "model" | "fn">): React.ReactNode {
+    connected,
+    connectionStatus,
+    onNewThreadInWorkbench,
+}: Pick<UcxRenderContext, "node" | "model" | "fn"> & {
+    connected: boolean;
+    connectionStatus: string;
+    onNewThreadInWorkbench?: (workbenchId: string) => void;
+}): React.ReactNode {
     const [operations, setOperations] = React.useState<
         Operation<ThreadListItem>[]
     >([]);
+    const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(() => new Set());
     const openOperationsRef = React.useRef<(left: number, top: number) => void>(doNothing);
     const threads = threadListValue(fn.modelValue(model, node.bindPath));
     const currentThreadId = stringValue(fn.modelValue(model, "currentThreadId"));
     const loadingThreadIds = stringListValue(fn.modelValue(model, "loadingThreadIds"));
+    const workbenches = workbenchesFromModel(model, fn);
+    const workspace = workspaceStatusFromModel(model, fn);
 
     const threadOperations = React.useCallback(
         (thread: ThreadListItem): Operation<ThreadListItem>[] => [
@@ -1992,93 +2885,208 @@ function ThreadListNode({
         [fn]
     );
 
-    if (threads.length === 0) {
-        return <Text color="textSecondary">No threads yet.</Text>;
+    const workbenchNames = new Map(workbenches.map(workbench => [workbench.id, workbench]));
+    const grouped = new Map<string, { threads: ThreadListItem[]; updatedAt: number }>();
+    grouped.set("", {threads: [], updatedAt: 0});
+    for (const workbench of workbenches) {
+        grouped.set(workbench.id, {threads: [], updatedAt: workbench.updatedAt});
     }
+    for (const thread of threads) {
+        const id = thread.workbenchId ?? "";
+        let group = grouped.get(id);
+        if (!group) {
+            group = {threads: [], updatedAt: 0};
+            grouped.set(id, group);
+        }
+        group.threads.push(thread);
+        group.updatedAt = Math.max(group.updatedAt, thread.updatedAt);
+    }
+    const groups = [...grouped.entries()]
+        .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+        .map(([workbenchId, group]) => ({
+            workbenchId,
+            workbench: workbenchId === "" ? undefined : workbenchNames.get(workbenchId),
+            threads: group.threads,
+        }));
+    const chatGroup = groups.find(group => group.workbenchId === "") ?? {
+        workbenchId: "",
+        workbench: undefined,
+        threads: [],
+        updatedAt: 0,
+    };
+    const orderedGroups = [chatGroup, ...groups.filter(group => group.workbenchId !== "")];
+
+    const currentGroup = threads.find(thread => thread.id === currentThreadId)?.workbenchId ?? workspace.workbenchId;
+    const groupKey = (workbenchId: string) => workbenchId === "" ? "__chat-only" : workbenchId;
+    const activeGroupKey = groupKey(currentGroup);
+
+    const toggleGroup = (workbenchId: string) => {
+        const key = groupKey(workbenchId);
+        setCollapsedGroups(previous => {
+            const next = new Set(previous);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+        });
+    };
+
+    React.useEffect(() => {
+        setCollapsedGroups(previous => {
+            if (!previous.has(activeGroupKey)) return previous;
+            const next = new Set(previous);
+            next.delete(activeGroupKey);
+            return next;
+        });
+    }, [activeGroupKey]);
 
     return (
         <Box
             className={ThreadListClass}
             style={{
                 position: "relative",
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
             }}
         >
-            {threads.map((thread) => {
-                const active = thread.id === currentThreadId;
-                const openMenu = (left: number, top: number) => {
-                    setOperations(threadOperations(thread));
-                    queueMicrotask(() => openOperationsRef.current(left, top));
-                };
+            {orderedGroups.map(group => {
+                const key = groupKey(group.workbenchId);
+                const collapsed = collapsedGroups.has(key);
+                const active = key === activeGroupKey;
+                const title = group.workbench?.name || (group.workbenchId === "" ? "Chats" : "Workbench");
+                const folderPath = group.workbench?.folderPath ?? "";
+                const newThreadLabel = group.workbenchId === "" ? "New chat" : `New thread in ${title}`;
+                const showTimeWarning = active && group.workbenchId !== "" &&
+                    workspace.state === "RUNNING" &&
+                    workspace.timeRemainingSeconds > 0 &&
+                    workspace.timeRemainingSeconds < 3600;
 
                 return (
                     <div
-                        key={thread.id}
-                        className="inference-thread-row"
+                        key={key}
+                        className="inference-workbench-group"
                         data-active={active}
-                        onContextMenu={(ev) => {
-                            ev.preventDefault();
-                            ev.stopPropagation();
-                            openMenu(ev.clientX, ev.clientY);
-                        }}
                     >
-                        <button
-                            type="button"
-                            onClick={() =>
-                                fn.sendUiEvent("openThread", "click", {
-                                    kind: ValueKind.String,
-                                    string: thread.id,
-                                })
-                            }
-                            style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 8,
-                                flex: 1,
-                                minWidth: 0,
-                                border: 0,
-                                padding: "8px 10px",
-                                textAlign: "left",
-                                cursor: "pointer",
-                                background: "transparent",
-                                color: "inherit",
-                                whiteSpace: "nowrap",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                            }}
-                        >
-                            {loadingThreadIds.includes(thread.id) ? <UcxSpinner size={14} /> : null}
-                            <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis"}}>{thread.title}</span>
-                        </button>
-                        {active ? (
+                        <div className="inference-workbench-heading" title={folderPath}>
+                            {group.workbenchId === "" ? <Icon className="inference-workbench-icon" name="heroChatBubbleLeftRight" size={13}/> : null}
                             <button
                                 type="button"
-                                aria-label="Thread operations"
+                                className="inference-workbench-title-btn"
+                                aria-expanded={!collapsed}
+                                onClick={() => toggleGroup(group.workbenchId)}
+                                title={title}
+                            >
+                                <span className="inference-workbench-title">{title}</span>
+                                {showTimeWarning ? <span className="inference-workbench-time" title="Less than an hour remaining">
+                                    <Icon name="heroExclamationTriangle" size={11}/>
+                                    {formatRemainingTime(workspace.timeRemainingSeconds)}
+                                </span> : null}
+                            </button>
+                            {group.workbenchId !== "" ? <WorkspaceSwitcher
+                                model={model}
+                                fn={fn}
+                                connected={connected}
+                                connectionStatus={connectionStatus}
+                                threadId={currentThreadId}
+                                workbench={group.workbench}
+                                isActive={active}
+                            /> : null}
+                            {onNewThreadInWorkbench ? <button
+                                type="button"
+                                className="inference-workbench-add"
+                                aria-label={newThreadLabel}
+                                title={newThreadLabel}
                                 onClick={(ev) => {
                                     ev.preventDefault();
                                     ev.stopPropagation();
-                                    const rect = ev.currentTarget.getBoundingClientRect();
-                                    openMenu(rect.left, rect.bottom);
-                                }}
-                                style={{
-                                    width: 28,
-                                    height: 28,
-                                    border: 0,
-                                    borderRadius: 999,
-                                    background: "transparent",
-                                    color: "inherit",
-                                    cursor: "pointer",
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    marginRight: 4,
+                                    onNewThreadInWorkbench(group.workbenchId);
                                 }}
                             >
-                                <Icon name={"ellipsis"} size={12}/>
-                            </button>
-                        ) : null}
+                                <Icon name="heroPlus" size={12}/>
+                            </button> : null}
+                        </div>
+                        {collapsed ? null : group.threads.length === 0 ? (
+                            <div className="inference-workbench-empty">
+                                {group.workbenchId === "" ? "No chats yet" : "No threads yet"}
+                            </div>
+                        ) : (
+                            <div className="inference-thread-tabs">
+                                {group.threads.map((thread) => {
+                                    const threadActive = thread.id === currentThreadId;
+                                    const openMenu = (left: number, top: number) => {
+                                        setOperations(threadOperations(thread));
+                                        queueMicrotask(() => openOperationsRef.current(left, top));
+                                    };
+
+                                    return (
+                                        <div
+                                            key={thread.id}
+                                            className="inference-thread-row"
+                                            data-active={threadActive}
+                                            onContextMenu={(ev) => {
+                                                ev.preventDefault();
+                                                ev.stopPropagation();
+                                                openMenu(ev.clientX, ev.clientY);
+                                            }}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    fn.sendUiEvent("openThread", "click", {
+                                                        kind: ValueKind.String,
+                                                        string: thread.id,
+                                                    })
+                                                }
+                                                style={{
+                                                    display: "flex",
+                                                    alignItems: "center",
+                                                    gap: 8,
+                                                    flex: 1,
+                                                    minWidth: 0,
+                                                    border: 0,
+                                                    padding: "0 6px 0 18px",
+                                                    textAlign: "left",
+                                                    cursor: "pointer",
+                                                    background: "transparent",
+                                                    color: "inherit",
+                                                    whiteSpace: "nowrap",
+                                                    overflow: "hidden",
+                                                    textOverflow: "ellipsis",
+                                                }}
+                                            >
+                                                {loadingThreadIds.includes(thread.id) || thread.runState === "running" ? <UcxSpinner size={14}/> : thread.runState === "awaiting_approval" ? <span title="Waiting for approval" style={{width: 8, height: 8, borderRadius: "50%", background: "var(--warningMain)", flexShrink: 0}}/> : null}
+                                                <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis"}}>{thread.title}</span>
+                                            </button>
+                                            {threadActive ? (
+                                                <button
+                                                    type="button"
+                                                    aria-label="Thread operations"
+                                                    onClick={(ev) => {
+                                                        ev.preventDefault();
+                                                        ev.stopPropagation();
+                                                        const rect = ev.currentTarget.getBoundingClientRect();
+                                                        openMenu(rect.left, rect.bottom);
+                                                    }}
+                                                    style={{
+                                                        width: 26,
+                                                        height: 26,
+                                                        border: 0,
+                                                        borderRadius: 999,
+                                                        background: "transparent",
+                                                        color: "inherit",
+                                                        cursor: "pointer",
+                                                        display: "inline-flex",
+                                                        alignItems: "center",
+                                                        justifyContent: "center",
+                                                        marginRight: 2,
+                                                        flex: "none",
+                                                    }}
+                                                >
+                                                    <Icon name={"ellipsis"} size={12}/>
+                                                </button>
+                                            ) : null}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
                     </div>
                 );
             })}
@@ -2142,7 +3150,6 @@ function DeveloperModeToggle({model, fn, connected}: {model: Record<string, Valu
 
 function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledReason = "", disabledReasonIsStorage = false}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; connectionStatus: string; disabledReason?: string; disabledReasonIsStorage?: boolean}): React.ReactNode {
     const developer = boolValue(fn?.modelValue(model, "developer") ?? model.developer);
-    const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
     const [showThreads, setShowThreads] = React.useState(false);
     const threads = threadListValue(fn?.modelValue(model, "threads") ?? model.threads);
     const currentThreadId = stringValue(fn?.modelValue(model, "currentThreadId") ?? model.currentThreadId);
@@ -2166,11 +3173,7 @@ function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledRe
 
     React.useEffect(() => {
         function onResize() {
-            if (window.innerWidth < 900) {
-                setSidebarCollapsed(false);
-            } else {
-                setShowThreads(false);
-            }
+            setShowThreads(false);
         }
 
         function closeThreads(e: Event) {
@@ -2202,9 +3205,17 @@ function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledRe
         pendingNewThreadRef.current = new Set(threads.map(thread => thread.id));
         fn.sendUiEvent("newThread", "click");
     };
+    const newThreadInWorkbench = (workbenchId: string) => {
+        if (!connected || !fn) return;
+        pendingNewThreadRef.current = new Set(threads.map(thread => thread.id));
+        fn.sendUiEvent("newThreadInWorkbench", "click", {
+            kind: ValueKind.String,
+            string: workbenchId,
+        });
+    };
     const footer = <>
         <ContextWindowIndicator model={model} fn={fn}/>
-        <ConnectionStatusIndicator connected={connected} text={connectionStatus}/>
+        {developer ? <ConnectionStatusIndicator connected={connected} text={connectionStatus}/> : null}
     </>;
 
     return (
@@ -2212,13 +3223,11 @@ function PlaygroundWorkspace({model, fn, connected, connectionStatus, disabledRe
             <div className="playground-main">
                 <PlaygroundConversation model={model} fn={fn} connected={connected} disabledReason={disabledReason} disabledReasonIsStorage={disabledReasonIsStorage}/>
             </div>
-            <div className="playground-sidebar" onClick={stopPropagation} data-open={showThreads} data-collapsed={sidebarCollapsed}>
-                {sidebarCollapsed ? (
-                    <CollapsedPlaygroundSidebar connected={connected} connectionStatus={connectionStatus} onExpand={() => setSidebarCollapsed(false)} onNewThread={developer ? undefined : newThread}/>
-                ) : developer ? (
-                    <PlaygroundDeveloperSidebar model={model} fn={fn} connected={connected} footer={footer} onCollapse={() => setSidebarCollapsed(true)}/>
+            <div className="playground-sidebar" onClick={stopPropagation} data-open={showThreads}>
+                {developer ? (
+                    <PlaygroundDeveloperSidebar model={model} fn={fn} connected={connected} footer={footer}/>
                 ) : (
-                    <PlaygroundThreadSidebar model={model} fn={fn} connected={connected} footer={footer} onCollapse={() => setSidebarCollapsed(true)} onNewThread={newThread}/>
+                    <PlaygroundThreadSidebar model={model} fn={fn} connected={connected} connectionStatus={connectionStatus} footer={footer} onNewThread={newThread} onNewThreadInWorkbench={newThreadInWorkbench}/>
                 )}
             </div>
             <div className="threads-popover-toggle" data-open={showThreads} onClick={e => {
@@ -2236,14 +3245,6 @@ function PlaygroundSidebarShell({header, children, footer}: React.PropsWithChild
         {header ? <div className="playground-sidebar-header">{header}</div> : null}
         <div className="playground-sidebar-body">{children}</div>
         <div className="playground-sidebar-footer">{footer}</div>
-    </>;
-}
-
-function CollapsedPlaygroundSidebar({connected, connectionStatus, onExpand, onNewThread}: {connected: boolean; connectionStatus: string; onExpand: () => void; onNewThread?: () => void}): React.ReactNode {
-    return <>
-        <Box mt={3}><IconButton tooltip="Expand sidebar" onClick={onExpand} icon="sidebar" noDefaultFill/></Box>
-        {onNewThread ? <IconButton tooltip="New thread" onClick={onNewThread} icon="heroPencilSquare"/> : null}
-        <ConnectionStatusIndicator connected={connected} text={connectionStatus} compact/>
     </>;
 }
 
@@ -2291,6 +3292,10 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
     const streamingItems = streamingValue?.kind === ValueKind.List ? streamingValue.list : [];
     const streamingThreadId = stringValue(fn?.modelValue(model, "chat.streamingThreadId") ?? model["chat.streamingThreadId"]);
     const loading = boolValue(fn?.modelValue(model, "chat.loading") ?? model["chat.loading"]);
+    const compacting = boolValue(fn?.modelValue(model, "chat.compacting") ?? model["chat.compacting"]);
+    const compactionStatus = stringValue(fn?.modelValue(model, "chat.compactionStatus") ?? model["chat.compactionStatus"]);
+    const compactionsValue = fn?.modelValue(model, "chat.compactions") ?? model["chat.compactions"];
+    const compactions = React.useMemo(() => compactionRecordsFromValue(compactionsValue), [compactionsValue]);
     const developer = boolValue(fn?.modelValue(model, "developer") ?? model.developer);
     const currentThreadId = stringValue(fn?.modelValue(model, "currentThreadId") ?? model.currentThreadId);
     const modelsValue = fn?.modelValue(model, "models") ?? model.models;
@@ -2310,7 +3315,9 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
         const seen = new Set<string>();
         for (const message of messages) {
             for (const part of message.displayParts) {
-                if (part.kind !== "image" || !part.url) continue;
+                if (part.kind !== "image" && part.kind !== "workspace_file") continue;
+                if (part.kind === "workspace_file" && !part.imagePath) continue;
+                if (!part.url) continue;
                 const key = playgroundImageKey(part);
                 if (seen.has(key)) continue;
                 seen.add(key);
@@ -2319,6 +3326,15 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
         }
         return images;
     }, [messages]);
+    const threadImagesByPath = React.useMemo(() => {
+        const byPath = new Map<string, ChatMessagePart>();
+        for (const part of threadImages) {
+            if (part.imagePath && !byPath.has(part.imagePath)) {
+                byPath.set(part.imagePath, part);
+            }
+        }
+        return byPath;
+    }, [threadImages]);
     const openImage = React.useCallback((part: ChatMessagePart) => {
         setActiveImageKey(playgroundImageKey(part));
     }, []);
@@ -2327,6 +3343,7 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
     }, [currentThreadId]);
     const permissionValue = fn?.modelValue(model, "chat.internetPermission") ?? model["chat.internetPermission"];
     const permission = permissionValue?.kind === ValueKind.Object ? permissionValue.object : null;
+    const pendingApproval = pendingApprovalFromModel(model, fn);
     const latestMessage = messages[messages.length - 1];
     const latestMessageScrollKey = latestMessage ? chatMessageScrollKey(latestMessage) : "";
     const containerRef = React.useRef<HTMLDivElement | null>(null);
@@ -2382,6 +3399,7 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
         <PlaygroundTranscriptionAvailableContext.Provider value={connected && !loading && !developer && stringValue(fn?.modelValue(model, "transcriptionModel") ?? model.transcriptionModel) !== ""}>
         <PlaygroundTranscriptionCapabilitiesContext.Provider value={modelCapabilities(model, stringValue(fn?.modelValue(model, "transcriptionModel") ?? model.transcriptionModel))}>
         <PlaygroundImageOpenContext.Provider value={openImage}>
+        <PlaygroundThreadImagesContext.Provider value={threadImagesByPath}>
             <div
                 ref={containerRef}
                 onScroll={(ev) => {
@@ -2398,14 +3416,44 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
                         <NoAllocationNotice reason={disabledReason} storage={disabledReasonIsStorage}/>
                     ) : messages.length === 0 ? (
                         <Text color="textSecondary">No messages yet.</Text>
-                    ) : messages.map((message) => {
-                        if (!fn) return null;
-                        return <ChatMessageNode key={message.key} message={message} modelOptions={modelOptions} currentModelId={currentModelId} fn={fn}/>;
-                    })}
-                    {permission && boolValue(permission.active) && fn ? <InternetPermissionCard fn={fn} threadId={stringValue(permission.threadId)} url={stringValue(permission.url)}/> : null}
-                    {loading ? <UcxSpinner /> : null}
+                    ) : (() => {
+                        const nodes: React.ReactNode[] = [];
+                        let compIdx = 0;
+                        for (const message of messages) {
+                            if (!message.hidden) {
+                                while (compIdx < compactions.length && compactions[compIdx].cutMessageIndex <= message.messageIndex) {
+                                    nodes.push(<PlaygroundCompactionDivider key={`compaction-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
+                                    compIdx++;
+                                }
+                            }
+                            if (fn) {
+                                nodes.push(<ChatMessageNode key={message.key} message={message} modelOptions={modelOptions} currentModelId={currentModelId} fn={fn}/>);
+                            }
+                        }
+                        while (compIdx < compactions.length) {
+                            nodes.push(<PlaygroundCompactionDivider key={`compaction-tail-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
+                            compIdx++;
+                        }
+                        return nodes;
+                    })()}
+                    {pendingApproval.active && fn ? <PendingApprovalCard fn={fn} model={model} approval={pendingApproval}/> : null}
+                    {permission && boolValue(permission.active) && !pendingApproval.active && fn ? <InternetPermissionCard fn={fn} threadId={stringValue(permission.threadId)} url={stringValue(permission.url)}/> : null}
                 </div>
             </div>
+            {compacting || compactionStatus !== "" ? (
+                <div style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "6px 14px",
+                    fontSize: 12,
+                    color: "var(--textSecondary)",
+                    borderTop: "1px solid var(--playground-border, var(--borderColor))",
+                }}>
+                    {compacting ? <UcxSpinner size={14}/> : <Icon name="heroArchiveBox" size={14}/>}
+                    <span>{compactionStatus || "Compacting conversation..."}</span>
+                </div>
+            ) : null}
             {fn && !developer ? playgroundComponents.inference_chat_composer({
                 node: composerNode,
                 model,
@@ -2419,6 +3467,7 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
                 onClose={() => setActiveImageKey(null)}
                 onSelect={setActiveImageKey}
             />
+        </PlaygroundThreadImagesContext.Provider>
         </PlaygroundImageOpenContext.Provider>
         </PlaygroundTranscriptionCapabilitiesContext.Provider>
         </PlaygroundTranscriptionAvailableContext.Provider>
@@ -2427,6 +3476,105 @@ function PlaygroundConversation({model, fn, connected, disabledReason = "", disa
 
 function playgroundConversationIsAtBottom(el: HTMLElement): boolean {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= PLAYGROUND_SCROLL_BOTTOM_THRESHOLD;
+}
+
+type CompactionRecord = {
+    cutMessageIndex: number;
+    summary: string;
+    trigger: string;
+    createdAt: string;
+    tokensBefore: number;
+    tokensAfter: number;
+    usedPrecompaction: boolean;
+};
+
+function compactionRecordsFromValue(value: Value | undefined): CompactionRecord[] {
+    if (!value || value.kind !== ValueKind.List) return [];
+    const records: CompactionRecord[] = [];
+    for (const item of value.list) {
+        if (item.kind !== ValueKind.Object) continue;
+        const summary = stringValue(item.object.summary);
+        if (summary === "") continue;
+        records.push({
+            cutMessageIndex: numberValue(item.object.cutMessageIndex),
+            summary,
+            trigger: stringValue(item.object.trigger),
+            createdAt: stringValue(item.object.createdAt),
+            tokensBefore: numberValue(item.object.tokensBefore),
+            tokensAfter: numberValue(item.object.tokensAfter),
+            usedPrecompaction: boolValue(item.object.usedPrecompaction),
+        });
+    }
+    records.sort((a, b) => a.cutMessageIndex - b.cutMessageIndex);
+    return records;
+}
+
+function PlaygroundCompactionPill({label, summary}: {label: string; summary: string}): React.ReactNode {
+    const [expanded, setExpanded] = React.useState(false);
+    return <div style={{margin: "14px 0"}}>
+        <div style={{display: "flex", alignItems: "center", gap: 10}}>
+            <div style={{flex: 1, height: 1, background: "var(--playground-border, var(--borderColor))"}}/>
+            <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(open => !open)}
+                style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "4px 10px",
+                    borderRadius: 999,
+                    border: "1px solid var(--playground-border, var(--borderColor))",
+                    background: "var(--playground-surface, var(--backgroundDefault))",
+                    color: "var(--textSecondary)",
+                    fontSize: 12,
+                    cursor: "pointer",
+                }}
+            >
+                <Icon name="heroArchiveBox" size={13}/>
+                <span>{label}</span>
+                <Icon name={expanded ? "heroChevronUp" : "heroChevronDown"} size={12}/>
+            </button>
+            <div style={{flex: 1, height: 1, background: "var(--playground-border, var(--borderColor))"}}/>
+        </div>
+        {expanded ? (
+            <div style={{
+                marginTop: 8,
+                padding: "10px 12px",
+                borderRadius: 8,
+                border: "1px solid var(--playground-border, var(--borderColor))",
+                background: "var(--playground-surface, var(--backgroundDefault))",
+                color: "var(--textSecondary)",
+                fontSize: 12,
+                lineHeight: 1.5,
+                whiteSpace: "pre-wrap",
+                maxHeight: 320,
+                overflowY: "auto",
+            }}>
+                {summary}
+            </div>
+        ) : null}
+    </div>;
+}
+
+function PlaygroundCompactionDivider({record}: {record: CompactionRecord}): React.ReactNode {
+    const details: string[] = [];
+    if (record.tokensBefore > 0 && record.tokensAfter > 0) {
+        details.push(`${compactTokenCount(record.tokensBefore)} → ${compactTokenCount(record.tokensAfter)} tokens`);
+    }
+    if (record.usedPrecompaction) {
+        details.push("pre-compacted");
+    } else if (record.trigger === "manual") {
+        details.push("manual");
+    } else if (record.trigger === "test") {
+        details.push("test");
+    }
+    const label = details.length > 0 ? `Context compacted: ${details.join(", ")}` : "Context compacted";
+    return <PlaygroundCompactionPill label={label} summary={record.summary}/>;
+}
+
+function PlaygroundCompactionPart({part}: {part: ChatMessagePart}): React.ReactNode {
+    return <PlaygroundCompactionPill label={part.summary || "Context compacted"} summary={part.body || ""}/>;
 }
 
 function scrollPlaygroundConversationToBottom(el: HTMLElement): void {
@@ -2511,7 +3659,7 @@ function NoAllocationNotice({reason, storage = false}: {reason: string; storage?
     </Flex>;
 }
 
-function PlaygroundThreadSidebar({model, fn, connected, footer, onCollapse, onNewThread}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; footer: React.ReactNode; onCollapse: () => void; onNewThread: () => void}): React.ReactNode {
+function PlaygroundThreadSidebar({model, fn, connected, connectionStatus, footer, onNewThread, onNewThreadInWorkbench}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; connectionStatus: string; footer: React.ReactNode; onNewThread: () => void; onNewThreadInWorkbench: (workbenchId: string) => void}): React.ReactNode {
     const node = React.useMemo<UiNode>(() => ({
         id: "threadList",
         component: "inference_thread_list",
@@ -2520,9 +3668,10 @@ function PlaygroundThreadSidebar({model, fn, connected, footer, onCollapse, onNe
         props: {},
         children: [],
     }), []);
+    const currentThreadId = stringValue(fn?.modelValue(model, "currentThreadId") ?? model.currentThreadId);
 
-    const header = <div style={{display: "flex", alignItems: "center", gap: 8}}>
-        <div style={{flex: 1, display: "flex", flexDirection: "row", alignItems: "center", gap: "8px"}}>
+    const header = <div className="playground-thread-header">
+        <div className="playground-thread-actions">
             <Button
                 type="button"
                 disabled={!connected || !fn}
@@ -2533,14 +3682,14 @@ function PlaygroundThreadSidebar({model, fn, connected, footer, onCollapse, onNe
                 <Icon name="heroPlus" size={16} mr={8}/>
                 New thread
             </Button>
-            <div className={ResponsiveHide}><IconButton tooltip="Collapse sidebar" onClick={onCollapse} icon="sidebar" noDefaultFill/></div>
+            <NewWorkbenchButton model={model} fn={fn} threadId={currentThreadId} disabled={!connected}/>
         </div>
     </div>;
 
 return <PlaygroundSidebarShell header={header} footer={<>
         {footer}
     </>}>
-        {fn ? <ThreadListNode node={node} model={model} fn={fn} /> : <Text color="textSecondary">Loading...</Text>}
+        {fn ? <ThreadListNode node={node} model={model} fn={fn} connected={connected} connectionStatus={connectionStatus} onNewThreadInWorkbench={onNewThreadInWorkbench}/> : <Text color="textSecondary">Loading...</Text>}
     </PlaygroundSidebarShell>;
 }
 
@@ -2552,8 +3701,8 @@ const ResponsiveHide = injectStyle("responsive-hide", cl => `
     }
 `);
 
-function PlaygroundDeveloperSidebar({model, fn, connected, footer, onCollapse}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; footer: React.ReactNode; onCollapse: () => void}): React.ReactNode {
-    return <PlaygroundSidebarShell header={<div className={ResponsiveHide}><IconButton tooltip="Collapse sidebar" onClick={onCollapse} icon="sidebar" noDefaultFill/></div>} footer={footer}>
+function PlaygroundDeveloperSidebar({model, fn, connected, footer}: {model: Record<string, Value>; fn?: UcxFunctionRegistry; connected: boolean; footer: React.ReactNode}): React.ReactNode {
+    return <PlaygroundSidebarShell footer={footer}>
         <Section title="Settings" defaultOpen>
             <SettingToggle label="Streaming" path="chat.streaming" model={model} fn={fn} connected={connected}/>
             <SettingSlider label="Max completion tokens" path="chat.maxCompletionTokens" min={1} max={1024 * 256} step={1024} model={model} fn={fn} connected={connected} integer/>
@@ -3008,7 +4157,7 @@ function chatMessagePartsValue(value: any): ChatMessagePart[] {
     return value.list.flatMap((item: Value) => {
         if (item.kind !== ValueKind.Object) return [];
         const kind = stringValue(item.object.kind);
-        if (kind !== "text" && kind !== "thinking" && kind !== "image" && kind !== "video" && kind !== "audio" && kind !== "attachment" && kind !== "tool" && kind !== "transcript") return [];
+        if (kind !== "text" && kind !== "thinking" && kind !== "image" && kind !== "video" && kind !== "audio" && kind !== "attachment" && kind !== "tool" && kind !== "transcript" && kind !== "workspace_file" && kind !== "compaction") return [];
         return [
             {
                 kind,
@@ -3031,6 +4180,8 @@ function chatMessagePartsValue(value: any): ChatMessagePart[] {
                 modelName: stringValue(item.object.modelName),
                 prompt: stringValue(item.object.prompt),
                 revisedPrompt: stringValue(item.object.revisedPrompt),
+                workspacePath: stringValue(item.object.workspacePath),
+                workspaceContainerPath: stringValue(item.object.workspaceContainerPath),
             },
         ];
     });
@@ -3129,6 +4280,7 @@ function buildChatMessageViewModels(messageItems: Value[], currentThreadId: stri
             startedAt: numberValue(item.object.startedAt),
             firstTokenAt: numberValue(item.object.firstTokenAt),
             finishedAt: numberValue(item.object.finishedAt),
+            generationMs: numberValue(item.object.generationMs),
             outputTokens: numberValue(item.object.outputTokens),
             messageIndex,
             hidden,
@@ -3148,6 +4300,7 @@ function chatMessageViewModelEqual(a: ChatMessageViewModel, b: ChatMessageViewMo
         a.startedAt === b.startedAt &&
         a.firstTokenAt === b.firstTokenAt &&
         a.finishedAt === b.finishedAt &&
+        a.generationMs === b.generationMs &&
         a.outputTokens === b.outputTokens &&
         a.messageIndex === b.messageIndex &&
         a.hidden === b.hidden &&
@@ -3191,7 +4344,9 @@ function chatMessagePartEqual(a: ChatMessagePart, b: ChatMessagePart): boolean {
         a.imagePath === b.imagePath &&
         a.modelName === b.modelName &&
         a.prompt === b.prompt &&
-        a.revisedPrompt === b.revisedPrompt;
+        a.revisedPrompt === b.revisedPrompt &&
+        a.workspacePath === b.workspacePath &&
+        a.workspaceContainerPath === b.workspaceContainerPath;
 }
 
 function playgroundOptionsEqual(a: PlaygroundOption[], b: PlaygroundOption[]): boolean {
@@ -3259,8 +4414,18 @@ function threadListValue(value: any): ThreadListItem[] {
         const id = stringValue(item.object.id);
         const title = stringValue(item.object.title);
         const updatedAt = numberValue(item.object.updatedAt);
+        const runState = stringValue(item.object.runState);
+        const workspaceJobId = stringValue(item.object.workspaceJobId);
+        const workbenchId = stringValue(item.object.workbenchId);
         if (id === "") return [];
-        return [{id, title: title === "" ? "New thread" : title, updatedAt}];
+        return [{
+            id,
+            title: title === "" ? "New thread" : title,
+            updatedAt,
+            runState: runState || undefined,
+            workspaceJobId: workspaceJobId || undefined,
+            workbenchId: workbenchId || undefined,
+        }];
     });
 }
 

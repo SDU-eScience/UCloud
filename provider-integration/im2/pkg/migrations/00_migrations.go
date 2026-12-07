@@ -90,5 +90,6 @@ func Init() {
 	db.AddMigration(inferenceV26())
 	db.AddMigration(inferenceV27())
 	db.AddMigration(inferenceV28())
+	db.AddMigration(inferenceV29())
 	db.AddMigration(jobDatabaseV6())
 }

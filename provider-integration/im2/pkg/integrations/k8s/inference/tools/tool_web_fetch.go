@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -19,8 +21,31 @@ import (
 )
 
 const webFetchResponseLimit = 5 * 1024 * 1024
+const webFetchMaxRedirects = 10
 
 const webFetchUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+
+var webFetchDefaultBlockedCIDRs = []string{
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"100.64.0.0/10",
+	"127.0.0.0/8",
+	"169.254.0.0/16",
+	"172.16.0.0/12",
+	"192.0.0.0/24",
+	"192.0.2.0/24",
+	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"198.51.100.0/24",
+	"203.0.113.0/24",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::/128",
+	"::1/128",
+	"fc00::/7",
+	"fe80::/10",
+	"ff00::/8",
+}
 
 type webFetchPayload struct {
 	URL        string `json:"url"`
@@ -32,22 +57,108 @@ type webFetchPayload struct {
 	Cursor     string `json:"cursor"`
 }
 
+func WebFetchHardenedTransport(extraBlockedCIDRs []string) *http.Transport {
+	blocked := make([]netip.Prefix, 0, len(webFetchDefaultBlockedCIDRs)+len(extraBlockedCIDRs))
+	for _, cidr := range webFetchDefaultBlockedCIDRs {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			blocked = append(blocked, prefix)
+		}
+	}
+	for _, cidr := range extraBlockedCIDRs {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			blocked = append(blocked, prefix)
+		}
+	}
+
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
+	return &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid target address: %w", err)
+			}
+			if port != "80" && port != "443" {
+				return nil, fmt.Errorf("only ports 80 and 443 are permitted")
+			}
+
+			var candidates []netip.Addr
+			if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+				candidates = []netip.Addr{ip.Unmap()}
+			} else {
+				ips, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+				if lookupErr != nil {
+					return nil, fmt.Errorf("dns lookup failed: %w", lookupErr)
+				}
+				for _, ip := range ips {
+					candidates = append(candidates, ip.Unmap())
+				}
+			}
+
+			var allowed []netip.Addr
+			for _, ip := range candidates {
+				if !webFetchIPAllowed(ip, blocked) {
+					return nil, fmt.Errorf("target address is blocked by network policy")
+				}
+				allowed = append(allowed, ip)
+			}
+			if len(allowed) == 0 {
+				return nil, fmt.Errorf("no valid target addresses resolved")
+			}
+
+			var lastErr error
+			for _, ip := range allowed {
+				target := net.JoinHostPort(ip.String(), port)
+				conn, dialErr := dialer.DialContext(ctx, network, target)
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
+}
+
+func webFetchIPAllowed(ip netip.Addr, blocked []netip.Prefix) bool {
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range blocked {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func ToolWebFetch(payload string) {
-	if err := webFetchRun(payload); err != nil {
+	output, err := WebFetchExecute(context.Background(), payload, "", nil)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	fmt.Println(output)
 }
 
-func webFetchRun(payload string) error {
+func WebFetchExecute(ctx context.Context, payload string, cacheDir string, transport *http.Transport) (string, error) {
 	args := webFetchPayload{}
 	if err := json.Unmarshal([]byte(payload), &args); err != nil {
-		return fmt.Errorf("tool arguments must be valid JSON")
+		return "", fmt.Errorf("tool arguments must be valid JSON")
 	}
-	return webFetchCached(args)
+	return webFetchCached(ctx, args, cacheDir, transport)
 }
 
-func webFetchDownload(args webFetchPayload) (webFetchDocument, error) {
+func webFetchDownload(ctx context.Context, args webFetchPayload, transport *http.Transport) (webFetchDocument, error) {
 	var document webFetchDocument
 	args.URL = strings.TrimSpace(args.URL)
 	args.Format = strings.ToLower(strings.TrimSpace(args.Format))
@@ -69,16 +180,32 @@ func webFetchDownload(args webFetchPayload) (webFetchDocument, error) {
 		return document, fmt.Errorf("only http and https URLs are supported")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(args.TimeoutMs)*time.Millisecond)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(args.TimeoutMs)*time.Millisecond)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, requestURL.String(), nil)
 	if err != nil {
 		return document, err
 	}
 	request.Header.Set("Accept", webFetchAcceptHeader(args.Format))
 	request.Header.Set("User-Agent", webFetchUserAgent)
 
-	client := &http.Client{}
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= webFetchMaxRedirects {
+				return fmt.Errorf("too many redirects")
+			}
+			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Host == "" {
+				return fmt.Errorf("redirect to unsupported URL scheme")
+			}
+			return nil
+		},
+	}
+	if transport != nil {
+		client.Transport = transport
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return document, fmt.Errorf("fetch failed: %w", err)

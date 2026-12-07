@@ -52,7 +52,7 @@ import {
 } from "@/Terminal/ProcMetaCache";
 import {ProcessIcon} from "@/Terminal/ProcessIcons";
 import {DrawerV2Pane, DrawerV2PaneRuntime} from "@/Terminal/DrawerV2Pane";
-import {bulkRequestOf, bulkResponseOf, createKeyboardShortcut, randomUUID, shortUUID} from "@/UtilityFunctions";
+import {bulkRequestOf, bulkResponseOf, claimIdleFocus, createKeyboardShortcut, randomUUID, shortUUID} from "@/UtilityFunctions";
 import {
     INTEGRATED_TERMINAL_RECONNECT_ATTEMPTS,
     ShellConnectionState,
@@ -68,6 +68,12 @@ import {
     useTerminalTheme,
 } from "@/Terminal/Themes";
 import {createTabCloseOperations, startPointerDrag} from "@/Terminal/Shared";
+import {
+    filterInitialCommandOutput,
+    maybeSendInitialCommand,
+    PaneInitialCommandState,
+    paneInitialCommandState,
+} from "@/Terminal/InitialCommand";
 import {TerminalSettingsModal} from "@/Terminal/SettingsModal";
 import {TerminalFoldersModal} from "@/Terminal/TerminalFoldersModal";
 import {
@@ -92,6 +98,8 @@ const TERMINAL_COLLAPSED_SIZE = 52;
 interface DrawerV2PaneConnState {
     offset: number;
     hadData: boolean;
+    initialCmd?: PaneInitialCommandState | null;
+    initialCommandSent?: boolean;
     pendingSourceHandle?: string;
     resizeTimer?: number;
     lastSentSize?: {cols: number; rows: number};
@@ -403,6 +411,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
     }, [applyDrawerHeight, isHidden, state.open, totalTabsCount]);
 
     const focusActiveTerminal = useCallback(() => {
+        claimIdleFocus();
         window.requestAnimationFrame(() => {
             if (activeV2Entry) {
                 v2HandlesRef.current.get(activeV2Entry.pane.id)?.focus();
@@ -427,6 +436,16 @@ export const TerminalContainer: React.FunctionComponent = () => {
             window.clearTimeout(conn.resizeTimer);
         }
         v2PaneConnRef.current.delete(paneId);
+    }, []);
+
+    const findV2Pane = useCallback((paneId: string): TerminalSessionPane | null => {
+        for (const session of v2SessionsRef.current) {
+            for (const tab of session.tabs ?? []) {
+                const pane = (tab.panes ?? []).find(p => p.id === paneId);
+                if (pane) return pane;
+            }
+        }
+        return null;
     }, []);
 
     const syncSessionPanes = useCallback((sessionId: string) => {
@@ -509,6 +528,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
         title?: string,
         displayPath?: string,
     ) => {
+        claimIdleFocus();
         const pendingId = `pending:${randomUUID()}`;
         const pendingTitle = title || formatFolderDisplayPath(folder, displayPath) || "Terminal";
         setV2PendingFolderTabs(prev => [...prev, {id: pendingId, title: pendingTitle, displayPath}]);
@@ -556,22 +576,90 @@ export const TerminalContainer: React.FunctionComponent = () => {
         }
     }, [dispatch, syncSessionPanes]);
 
+    const openV2JobShellTab = useCallback(async (tab: TerminalTab) => {
+        const jobId = tab.jobId ?? "";
+        if (jobId === "") return;
+        claimIdleFocus();
+        const pendingId = `pending:${randomUUID()}`;
+        setV2PendingFolderTabs(prev => [...prev, {id: pendingId, title: tab.title}]);
+        setActiveDrawerId(pendingId);
+        dispatch(terminalOpen());
+
+        try {
+            const detail = await callAPI(terminalSessionsApi.open({
+                jobId,
+                rank: tab.rank ?? 0,
+                addTab: true,
+                title: tab.title,
+            }));
+            const targetTab = detail.tabs.find(t => t.id === detail.activeTabId) ?? detail.tabs[detail.tabs.length - 1];
+            if (cancelledPendingFolderTabsRef.current.delete(pendingId)) {
+                if (targetTab) {
+                    const remainingTabs = detail.tabs.filter(t => t.id !== targetTab.id);
+                    const nextActiveTabId = remainingTabs[remainingTabs.length - 1]?.id ?? "";
+                    void callAPI(terminalSessionsApi.save({
+                        sessionId: detail.id,
+                        revision: detail.revision,
+                        title: detail.title,
+                        activeTabId: nextActiveTabId,
+                        tabs: remainingTabs,
+                    })).catch(() => {});
+                }
+                return;
+            }
+            const targetPane = targetTab?.panes?.[targetTab.panes.length - 1];
+            const patchedTabs = targetTab && targetPane
+                ? detail.tabs.map(t => t.id !== targetTab.id ? t : {
+                    ...t,
+                    panes: t.panes.map(p => p !== targetPane ? p : {
+                        ...p,
+                        initialCommand: tab.initialCommand,
+                        suppressUntil: tab.suppressUntil,
+                        clearAfter: tab.clearAfter,
+                    }),
+                })
+                : detail.tabs;
+            const patchedDetail = {...detail, tabs: patchedTabs};
+
+            const nextSessions = v2SessionsRef.current.some(s => s.id === detail.id)
+                ? v2SessionsRef.current.map(s => s.id === detail.id ? patchedDetail : s)
+                : [...v2SessionsRef.current, patchedDetail];
+            v2SessionsRef.current = nextSessions;
+            setV2Sessions(nextSessions);
+            dispatch(terminalOpen());
+            if (targetPane) {
+                setActiveDrawerId(v2DrawerId(detail.id, targetPane.id));
+            }
+            persistV2Session(patchedDetail);
+            window.requestAnimationFrame(() => syncSessionPanes(detail.id));
+        } catch (error) {
+            if (cancelledPendingFolderTabsRef.current.delete(pendingId)) return;
+            sendFailureNotification(error instanceof Error ? error.message : "Failed to open shell.");
+        } finally {
+            setV2PendingFolderTabs(prev => prev.filter(p => p.id !== pendingId));
+        }
+    }, [dispatch, persistV2Session, syncSessionPanes]);
+
     useEffect(() => {
         if (!terminalV2Enabled) return;
-        const folderTabs = state.tabs
-            .map((tab, idx) => ({tab, idx}))
-            .filter(entry => !entry.tab.jobId);
-        if (folderTabs.length === 0) return;
+        const legacyEntries = state.tabs.map((tab, idx) => ({tab, idx}));
+        if (legacyEntries.length === 0) return;
 
-        for (let i = folderTabs.length - 1; i >= 0; i--) {
-            const {tab, idx} = folderTabs[i];
-            const uid = tab.uniqueId ?? `${tab.folder}:${idx}`;
+        for (let i = legacyEntries.length - 1; i >= 0; i--) {
+            const {tab, idx} = legacyEntries[i];
+            const uid = tab.uniqueId ?? (tab.jobId
+                ? `job:${tab.jobId}:${tab.rank ?? 0}:${tab.initialCommand ?? ""}`
+                : `${tab.folder}:${idx}`);
             dispatch(terminalCloseTab({tabIdx: idx}));
             if (consumedFolderTabIdsRef.current.has(uid)) continue;
             consumedFolderTabIdsRef.current.add(uid);
-            void openV2FolderTab(tab.folder, tab.title, tab.displayPath);
+            if (tab.jobId) {
+                void openV2JobShellTab(tab);
+            } else {
+                void openV2FolderTab(tab.folder, tab.title, tab.displayPath);
+            }
         }
-    }, [dispatch, openV2FolderTab, state.tabs, terminalV2Enabled]);
+    }, [dispatch, openV2FolderTab, openV2JobShellTab, state.tabs, terminalV2Enabled]);
 
     useEffect(() => {
         const prevActive = state.tabs[state.activeTab];
@@ -651,7 +739,18 @@ export const TerminalContainer: React.FunctionComponent = () => {
                     },
                     onPaneReady(event) {
                         const conn = getV2PaneConn(event.paneId);
+                        if (event.baseOffset === 0 && conn.offset > 0) {
+                            conn.hadData = false;
+                            conn.initialCommandSent = false;
+                            conn.initialCmd = undefined;
+                            v2HandlesRef.current.get(event.paneId)?.reset();
+                        }
                         conn.offset = event.baseOffset;
+                        const pane = findV2Pane(event.paneId);
+                        if (conn.initialCmd === undefined) conn.initialCmd = pane ? paneInitialCommandState(pane) : null;
+                        if (pane) {
+                            maybeSendInitialCommand(pane, conn, event.baseOffset, data => client.sendData(event.paneId, data));
+                        }
                         const handle = v2HandlesRef.current.get(event.paneId);
                         if (event.resetRequired && conn.hadData) handle?.reset();
                         setV2RuntimeByPane(prev => ({
@@ -667,8 +766,12 @@ export const TerminalContainer: React.FunctionComponent = () => {
                         const conn = getV2PaneConn(paneId);
                         conn.offset += data.byteLength;
                         conn.hadData = true;
+                        if (conn.initialCmd != null) {
+                            data = filterInitialCommandOutput(conn.initialCmd, data);
+                            if (!conn.initialCmd.suppressing) conn.initialCmd = null;
+                        }
                         const handle = v2HandlesRef.current.get(paneId);
-                        if (!handle) return;
+                        if (!handle || data.length === 0) return;
                         if (isReplay) handle.writeReplay(data);
                         else handle.write(data);
                     },
@@ -727,7 +830,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
         return () => {
             disposed = true;
         };
-    }, [cleanupV2PaneConn, getV2PaneConn, onTerminalWorkspacePage, persistV2Session, syncSessionPanes, terminalV2Enabled, v2ReconnectNonceBySession, v2SessionIdsKey]);
+    }, [cleanupV2PaneConn, findV2Pane, getV2PaneConn, onTerminalWorkspacePage, persistV2Session, syncSessionPanes, terminalV2Enabled, v2ReconnectNonceBySession, v2SessionIdsKey]);
 
     useEffect(() => {
         return () => {
@@ -749,6 +852,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
     const createNewTerminal = useCallback(async () => {
         if (creatingTerminal.current) return;
         creatingTerminal.current = true;
+        claimIdleFocus();
         try {
             if (terminalV2Enabled && activeV2Entry) {
                 const session = v2SessionsRef.current.find(s => s.id === activeV2Entry.session.id) ?? activeV2Entry.session;
@@ -756,6 +860,11 @@ export const TerminalContainer: React.FunctionComponent = () => {
                 const newPane = newTab.panes[0];
                 const conn = getV2PaneConn(newPane.id);
                 conn.pendingSourceHandle = activeV2Entry.pane.backendHandle;
+                if (activeV2Entry.pane.initialCommand) {
+                    newPane.initialCommand = activeV2Entry.pane.initialCommand;
+                    newPane.suppressUntil = activeV2Entry.pane.suppressUntil;
+                    newPane.clearAfter = activeV2Entry.pane.clearAfter;
+                }
                 const nextSession: TerminalSessionDetail = {
                     ...session,
                     activeTabId: newTab.id,
@@ -897,6 +1006,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
 
     const closeDrawerIds = useCallback((idsToClose: string[]) => {
         const idSet = new Set(idsToClose);
+        if (allDrawerIds.some(id => !idSet.has(id))) claimIdleFocus();
         setSearchDrawerId(prev => prev && idSet.has(prev) ? null : prev);
 
         const pendingIdsToClose = v2PendingFolderTabs.filter(p => idSet.has(p.id)).map(p => p.id);
@@ -944,7 +1054,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
         for (const idx of legacyIndicesToClose) {
             dispatch(terminalCloseTab({tabIdx: idx}));
         }
-    }, [cleanupV2PaneConn, dispatch, legacyTabs, persistV2Session, v2PaneEntries, v2PendingFolderTabs]);
+    }, [allDrawerIds, cleanupV2PaneConn, dispatch, legacyTabs, persistV2Session, v2PaneEntries, v2PendingFolderTabs]);
 
     useEffect(() => {
         if (onTerminalWorkspacePage) return;
@@ -1005,6 +1115,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
     ]);
 
     const activateDrawerId = useCallback((drawerId: string) => {
+        claimIdleFocus();
         setActiveDrawerId(drawerId);
         if (!state.open) dispatch(terminalOpen());
         const matchedLegacy = legacyTabs.find(e => e.drawerId === drawerId);
@@ -1018,6 +1129,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
     }, [dispatch, legacyTabs, state.open, v2PaneEntries]);
 
     const handleReorder = useCallback((ids: string[]) => {
+        claimIdleFocus();
         const nextV2Ids = ids.filter(id => id.startsWith("v2:"));
         if (nextV2Ids.length > 0) setV2Order(nextV2Ids);
         const nextLegacyUniqueIds = ids

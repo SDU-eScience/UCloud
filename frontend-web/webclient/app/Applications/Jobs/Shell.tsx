@@ -256,6 +256,11 @@ export const ShellWithSession: React.FunctionComponent<{
     }, [visible, autofit, terminal]);
 
     useEffect(() => {
+        if (visible) terminal.focus();
+        else terminal.blur();
+    }, [visible, terminal]);
+
+    useEffect(() => {
         if (!onConnectionStateChange) return;
         if (shellExitCode !== null || jobEndedMessage !== null) {
             onConnectionStateChange("exited");

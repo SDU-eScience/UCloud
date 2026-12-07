@@ -10,6 +10,7 @@ import (
 
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
+	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
@@ -40,15 +41,23 @@ const (
 )
 
 type playgroundPersistedThread struct {
-	Version        int                           `json:"version"`
-	Id             string                        `json:"id"`
-	Title          string                        `json:"title"`
-	CreatedAt      string                        `json:"createdAt"`
-	UpdatedAt      string                        `json:"updatedAt"`
-	Usage          InferencePlaygroundTokenUsage `json:"usage"`
-	LastQuery      InferencePlaygroundTokenUsage `json:"lastQuery"`
-	Messages       []playgroundPersistedMessage  `json:"messages"`
-	InternetAccess string                        `json:"internetAccess,omitempty"`
+	Version         int                               `json:"version"`
+	Id              string                            `json:"id"`
+	Title           string                            `json:"title"`
+	CreatedAt       string                            `json:"createdAt"`
+	UpdatedAt       string                            `json:"updatedAt"`
+	Revision        int64                             `json:"revision,omitempty"`
+	Usage           InferencePlaygroundTokenUsage     `json:"usage"`
+	LastQuery       InferencePlaygroundTokenUsage     `json:"lastQuery"`
+	Messages        []playgroundPersistedMessage      `json:"messages"`
+	InternetAccess  string                            `json:"internetAccess,omitempty"`
+	Workspace       *agentloop.AgentWorkspaceRef      `json:"workspace,omitempty"`
+	WorkspaceFolder string                            `json:"workspaceFolder,omitempty"`
+	WorkbenchId     string                            `json:"workbenchId,omitempty"`
+	MachineOptions  []agentloop.AgentMachineOption    `json:"machineOptions,omitempty"`
+	RunState        string                            `json:"runState,omitempty"`
+	PendingApproval *agentloop.AgentPendingApproval   `json:"pendingApproval,omitempty"`
+	Compactions     []agentloop.AgentCompactionRecord `json:"compactions,omitempty"`
 }
 
 type playgroundPersistedMessage struct {
@@ -63,6 +72,7 @@ type playgroundPersistedMessage struct {
 	FirstTokenAt        string                      `json:"firstTokenAt,omitempty"`
 	FinishedAt          string                      `json:"finishedAt,omitempty"`
 	OutputTokens        int64                       `json:"outputTokens,omitempty"`
+	GenerationMs        int64                       `json:"generationMs,omitempty"`
 	ImageReference      string                      `json:"imageReference,omitempty"`
 	DirectImage         bool                        `json:"directImage,omitempty"`
 	AudioReference      string                      `json:"audioReference,omitempty"`
@@ -80,12 +90,28 @@ type playgroundPersistedMessage struct {
 
 func InferencePlaygroundThreadSummaries(owner string, project util.Option[string]) []orcapi.InferencePlaygroundThread {
 	threads := inferencePlaygroundThreadsLoad(owner, project)
+	leases := inferenceAgentLeaseMapForOwner(owner, project.Value)
 	result := make([]orcapi.InferencePlaygroundThread, 0, len(threads))
 	for _, thread := range threads {
+		runState := thread.RunState
+		workspaceJobId := ""
+		if thread.Workspace != nil {
+			workspaceJobId = thread.Workspace.JobId
+		}
+		if lease, ok := leases[thread.Id]; ok {
+			if lease.RunState != "" {
+				runState = lease.RunState
+			}
+			if lease.JobId != "" {
+				workspaceJobId = lease.JobId
+			}
+		}
 		result = append(result, orcapi.InferencePlaygroundThread{
-			Id:        thread.Id,
-			Title:     thread.Title,
-			UpdatedAt: thread.UpdatedAt,
+			Id:             thread.Id,
+			Title:          thread.Title,
+			UpdatedAt:      thread.UpdatedAt,
+			RunState:       runState,
+			WorkspaceJobId: workspaceJobId,
 		})
 	}
 	return result
@@ -323,6 +349,7 @@ func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedT
 			FirstTokenAt:        playgroundFormatTime(msg.FirstTokenAt),
 			FinishedAt:          playgroundFormatTime(msg.FinishedAt),
 			OutputTokens:        msg.OutputTokens,
+			GenerationMs:        msg.GenerationMs,
 			ImageReference:      msg.ImageReference,
 			DirectImage:         msg.DirectImage,
 			AudioReference:      msg.AudioReference,
@@ -330,15 +357,23 @@ func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedT
 		})
 	}
 	return playgroundPersistedThread{
-		Version:        1,
-		Id:             thread.Id,
-		Title:          thread.Title,
-		CreatedAt:      playgroundFormatTime(thread.CreatedAt),
-		UpdatedAt:      playgroundFormatTime(thread.UpdatedAt),
-		Usage:          thread.Usage,
-		LastQuery:      thread.LastQuery,
-		Messages:       messages,
-		InternetAccess: thread.InternetAccess,
+		Version:         1,
+		Id:              thread.Id,
+		Title:           thread.Title,
+		CreatedAt:       playgroundFormatTime(thread.CreatedAt),
+		UpdatedAt:       playgroundFormatTime(thread.UpdatedAt),
+		Revision:        thread.Revision,
+		Usage:           thread.Usage,
+		LastQuery:       thread.LastQuery,
+		Messages:        messages,
+		InternetAccess:  thread.InternetAccess,
+		Workspace:       thread.Workspace,
+		WorkspaceFolder: thread.WorkspaceFolder,
+		WorkbenchId:     thread.WorkbenchId,
+		MachineOptions:  thread.MachineOptions,
+		RunState:        thread.RunState,
+		PendingApproval: thread.PendingApproval,
+		Compactions:     thread.Compactions,
 	}
 }
 
@@ -377,6 +412,7 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 			FirstTokenAt:        firstTokenAt,
 			FinishedAt:          finishedAt,
 			OutputTokens:        msg.OutputTokens,
+			GenerationMs:        msg.GenerationMs,
 			ImageReference:      msg.ImageReference,
 			DirectImage:         msg.DirectImage,
 			AudioReference:      msg.AudioReference,
@@ -393,15 +429,47 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 		lastQuery = playgroundPersistedLastQueryFallback(persisted.Usage, messages)
 	}
 	return playgroundChatThread{
-		Id:             persisted.Id,
-		Title:          title,
-		CreatedAt:      createdAt,
-		UpdatedAt:      updatedAt,
-		Usage:          persisted.Usage,
-		LastQuery:      lastQuery,
-		Messages:       messages,
-		InternetAccess: persisted.InternetAccess,
+		Id:              persisted.Id,
+		Title:           title,
+		CreatedAt:       createdAt,
+		UpdatedAt:       updatedAt,
+		Revision:        persisted.Revision,
+		Usage:           persisted.Usage,
+		LastQuery:       lastQuery,
+		Messages:        messages,
+		InternetAccess:  persisted.InternetAccess,
+		Workspace:       persisted.Workspace,
+		WorkspaceFolder: persisted.WorkspaceFolder,
+		WorkbenchId:     persisted.WorkbenchId,
+		MachineOptions:  persisted.MachineOptions,
+		RunState:        persisted.RunState,
+		PendingApproval: persisted.PendingApproval,
+		Compactions:     persisted.Compactions,
 	}, true
+}
+
+func inferencePlaygroundThreadWriteSingle(owner string, project util.Option[string], thread *playgroundChatThread) bool {
+	if thread == nil || len(thread.Messages) == 0 {
+		return false
+	}
+	thread.Dirty = true
+	slice := []playgroundChatThread{*thread}
+	ok := inferencePlaygroundThreadsFlush(owner, project, slice, nil, nil)
+	if ok {
+		thread.StoragePath = slice[0].StoragePath
+		thread.Dirty = false
+	}
+	return ok
+}
+
+func inferencePlaygroundThreadLoadById(owner string, project util.Option[string], threadId string) (playgroundChatThread, bool) {
+	threads := inferencePlaygroundThreadsLoad(owner, project)
+	for _, thread := range threads {
+		if thread.Id == threadId {
+			return thread, true
+		}
+	}
+	return playgroundChatThread{}, false
 }
 
 func playgroundTokenUsageIsZero(usage InferencePlaygroundTokenUsage) bool {

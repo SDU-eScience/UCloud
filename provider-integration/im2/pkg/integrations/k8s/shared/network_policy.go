@@ -59,6 +59,10 @@ func AllowNetworkToPublicInternet(policy *networking.NetworkPolicy, ports []int3
 	policy.Spec.Egress = append(policy.Spec.Egress, PublicInternetEgressRule(ports))
 }
 
+func PrivateNetworkInternetEgressExceptions() []string {
+	return privateNetworkInternetEgressExceptions()
+}
+
 func privateNetworkInternetEgressExceptions() []string {
 	except := append([]string{}, privateNetworkCIDRBlocks...)
 
@@ -150,7 +154,7 @@ func AllowNetworkFromWorld(policy *networking.NetworkPolicy, proto []orc.PortRan
 	policy.Spec.Ingress = append(policy.Spec.Ingress, networking.NetworkPolicyIngressRule{
 		Ports: portEntries,
 		From: []networking.NetworkPolicyPeer{
-            {
+			{
 				NamespaceSelector: &metav1.LabelSelector{},
 			},
 			{

@@ -7,17 +7,9 @@ import (
 	"sync"
 
 	"ucloud.dk/pkg/integrations/k8s/inference/tools"
-	"ucloud.dk/pkg/integrations/k8s/shared"
 )
 
 const playgroundWebFetchConcurrency = 3
-
-type playgroundWebFetchSandboxKey struct{}
-
-func playgroundWebFetchSandboxFromContext(ctx context.Context) *shared.InferenceSandbox {
-	sandbox, _ := ctx.Value(playgroundWebFetchSandboxKey{}).(*shared.InferenceSandbox)
-	return sandbox
-}
 
 func (app *InferencePlaygroundApp) playgroundWebFetchBudget(request *InferenceChatRequest, count int) int {
 	app.playgroundPruneToolHistory(request)
@@ -47,10 +39,10 @@ func playgroundWebFetchLimitCall(call InferenceChatToolCall, budget int) Inferen
 	return call
 }
 
-func (app *InferencePlaygroundApp) playgroundRunToolCalls(ctx context.Context, request *InferenceChatRequest, threadId string, assistantIndex int, startedAt int64, calls []InferenceChatToolCall) {
+func (app *InferencePlaygroundApp) playgroundRunToolCalls(ctx context.Context, request *InferenceChatRequest, threadId string, assistantIndex int, startedAt int64, calls []InferenceChatToolCall) bool {
 	for start := 0; start < len(calls); {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		end := start + 1
 		webFetch := strings.TrimSpace(calls[start].Function.Name) == playgroundInternetToolWebFetch
@@ -90,25 +82,6 @@ func (app *InferencePlaygroundApp) playgroundRunToolCalls(ctx context.Context, r
 		if strings.TrimSpace(group[0].Function.Name) == "transcribe_file" {
 			groupContext = context.WithValue(ctx, playgroundTranscriptionBudgetKey{}, app.playgroundTranscriptionBudget(request))
 		}
-		if webFetch {
-			for _, allowed := range ready {
-				if !allowed {
-					continue
-				}
-				sandbox, sandboxErr := app.playgroundToolSandbox()
-				if sandboxErr != "" {
-					for i, call := range group {
-						if ready[i] {
-							results[i] = playgroundToolResult{Message: playgroundToolError(call.Id, sandboxErr), Error: sandboxErr}
-							ready[i] = false
-						}
-					}
-				} else {
-					groupContext = context.WithValue(ctx, playgroundWebFetchSandboxKey{}, sandbox)
-				}
-				break
-			}
-		}
 		var wait sync.WaitGroup
 		workers := 1
 		if webFetch {
@@ -135,10 +108,18 @@ func (app *InferencePlaygroundApp) playgroundRunToolCalls(ctx context.Context, r
 			}(worker)
 		}
 		wait.Wait()
+		handoff := false
 		for i, result := range results {
 			app.appendThreadAssistantPart(threadId, assistantIndex, playgroundToolChatPart(group[i], playgroundToolStatus(result), playgroundToolPartBody(group[i], result)), request.Model, startedAt)
 			request.Messages = append(request.Messages, result.Message)
+			if result.HandoffToWorkspace {
+				handoff = true
+			}
+		}
+		if handoff {
+			return true
 		}
 		start = end
 	}
+	return false
 }

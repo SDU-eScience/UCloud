@@ -19,6 +19,8 @@ export interface PlaygroundThread {
     id: string;
     title: string;
     updatedAt: number;
+    runState?: string;
+    workspaceJobId?: string;
 }
 
 export interface ListPlaygroundThreadsRequest {

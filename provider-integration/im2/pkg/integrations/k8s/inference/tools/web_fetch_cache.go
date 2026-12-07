@@ -1,9 +1,11 @@
 package tools
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +42,7 @@ func webFetchCacheRead(path string) (webFetchDocument, error) {
 	return document, nil
 }
 
-func webFetchCached(args webFetchPayload) error {
+func webFetchCached(ctx context.Context, args webFetchPayload, cacheDir string, transport *http.Transport) (string, error) {
 	args.URL = strings.TrimSpace(args.URL)
 	args.Query = strings.TrimSpace(args.Query)
 	args.Format = strings.ToLower(strings.TrimSpace(args.Format))
@@ -48,20 +50,23 @@ func webFetchCached(args webFetchPayload) error {
 		args.Format = "markdown"
 	}
 	if args.Format != "markdown" && args.Format != "html" {
-		return fmt.Errorf("format must be markdown or html")
+		return "", fmt.Errorf("format must be markdown or html")
 	}
 	if args.MaxTokens < 0 {
-		return fmt.Errorf("max_tokens must not be negative")
+		return "", fmt.Errorf("max_tokens must not be negative")
 	}
 	if args.Cursor != "" && args.DocumentID == "" {
-		return fmt.Errorf("cursor requires document_id")
+		return "", fmt.Errorf("cursor requires document_id")
 	}
-	directory := filepath.Join(os.TempDir(), "ucloud-web-fetch")
+	directory := strings.TrimSpace(cacheDir)
+	if directory == "" {
+		directory = filepath.Join(os.TempDir(), "ucloud-web-fetch")
+	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
-		return err
+		return "", err
 	}
 	if err := webFetchCacheCleanup(directory); err != nil {
-		return err
+		return "", err
 	}
 	var document webFetchDocument
 	var err error
@@ -69,19 +74,19 @@ func webFetchCached(args webFetchPayload) error {
 	if args.DocumentID != "" {
 		decoded, decodeErr := hex.DecodeString(args.DocumentID)
 		if decodeErr != nil || len(decoded) != 32 {
-			return fmt.Errorf("invalid document_id")
+			return "", fmt.Errorf("invalid document_id")
 		}
 		document, err = webFetchCacheRead(filepath.Join(directory, args.DocumentID+".json"))
 		if err != nil {
-			return fmt.Errorf("cached document is unavailable; fetch the URL again: %w", err)
+			return "", fmt.Errorf("cached document is unavailable; fetch the URL again: %w", err)
 		}
 		if args.URL != "" && args.URL != document.RequestURL && args.URL != document.URL {
-			return fmt.Errorf("document_id does not match URL")
+			return "", fmt.Errorf("document_id does not match URL")
 		}
 		cached = true
 	} else {
 		if args.URL == "" {
-			return fmt.Errorf("url or document_id is required")
+			return "", fmt.Errorf("url or document_id is required")
 		}
 		key := webFetchDigest(args.URL + "\n" + args.Format)
 		if reference, readErr := os.ReadFile(filepath.Join(directory, key+".ref")); readErr == nil {
@@ -95,27 +100,26 @@ func webFetchCached(args webFetchPayload) error {
 			}
 		}
 		if !cached {
-			document, err = webFetchDownload(args)
+			document, err = webFetchDownload(ctx, args, transport)
 			if err != nil {
-				return err
+				return "", err
 			}
 			document.ID = webFetchDigest(args.URL + "\n" + args.Format + "\n" + document.CreatedAt.Format(time.RFC3339Nano) + "\n" + document.Content)
 			if err = webFetchCacheStore(directory, document); err != nil {
-				return err
+				return "", err
 			}
 		}
 	}
 	result, err := webFetchPage(document, args)
 	if err != nil {
-		return err
+		return "", err
 	}
 	result["cached"] = cached
 	encoded, err := json.Marshal(result)
 	if err != nil {
-		return err
+		return "", err
 	}
-	fmt.Println(string(encoded))
-	return nil
+	return string(encoded), nil
 }
 
 func webFetchCacheStore(directory string, document webFetchDocument) error {
