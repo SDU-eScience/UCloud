@@ -1183,7 +1183,7 @@ const RunningButtonGroup: React.FunctionComponent<{
         {!supportTerminal ? null : (
             <Flex>
                 <Link to={`/applications/shell/${job.id}/0?hide-frame`} target={"_blank"}>
-                    <Button attachedLeft={hasMultipleNodes} width={hasMultipleNodes ? "130px" : "150px"}>
+                    <Button attachedLeft={hasMultipleNodes} width={hasMultipleNodes ? "210px" : "150px"}>
                         <Icon name="heroCommandLine" />
                         <div>
                             <Truncate>
@@ -1208,7 +1208,7 @@ const RunningButtonGroup: React.FunctionComponent<{
             <Flex>
                 <Link to={interfaceLinks[defaultInterfaceId]?.link ?? ""}
                     aria-disabled={!interfaceLinks[defaultInterfaceId]} target={"_blank"}>
-                    <Button attachedLeft={interfaceLinks.length > 1} disabled={!interfaceLinks[defaultInterfaceId]} width={hasMultipleNodes ? "130px" : "160px"}>
+                    <Button attachedLeft={interfaceLinks.length > 1} disabled={!interfaceLinks[defaultInterfaceId]} width={hasMultipleNodes ? "220px" : "160px"}>
                         <Icon name="heroArrowTopRightOnSquare" />
                         <Truncate>
                             {interfaceLinks[defaultInterfaceId]?.target ?? (defaultInterfaceName ?? "Open interface" + (hasMultipleNodes ? ` (Node 1)` : ""))}
