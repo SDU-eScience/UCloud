@@ -43,12 +43,14 @@ test.describe("Project PI", () => {
                 await followedInterface.getByText("Directory listing for /").hover();
                 await followedInterface.close();
 
-                await page.getByText("Links (1)").click();
+                await page.getByRole("button", {name: "View"}).first().click();
                 const publicLinkPagePromise = page.waitForEvent("popup");
                 await page.getByRole("link", {name: publicLinkName, exact: false}).click();
                 const followedPublicLink = await publicLinkPagePromise;
                 await followedPublicLink.getByText("Directory listing for /").hover();
                 await followedPublicLink.close();
+
+                await page.keyboard.press("Escape");
 
                 await Runs.terminateViewedRun(page, {waitForUi: false});
 
@@ -94,7 +96,7 @@ test.describe("Project PI", () => {
 
             // check for tab that contains ssh
             await page.getByText("CPU utilization").waitFor();
-            await page.getByText("SSH", {exact: true}).click();
+            await page.getByRole("link", {name: /ssh/}).waitFor();
             const terminalPage = await Runs.openTerminal(page);
 
             await Terminal.enterCmd(terminalPage, "cat /etc/ucloud/ssh/authorized_keys.ucloud");

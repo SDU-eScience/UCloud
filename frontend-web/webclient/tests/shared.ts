@@ -1376,7 +1376,7 @@ export const Runs = {
 
     async terminateViewedRun(page: Page, options: {waitForUi?: boolean} = {}): Promise<void> {
         const waitForUi = options.waitForUi ?? true;
-        const completed = page.getByText("Your job has completed").first();
+        const completed = page.locator("div").filter({ hasText: /^Terminated$/ }).first();
         const runAgain = page.getByText("Run again");
         const stopButton = page.getByRole("button", {name: "Stop application"}).filter({visible: true}).first();
 
@@ -1389,11 +1389,8 @@ export const Runs = {
 
         const response = page.waitForResponse("**/jobs/terminate", {timeout: 10_000}).catch(() => null);
         const clickStop = async () => {
-            if (await stopButton.getAttribute("data-tag") === "confirm-button") {
-                await stopButton.dispatchEvent("mousedown");
-            } else {
-                await stopButton.click();
-            }
+            await stopButton.click();
+            await page.getByRole("button", { name: /^Stop$/ }).filter({ visible: true }).click();
         };
         const clicked = await clickStop().then(() => true).catch(() => false);
 
@@ -1436,8 +1433,8 @@ export const Runs = {
 
         const testInfo = test.info();
         test.setTimeout(testInfo.timeout + 60_000);
-        const running = page.getByText("is now running").first();
-        const failed = page.getByText("Your job has failed").first();
+        const running = page.locator("div").filter({ hasText: /^Running$/ }).first();
+        const failed = page.locator("div").filter({ hasText: /^Failure$/ }).first();
         await expect(running.or(failed)).toBeVisible({timeout: 120_000});
         if (await failed.isVisible()) throw new Error("Job failed before reaching the running state");
     },
@@ -1761,7 +1758,7 @@ export const NetworkCalls = {
 }
 
 
-type AccountingPage = "Allocations" | "Usage" | "Grant applications" | "Apply for resources" | "Members" | "Project settings" | "Sub-projects";
+type AccountingPage = "AllocationsReceived" | "GrantApplicationReceived" | "Usage" | "Apply for resources" | "Members" | "Project settings" | "Sub-projects";
 export const Accounting = {
     async goTo(page: Page, linkName: AccountingPage): Promise<void> {
         await page.getByRole("link", {name: "Go to Project"}).hover();
@@ -1772,6 +1769,12 @@ export const Accounting = {
                     await page.getByRole("link", {name: "Usage"}).click();
                 });
                 return;
+            case "AllocationsReceived":
+                await page.getByRole("link", { name: "Received" }).first().click();
+                return;
+            case "GrantApplicationReceived":
+                await page.getByRole("link", {name: "Received"}).last().click();
+                return
         }
 
         await page.getByRole("link", {name: linkName}).first().click();
