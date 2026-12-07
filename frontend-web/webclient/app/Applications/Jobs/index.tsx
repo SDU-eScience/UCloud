@@ -19,7 +19,7 @@ export const stateToTitle = (state: JobState): string => {
         case "RUNNING":
             return "Running";
         case "SUCCESS":
-            return "Success";
+            return "Terminated";
         case "CANCELING":
             return "Canceling";
         case "EXPIRED":
