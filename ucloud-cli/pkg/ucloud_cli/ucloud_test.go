@@ -248,7 +248,7 @@ func TestEnvironmentList(t *testing.T) {
 }
 
 func TestJobCreateParams(t *testing.T) {
-	input := []string{"job", "create", "terminal-ubuntu", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
+	input := []string{"job", "create", "--app", "terminal-ubuntu", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -257,6 +257,27 @@ func TestJobCreateParams(t *testing.T) {
 	assert.NotNil(t, cmd)
 	var params = map[string]string{"image": "ubuntu", "cpu": "1", "memory": "1024"}
 	assert.Equal(t, concrete.Parameters, params)
+}
+
+func TestJobCreateTemplateFlags(t *testing.T) {
+	cmd, err := Parse([]string{"job", "create", "--app", "terminal-ubuntu", "--template", "--save", "job.yaml", "--force"})
+	assert.NoError(t, err)
+	concrete, ok := cmd.(*command.JobCreateCommand)
+	assert.True(t, ok)
+	assert.Equal(t, "terminal-ubuntu", concrete.App)
+	assert.True(t, concrete.Template)
+	assert.Equal(t, "job.yaml", concrete.Save)
+	assert.True(t, concrete.Force)
+}
+
+func TestVMCreateTemplateFlags(t *testing.T) {
+	cmd, err := Parse([]string{"vm", "create", "--image", "vm-ubuntu", "--template", "--stdout"})
+	assert.NoError(t, err)
+	concrete, ok := cmd.(*command.VMCreateCommand)
+	assert.True(t, ok)
+	assert.Equal(t, "vm-ubuntu", concrete.Image)
+	assert.True(t, concrete.Template)
+	assert.True(t, concrete.Stdout)
 }
 
 func TestJobList(t *testing.T) {
@@ -280,7 +301,7 @@ func TestJobListAllFlags(t *testing.T) {
 func TestJobCreateWithVersion(t *testing.T) {
 	input := []string{
 		"job", "create",
-		"terminal-almalinux:Jan2026",
+		"--app", "terminal-almalinux:Jan2026",
 		"--workspace", "test-workspace",
 		"--name", "test-job",
 	}
@@ -294,12 +315,22 @@ func TestJobCreateWithVersion(t *testing.T) {
 	t.Cleanup(func() { cleanupTestJob(t, concrete.Id) })
 }
 
+func TestJobCreateFromFileRejectsFlags(t *testing.T) {
+	jobFile := filepath.Join(t.TempDir(), "test.yaml")
+	err := os.WriteFile(jobFile, []byte("app: terminal-ubuntu\n"), 0o600)
+	assert.NoError(t, err)
+
+	cmd, err := Parse([]string{"job", "create", "--file", jobFile, "--app", "terminal-ubuntu"})
+	assert.NoError(t, err)
+	assert.Error(t, cmd.Execute(), "--file should not be combinable with --app")
+}
+
 func TestJobCreateWithProviderProduct(t *testing.T) {
 	computeProduct := FindCompute()
 	productStr := fmt.Sprintf("k8s/%s", computeProduct.Name)
 	input := []string{
 		"job", "create",
-		"terminal-almalinux",
+		"--app", "terminal-almalinux",
 		"--machine", productStr,
 		"--folder", "/5/",
 		"--workspace", "test-workspace",
@@ -332,7 +363,7 @@ func TestJobCreateWithPublicLink(t *testing.T) {
 	fullLink := fmt.Sprintf("k8s-%s.%s", link, "localhost.direct")
 	input = []string{
 		"job", "create",
-		"terminal-almalinux",
+		"--app", "terminal-almalinux",
 		"--machine", productStr,
 		"--workspace", "test-workspace",
 		"--public-link", fullLink,
@@ -352,7 +383,7 @@ func TestJobCreateWithInvalidPublicLink(t *testing.T) {
 	productStr := fmt.Sprintf("k8s/%s", computeProduct.Name)
 	input := []string{
 		"job", "create",
-		"terminal-almalinux",
+		"--app", "terminal-almalinux",
 		"--machine", productStr,
 		"--workspace", "test-workspace",
 		"--public-link", "no-such-link-exists",
@@ -376,7 +407,7 @@ func createTestJobWithFolder(t *testing.T, name string, folder string) string {
 	}
 	input := []string{
 		"job", "create",
-		"terminal-ubuntu",
+		"--app", "terminal-ubuntu",
 		"--workspace", "test-workspace",
 		"--name", name,
 		"--duration", "1h30m",

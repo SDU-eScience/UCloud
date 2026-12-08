@@ -46,7 +46,7 @@ type JobListCommand struct {
 	Provider  string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
-	App        string            `positional:"app" usage:"Application name (use name:version to pin a version)" required:"true"`
+	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)"`
 	Machine    string            `flag:"machine" usage:"Product name"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
@@ -56,6 +56,11 @@ type JobCreateCommand struct {
 	Workspace  string            `flag:"workspace" short:"ws" usage:"Workspace to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
 	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
+	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input"`
+	Template   bool              `flag:"template" usage:"Write a YAML template instead of creating a job"`
+	Save       string            `flag:"save" usage:"Template file path"`
+	Stdout     bool              `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
+	Force      bool              `flag:"force" usage:"Overwrite the template file if it already exists"`
 
 	// Internal use
 	Id string
@@ -148,6 +153,8 @@ func (c *JobCreateCommand) HelpNotes() []string {
 	return []string{
 		"Use --app name:version to pin an application version, for example --app terminal-ubuntu:1.0.1.",
 		"Use app get <name> to list the application's parameters.",
+		"Use --template to generate a YAML job template. Use --save to change the path, --stdout to print it, and --force to overwrite.",
+		"Use --file to create a job from YAML, or - to read from standard input.",
 	}
 }
 
@@ -706,11 +713,40 @@ func createApp(job *JobCreateCommand, app *orcapi.Application, extraResources ..
 }
 
 func (c *JobCreateCommand) Execute() error {
-	cfg := shared.InitializeUCloudClient()
-
-	if c.App == "" {
-		return fmt.Errorf("this command requires an application, use --app <name>")
+	if c.File != "" && c.Template {
+		return fmt.Errorf("--file cannot be combined with --template")
 	}
+	if c.Template {
+		return c.executeTemplate()
+	}
+	if c.Save != "" {
+		return fmt.Errorf("--save requires --template")
+	}
+	if c.Stdout {
+		return fmt.Errorf("--stdout requires --template")
+	}
+	if c.Force {
+		return fmt.Errorf("--force requires --template")
+	}
+
+	if c.File != "" {
+		spec, err := c.readTemplateFile()
+		if err != nil {
+			return err
+		}
+		c.App = spec.App
+		c.Machine = spec.Machine
+		c.Name = spec.Name
+		c.Duration = spec.Duration
+		c.SSH = spec.SSH
+		c.Folder = spec.Folder
+		c.PublicLink = spec.PublicLink
+		c.Parameters = spec.Parameters
+	} else if c.App == "" {
+		return fmt.Errorf("this command requires an application, use --app <name> or --file <file>")
+	}
+
+	cfg := shared.InitializeUCloudClient()
 
 	// Jobs are created in the context of a workspace (defaults to the
 	// personal workspace if none is active).
