@@ -4435,25 +4435,25 @@ function InternetPermissionCard({client, threadId, url}: {client: PlaygroundClie
     return <div style={{
         display: "flex",
         alignItems: "flex-start",
-        gap: 12,
-        padding: 16,
-        borderRadius: 8,
-        border: "1px solid var(--borderGray, #e0e0e0)",
-        background: "var(--backgroundMain, #fafafa)",
+        gap: 14,
+        padding: 18,
+        borderRadius: 10,
+        border: "1px solid var(--playground-border, var(--borderColor))",
+        background: "var(--playground-surface-raised, var(--dialogToolbar))",
         marginTop: 16,
     }}>
-        <Icon name="heroGlobeEuropeAfrica" size={24} color="textSecondary" mt={2}/>
-        <div style={{flex: 1, display: "flex", flexDirection: "column", gap: 12}}>
+        <Icon name="heroGlobeEuropeAfrica" size={22} color="textSecondary" mt={2}/>
+        <div style={{flex: 1, display: "flex", flexDirection: "column", gap: 14, minWidth: 0}}>
             <div>
-                <div style={{fontWeight: 600, marginBottom: 4}}>Allow internet access?</div>
+                <div style={{fontSize: 15, fontWeight: 600, marginBottom: 6}}>Allow internet access?</div>
                 <Text color="textSecondary">
                     The assistant wants to access {url === "" ? "the internet" : <code>{url}</code>} to answer your question.
                 </Text>
             </div>
-            <div style={{display: "flex", gap: 8}}>
-                <Button type="button" onClick={() => respond(true)}>Allow</Button>
+            <Flex gap="8px" justifyContent="flex-end" pt="14px" style={{borderTop: "1px solid var(--playground-border, var(--borderColor))"}}>
                 <Button type="button" color="secondaryMain" onClick={() => respond(false)}>Don't allow</Button>
-            </div>
+                <Button type="button" onClick={() => respond(true)}>Allow</Button>
+            </Flex>
         </div>
     </div>;
 }
