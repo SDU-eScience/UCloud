@@ -34,10 +34,21 @@ func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(thre
 		return nil
 	}
 
+	isSubagent := false
+	if thread, ok := app.threadByIdLocked(threadId); ok && thread.ParentThreadId != "" {
+		isSubagent = true
+	}
+
 	var tools []InferenceChatTool
-	tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeWorkbench()))
-	if app.threadHasWorkbenchLocked(threadId) {
-		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeInitScriptUpdate(true)))
+	if !isSubagent {
+		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeWorkbench()))
+		if app.threadHasWorkbenchLocked(threadId) {
+			tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeInitScriptUpdate(true)))
+		}
+		tools = append(tools,
+			playgroundToolFromAgentLoop(agentloop.AgentToolDefSpawnSubagent()),
+			playgroundToolFromAgentLoop(agentloop.AgentToolDefSubagent()),
+		)
 	}
 
 	if app.threadInternetDeniedLocked(threadId) {
@@ -46,9 +57,11 @@ func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(thre
 		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefWebFetch()))
 	}
 
-	tools = append(tools, playgroundImageToolDefinitions(app.ImageGenerationModel != "", app.ImageEditModel != "")...)
-	if app.TranscriptionModel != "" {
-		tools = append(tools, app.playgroundTranscriptionToolDefinition())
+	if !isSubagent {
+		tools = append(tools, playgroundImageToolDefinitions(app.ImageGenerationModel != "", app.ImageEditModel != "")...)
+		if app.TranscriptionModel != "" {
+			tools = append(tools, app.playgroundTranscriptionToolDefinition())
+		}
 	}
 	return tools
 }
@@ -124,6 +137,23 @@ func (app *InferencePlaygroundApp) playgroundToolDispatch(ctx context.Context, t
 		return app.inferenceToolProposeInitScriptUpdate(ctx, threadId, call)
 	case playgroundInternetToolWebFetch:
 		return app.inferenceToolWebFetch(ctx, call)
+	case agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
+		modelId := ""
+		if turn, ok := ctx.Value(playgroundTurnKey{}).(*playgroundTurn); ok && turn != nil {
+			modelId = turn.ChatModel
+		}
+		resp := app.playgroundHandleSubagentToolProxy(ctx, threadId, modelId, agentloop.AgentChatToolCall{
+			Id:   call.Id,
+			Type: call.Type,
+			Function: agentloop.AgentChatToolCallFunction{
+				Name:      call.Function.Name,
+				Arguments: call.Function.Arguments,
+			},
+		})
+		if resp.Error != "" {
+			return playgroundToolResult{Message: playgroundToolError(call.Id, resp.Error), Output: resp.Output, Error: resp.Error}
+		}
+		return playgroundToolResult{Message: playgroundToolMessage(call.Id, resp.Output), Output: resp.Output}
 	default:
 		return playgroundToolResult{Message: playgroundToolError(call.Id, fmt.Sprintf("tool %q is not supported", name)), Error: "tool is not supported"}
 	}

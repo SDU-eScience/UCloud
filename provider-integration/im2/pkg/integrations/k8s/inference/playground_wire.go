@@ -5,13 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
+	"time"
 
+	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
+	"ucloud.dk/pkg/integrations/k8s/shared"
+	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
 
 const (
-	playgroundWireVersion     = uint16(1)
+	playgroundWireVersion     = uint16(4)
 	playgroundWireHeaderBytes = 9
 	playgroundWireMaxPayload  = 16 * 1024 * 1024
 	playgroundWireMaxList     = 100000
@@ -32,6 +37,8 @@ const (
 	playgroundOpWorkspaceAttach            = uint8(0x1A)
 	playgroundOpWorkspaceDetach            = uint8(0x1B)
 	playgroundOpWorkspaceRefresh           = uint8(0x1C)
+	playgroundOpTaskStop                   = uint8(0x1D)
+	playgroundOpTasksRefresh               = uint8(0x1E)
 
 	playgroundOpRpcAttachmentCreate          = uint8(0x30)
 	playgroundOpRpcAttachmentChunk           = uint8(0x31)
@@ -67,6 +74,7 @@ const (
 	playgroundOpWorkbenchRemoved = uint8(0xA0)
 	playgroundOpThreadNotice     = uint8(0xA1)
 	playgroundOpThreadLoading    = uint8(0xA2)
+	playgroundOpTasksUpdate      = uint8(0xA3)
 
 	playgroundOpPing = uint8(0xFE)
 	playgroundOpPong = uint8(0xFF)
@@ -133,6 +141,10 @@ type playgroundWireThreadDetail struct {
 	Workspace          playgroundWorkspaceStatus
 	PendingApproval    *agentloop.AgentPendingApproval
 	InternetPermission playgroundInternetPermission
+	ParentThreadId     string
+	SubagentMode       string
+	SubagentStatus     string
+	Tasks              []playgroundThreadTask
 }
 
 type playgroundWireHelloAck struct {
@@ -267,7 +279,28 @@ func playgroundWireWriteUsage(b *util.UBuffer, u InferencePlaygroundTokenUsage) 
 	b.WriteS64(u.Reported)
 }
 
+func playgroundWorkbenchJobTiming(jobId string) (string, int64) {
+	jobId = strings.TrimSpace(jobId)
+	if jobId == "" {
+		return "", 0
+	}
+	job, found := ctrl.JobRetrieveActive(jobId)
+	if !found || job == nil || job.Status.State.IsFinal() {
+		return "", 0
+	}
+	state := string(job.Status.State)
+	var expiresAtMs int64
+	if job.Status.State == orcapi.JobStateRunning {
+		runningTime := shared.ComputeRunningTime(job)
+		if runningTime.TimeRemaining.Present && runningTime.TimeRemaining.Value > 0 {
+			expiresAtMs = time.Now().Add(runningTime.TimeRemaining.Value).UnixMilli()
+		}
+	}
+	return state, expiresAtMs
+}
+
 func playgroundWireWriteWorkbench(b *util.UBuffer, wb playgroundWorkbench) {
+	jobState, jobExpiresAtMs := playgroundWorkbenchJobTiming(wb.JobId)
 	b.WriteStringVarint(wb.Id)
 	b.WriteStringVarint(wb.Name)
 	b.WriteStringVarint(wb.FolderPath)
@@ -281,6 +314,10 @@ func playgroundWireWriteWorkbench(b *util.UBuffer, wb playgroundWorkbench) {
 	b.WriteStringVarint(wb.JobId)
 	b.WriteS64(wb.CreatedAt)
 	b.WriteS64(wb.UpdatedAt)
+	b.WriteStringVarint(jobState)
+	b.WriteS64(jobExpiresAtMs)
+	b.WriteStringVarint(playgroundWorkbenchNormalizeInternetAccess(wb.InternetAccess))
+	b.WriteBool(wb.InternetAccessRequested)
 }
 
 func playgroundWireWriteThreadSummary(b *util.UBuffer, s playgroundWireThreadSummary) {
@@ -522,6 +559,19 @@ func playgroundWireWriteInternetPermission(b *util.UBuffer, p playgroundInternet
 	b.WriteStringVarint(p.Reason)
 }
 
+func playgroundWireWriteTask(b *util.UBuffer, t playgroundThreadTask) {
+	b.WriteStringVarint(t.Id)
+	b.WriteStringVarint(t.Kind)
+	b.WriteStringVarint(t.Title)
+	b.WriteStringVarint(t.Status)
+	b.WriteStringVarint(t.Subtitle)
+	b.WriteS64(t.StartedAt)
+	b.WriteS64(t.FinishedAt)
+	b.WriteS64(int64(t.ExitCode))
+	b.WriteStringVarint(t.SubagentId)
+	b.WriteBool(t.PendingApproval)
+}
+
 func playgroundWireWriteThreadDetail(b *util.UBuffer, d playgroundWireThreadDetail) {
 	b.WriteStringVarint(d.Id)
 	b.WriteStringVarint(d.Title)
@@ -546,6 +596,13 @@ func playgroundWireWriteThreadDetail(b *util.UBuffer, d playgroundWireThreadDeta
 	playgroundWireWriteWorkspaceStatus(b, d.Workspace)
 	playgroundWireWriteApproval(b, d.PendingApproval)
 	playgroundWireWriteInternetPermission(b, d.InternetPermission)
+	b.WriteStringVarint(d.ParentThreadId)
+	b.WriteStringVarint(d.SubagentMode)
+	b.WriteStringVarint(d.SubagentStatus)
+	b.WriteUvarint(uint64(len(d.Tasks)))
+	for _, t := range d.Tasks {
+		playgroundWireWriteTask(b, t)
+	}
 }
 
 func playgroundWireEncodeHelloAck(ack playgroundWireHelloAck) []byte {
@@ -678,6 +735,7 @@ func playgroundWireDecodeWorkbenchSave(payload []byte) (playgroundWorkbenchSaveR
 		MinMemoryGb:         b.ReadF64(),
 		TimeAllocationHours: int(b.ReadS32()),
 		InitScript:          b.ReadStringVarintLimited(playgroundWorkbenchMaxInitScript),
+		InternetAccess:      b.ReadStringVarintLimited(32),
 	}
 	return req, b.Error
 }

@@ -21,40 +21,56 @@ const (
 	playgroundWorkbenchDefaultAppName  = "terminal-ubuntu"
 	playgroundWorkbenchDefaultHours    = 1
 	playgroundWorkbenchDefaultProvider = ""
+
+	playgroundWorkbenchInternetEnabled  = "enabled"
+	playgroundWorkbenchInternetDisabled = "disabled"
 )
 
+func playgroundWorkbenchNormalizeInternetAccess(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case playgroundWorkbenchInternetEnabled:
+		return playgroundWorkbenchInternetEnabled
+	default:
+		return playgroundWorkbenchInternetDisabled
+	}
+}
+
 type playgroundWorkbench struct {
-	Id                  string  `json:"id"`
-	Name                string  `json:"name"`
-	FolderPath          string  `json:"folderPath"`
-	ProviderId          string  `json:"providerId,omitempty"`
-	AppName             string  `json:"appName,omitempty"`
-	AppVersion          string  `json:"appVersion,omitempty"`
-	MinCpu              float64 `json:"minCpu,omitempty"`
-	MinMemoryGb         float64 `json:"minMemoryGb,omitempty"`
-	TimeAllocationHours int     `json:"timeAllocationHours,omitempty"`
-	InitScriptPath      string  `json:"initScriptPath,omitempty"`
-	JobId               string  `json:"jobId,omitempty"`
-	CreatedAt           int64   `json:"createdAt"`
-	UpdatedAt           int64   `json:"updatedAt"`
-	StoragePath         string  `json:"-" ucx:"-"`
+	Id                      string  `json:"id"`
+	Name                    string  `json:"name"`
+	FolderPath              string  `json:"folderPath"`
+	ProviderId              string  `json:"providerId,omitempty"`
+	AppName                 string  `json:"appName,omitempty"`
+	AppVersion              string  `json:"appVersion,omitempty"`
+	MinCpu                  float64 `json:"minCpu,omitempty"`
+	MinMemoryGb             float64 `json:"minMemoryGb,omitempty"`
+	TimeAllocationHours     int     `json:"timeAllocationHours,omitempty"`
+	InitScriptPath          string  `json:"initScriptPath,omitempty"`
+	JobId                   string  `json:"jobId,omitempty"`
+	InternetAccess          string  `json:"internetAccess,omitempty"`
+	InternetAccessRequested bool    `json:"internetAccessRequested,omitempty"`
+	CreatedAt               int64   `json:"createdAt"`
+	UpdatedAt               int64   `json:"updatedAt"`
+	StoragePath             string  `json:"-" ucx:"-"`
 }
 
 type playgroundPersistedWorkbench struct {
-	Version             int     `json:"version"`
-	Id                  string  `json:"id"`
-	Name                string  `json:"name"`
-	FolderPath          string  `json:"folderPath"`
-	ProviderId          string  `json:"providerId,omitempty"`
-	AppName             string  `json:"appName,omitempty"`
-	AppVersion          string  `json:"appVersion,omitempty"`
-	MinCpu              float64 `json:"minCpu,omitempty"`
-	MinMemoryGb         float64 `json:"minMemoryGb,omitempty"`
-	TimeAllocationHours int     `json:"timeAllocationHours,omitempty"`
-	InitScriptPath      string  `json:"initScriptPath,omitempty"`
-	JobId               string  `json:"jobId,omitempty"`
-	CreatedAt           string  `json:"createdAt"`
-	UpdatedAt           string  `json:"updatedAt"`
+	Version                 int     `json:"version"`
+	Id                      string  `json:"id"`
+	Name                    string  `json:"name"`
+	FolderPath              string  `json:"folderPath"`
+	ProviderId              string  `json:"providerId,omitempty"`
+	AppName                 string  `json:"appName,omitempty"`
+	AppVersion              string  `json:"appVersion,omitempty"`
+	MinCpu                  float64 `json:"minCpu,omitempty"`
+	MinMemoryGb             float64 `json:"minMemoryGb,omitempty"`
+	TimeAllocationHours     int     `json:"timeAllocationHours,omitempty"`
+	InitScriptPath          string  `json:"initScriptPath,omitempty"`
+	JobId                   string  `json:"jobId,omitempty"`
+	InternetAccess          string  `json:"internetAccess,omitempty"`
+	InternetAccessRequested bool    `json:"internetAccessRequested,omitempty"`
+	CreatedAt               string  `json:"createdAt"`
+	UpdatedAt               string  `json:"updatedAt"`
 }
 
 func playgroundWorkbenchesRoot(basePath string) string {
@@ -246,20 +262,22 @@ func inferencePlaygroundWorkbenchLoadById(owner string, project util.Option[stri
 
 func playgroundWorkbenchPersisted(workbench playgroundWorkbench) playgroundPersistedWorkbench {
 	return playgroundPersistedWorkbench{
-		Version:             1,
-		Id:                  workbench.Id,
-		Name:                workbench.Name,
-		FolderPath:          workbench.FolderPath,
-		ProviderId:          workbench.ProviderId,
-		AppName:             workbench.AppName,
-		AppVersion:          workbench.AppVersion,
-		MinCpu:              workbench.MinCpu,
-		MinMemoryGb:         workbench.MinMemoryGb,
-		TimeAllocationHours: workbench.TimeAllocationHours,
-		InitScriptPath:      workbench.InitScriptPath,
-		JobId:               workbench.JobId,
-		CreatedAt:           playgroundFormatTime(workbench.CreatedAt),
-		UpdatedAt:           playgroundFormatTime(workbench.UpdatedAt),
+		Version:                 1,
+		Id:                      workbench.Id,
+		Name:                    workbench.Name,
+		FolderPath:              workbench.FolderPath,
+		ProviderId:              workbench.ProviderId,
+		AppName:                 workbench.AppName,
+		AppVersion:              workbench.AppVersion,
+		MinCpu:                  workbench.MinCpu,
+		MinMemoryGb:             workbench.MinMemoryGb,
+		TimeAllocationHours:     workbench.TimeAllocationHours,
+		InitScriptPath:          workbench.InitScriptPath,
+		JobId:                   workbench.JobId,
+		InternetAccess:          playgroundWorkbenchNormalizeInternetAccess(workbench.InternetAccess),
+		InternetAccessRequested: workbench.InternetAccessRequested,
+		CreatedAt:               playgroundFormatTime(workbench.CreatedAt),
+		UpdatedAt:               playgroundFormatTime(workbench.UpdatedAt),
 	}
 }
 
@@ -284,19 +302,21 @@ func playgroundWorkbenchFromPersisted(persisted playgroundPersistedWorkbench) (p
 		hours = playgroundWorkbenchDefaultHours
 	}
 	return playgroundWorkbench{
-		Id:                  strings.TrimSpace(persisted.Id),
-		Name:                name,
-		FolderPath:          strings.TrimSpace(persisted.FolderPath),
-		ProviderId:          strings.TrimSpace(persisted.ProviderId),
-		AppName:             strings.TrimSpace(persisted.AppName),
-		AppVersion:          strings.TrimSpace(persisted.AppVersion),
-		MinCpu:              max(0, persisted.MinCpu),
-		MinMemoryGb:         max(0, persisted.MinMemoryGb),
-		TimeAllocationHours: hours,
-		InitScriptPath:      strings.TrimSpace(persisted.InitScriptPath),
-		JobId:               strings.TrimSpace(persisted.JobId),
-		CreatedAt:           createdAt,
-		UpdatedAt:           updatedAt,
+		Id:                      strings.TrimSpace(persisted.Id),
+		Name:                    name,
+		FolderPath:              strings.TrimSpace(persisted.FolderPath),
+		ProviderId:              strings.TrimSpace(persisted.ProviderId),
+		AppName:                 strings.TrimSpace(persisted.AppName),
+		AppVersion:              strings.TrimSpace(persisted.AppVersion),
+		MinCpu:                  max(0, persisted.MinCpu),
+		MinMemoryGb:             max(0, persisted.MinMemoryGb),
+		TimeAllocationHours:     hours,
+		InitScriptPath:          strings.TrimSpace(persisted.InitScriptPath),
+		JobId:                   strings.TrimSpace(persisted.JobId),
+		InternetAccess:          playgroundWorkbenchNormalizeInternetAccess(persisted.InternetAccess),
+		InternetAccessRequested: persisted.InternetAccessRequested,
+		CreatedAt:               createdAt,
+		UpdatedAt:               updatedAt,
 	}, true
 }
 
@@ -343,6 +363,7 @@ func playgroundWorkbenchFromJob(job *orcapi.Job, folderPath string, name string)
 		ProviderId:          playgroundWorkbenchDefaultProvider,
 		AppName:             playgroundWorkbenchDefaultAppName,
 		TimeAllocationHours: playgroundWorkbenchDefaultHours,
+		InternetAccess:      playgroundWorkbenchInternetDisabled,
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}

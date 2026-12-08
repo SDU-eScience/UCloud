@@ -27,13 +27,15 @@ const (
 )
 
 type AgentProcessInfo struct {
-	Id        string `json:"id"`
-	Pid       int    `json:"pid"`
-	Command   string `json:"command"`
-	Cwd       string `json:"cwd"`
-	Status    string `json:"status"`
-	ExitCode  int    `json:"exit_code"`
-	StartedAt int64  `json:"started_at"`
+	Id         string `json:"id"`
+	ThreadId   string `json:"thread_id,omitempty"`
+	Pid        int    `json:"pid"`
+	Command    string `json:"command"`
+	Cwd        string `json:"cwd"`
+	Status     string `json:"status"`
+	ExitCode   int    `json:"exit_code"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt int64  `json:"finished_at,omitempty"`
 }
 
 type AgentProcessOutput struct {
@@ -124,32 +126,36 @@ func (b *agentProcessRingBuffer) pending(cursor int64) int {
 }
 
 type agentProcess struct {
-	mu        sync.Mutex
-	id        string
-	pid       int
-	command   string
-	cwd       string
-	startedAt int64
-	cmd       *exec.Cmd
-	stdout    *agentProcessRingBuffer
-	stderr    *agentProcessRingBuffer
-	done      chan struct{}
-	status    string
-	exitCode  int
-	killed    bool
+	mu         sync.Mutex
+	id         string
+	threadId   string
+	pid        int
+	command    string
+	cwd        string
+	startedAt  int64
+	finishedAt int64
+	cmd        *exec.Cmd
+	stdout     *agentProcessRingBuffer
+	stderr     *agentProcessRingBuffer
+	done       chan struct{}
+	status     string
+	exitCode   int
+	killed     bool
 }
 
 func (p *agentProcess) info() AgentProcessInfo {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return AgentProcessInfo{
-		Id:        p.id,
-		Pid:       p.pid,
-		Command:   p.command,
-		Cwd:       p.cwd,
-		Status:    p.status,
-		ExitCode:  p.exitCode,
-		StartedAt: p.startedAt,
+		Id:         p.id,
+		ThreadId:   p.threadId,
+		Pid:        p.pid,
+		Command:    p.command,
+		Cwd:        p.cwd,
+		Status:     p.status,
+		ExitCode:   p.exitCode,
+		StartedAt:  p.startedAt,
+		FinishedAt: p.finishedAt,
 	}
 }
 
@@ -180,13 +186,33 @@ type AgentProcessManager struct {
 	order     []string
 	nextId    int
 	closed    bool
+	onChange  func(info AgentProcessInfo)
 }
 
 func AgentNewProcessManager() *AgentProcessManager {
 	return &AgentProcessManager{processes: map[string]*agentProcess{}}
 }
 
+func (m *AgentProcessManager) SetOnChange(fn func(info AgentProcessInfo)) {
+	m.mu.Lock()
+	m.onChange = fn
+	m.mu.Unlock()
+}
+
+func (m *AgentProcessManager) notifyChange(info AgentProcessInfo) {
+	m.mu.Lock()
+	fn := m.onChange
+	m.mu.Unlock()
+	if fn != nil {
+		fn(info)
+	}
+}
+
 func (m *AgentProcessManager) Start(command string, cwd string) (AgentProcessInfo, error) {
+	return m.StartForThread("", command, cwd)
+}
+
+func (m *AgentProcessManager) StartForThread(threadId string, command string, cwd string) (AgentProcessInfo, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return AgentProcessInfo{}, fmt.Errorf("command must not be empty")
@@ -223,6 +249,7 @@ func (m *AgentProcessManager) Start(command string, cwd string) (AgentProcessInf
 	cmd.WaitDelay = agentProcessKillTimeout
 	p := &agentProcess{
 		id:        id,
+		threadId:  strings.TrimSpace(threadId),
 		command:   command,
 		cwd:       cwd,
 		startedAt: time.Now().UnixMilli(),
@@ -252,17 +279,26 @@ func (m *AgentProcessManager) Start(command string, cwd string) (AgentProcessInf
 	info := p.info()
 	m.mu.Unlock()
 
-	go agentProcessSupervise(p)
+	m.notifyChange(info)
+	go agentProcessSupervise(m, p)
 	return info, nil
 }
 
 func (m *AgentProcessManager) List() []AgentProcessInfo {
+	return m.ListForThread("")
+}
+
+func (m *AgentProcessManager) ListForThread(threadId string) []AgentProcessInfo {
+	threadId = strings.TrimSpace(threadId)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	result := make([]AgentProcessInfo, 0, len(m.order))
 	for _, id := range m.order {
 		if p := m.processes[id]; p != nil {
-			result = append(result, p.info())
+			info := p.info()
+			if threadId == "" || info.ThreadId == "" || info.ThreadId == threadId {
+				result = append(result, info)
+			}
 		}
 	}
 	return result
@@ -309,7 +345,11 @@ func (m *AgentProcessManager) Kill(id string) error {
 
 	p.mu.Lock()
 	p.status = agentProcessStatusKilled
+	if p.finishedAt == 0 {
+		p.finishedAt = time.Now().UnixMilli()
+	}
 	p.mu.Unlock()
+	m.notifyChange(p.info())
 	return nil
 }
 
@@ -361,7 +401,7 @@ func (m *AgentProcessManager) wait(id string, timeout time.Duration, stdoutCurso
 	return p.output(stdoutCursor, stderrCursor, agentProcessClampMaxBytes(maxBytes)), nil
 }
 
-func agentProcessSupervise(p *agentProcess) {
+func agentProcessSupervise(m *AgentProcessManager, p *agentProcess) {
 	err := p.cmd.Wait()
 	exitCode := 0
 	if err != nil {
@@ -381,8 +421,12 @@ func agentProcessSupervise(p *agentProcess) {
 	} else {
 		p.status = agentProcessStatusExited
 	}
+	p.finishedAt = time.Now().UnixMilli()
 	p.mu.Unlock()
 	close(p.done)
+	if m != nil {
+		m.notifyChange(p.info())
+	}
 }
 
 func agentProcessClampMaxBytes(value int) int {

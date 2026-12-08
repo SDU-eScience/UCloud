@@ -26,6 +26,8 @@ const (
 	AgentToolNameRequestFolderMount      = "request_folder_mount"
 	AgentToolNameRequestExtendTime       = "request_extend_time"
 	AgentToolNameAttachJobFile           = "attach_job_file"
+	AgentToolNameSpawnSubagent           = "spawn_subagent"
+	AgentToolNameSubagent                = "subagent"
 
 	AgentDefaultMaxIterationsTier1 = 0
 	AgentDefaultMaxIterationsTier2 = 0
@@ -212,27 +214,29 @@ type AgentWorkbenchStatus struct {
 }
 
 type AgentWorkspaceContext struct {
-	WorkbenchId            string                `json:"workbenchId,omitempty"`
-	WorkbenchName          string                `json:"workbenchName,omitempty"`
-	JobId                  string                `json:"jobId"`
-	JobName                string                `json:"jobName"`
-	AppName                string                `json:"appName"`
-	State                  string                `json:"state"`
-	Cpu                    float64               `json:"cpu"`
-	MemoryGb               float64               `json:"memoryGb"`
-	Gpu                    int                   `json:"gpu"`
-	TimeRemainingSeconds   int64                 `json:"timeRemainingSeconds"`
-	ExpiresAt              string                `json:"expiresAt,omitempty"`
-	WorkDir                string                `json:"workDir"`
-	FolderPath             string                `json:"folderPath,omitempty"`
-	DynamicFolderMounts    bool                  `json:"dynamicFolderMounts"`
-	Mounts                 []AgentWorkspaceMount `json:"mounts,omitempty"`
-	OtherActiveThreads     int                   `json:"otherActiveThreads,omitempty"`
-	InitScriptPath         string                `json:"initScriptPath,omitempty"`
-	InitScriptPending      bool                  `json:"initScriptPending,omitempty"`
-	InitScriptApplied      bool                  `json:"initScriptApplied,omitempty"`
-	InitScriptCacheEnabled bool                  `json:"initScriptCacheEnabled,omitempty"`
-	InitScript             string                `json:"initScript,omitempty"`
+	WorkbenchId             string                `json:"workbenchId,omitempty"`
+	WorkbenchName           string                `json:"workbenchName,omitempty"`
+	JobId                   string                `json:"jobId"`
+	JobName                 string                `json:"jobName"`
+	AppName                 string                `json:"appName"`
+	State                   string                `json:"state"`
+	Cpu                     float64               `json:"cpu"`
+	MemoryGb                float64               `json:"memoryGb"`
+	Gpu                     int                   `json:"gpu"`
+	TimeRemainingSeconds    int64                 `json:"timeRemainingSeconds"`
+	ExpiresAt               string                `json:"expiresAt,omitempty"`
+	WorkDir                 string                `json:"workDir"`
+	FolderPath              string                `json:"folderPath,omitempty"`
+	DynamicFolderMounts     bool                  `json:"dynamicFolderMounts"`
+	Mounts                  []AgentWorkspaceMount `json:"mounts,omitempty"`
+	OtherActiveThreads      int                   `json:"otherActiveThreads,omitempty"`
+	InitScriptPath          string                `json:"initScriptPath,omitempty"`
+	InitScriptPending       bool                  `json:"initScriptPending,omitempty"`
+	InitScriptApplied       bool                  `json:"initScriptApplied,omitempty"`
+	InitScriptCacheEnabled  bool                  `json:"initScriptCacheEnabled,omitempty"`
+	InitScript              string                `json:"initScript,omitempty"`
+	InternetAccess          string                `json:"internetAccess,omitempty"`
+	InternetAccessRequested bool                  `json:"internetAccessRequested,omitempty"`
 }
 
 type AgentPendingApproval struct {
@@ -298,6 +302,7 @@ type AgentStreamEvent struct {
 	Error            string                `json:"error,omitempty"`
 	Usage            AgentChatUsage        `json:"usage,omitempty"`
 	LastUsage        AgentChatUsage        `json:"lastUsage,omitempty"`
+	Processes        []AgentProcessInfo    `json:"processes,omitempty"`
 }
 
 type AgentLoopOutcome struct {

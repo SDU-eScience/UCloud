@@ -865,6 +865,12 @@ func playgroundTier1ApplyCompaction(
 		Body:    part.Body,
 		Status:  part.Status,
 	}, request.Model, c.startedAt)
+	if tokensAfter > 0 {
+		c.app.broadcastLiveUsage(c.threadId, *usageSeen, InferenceChatUsage{
+			PromptTokens: int(tokensAfter),
+			TotalTokens:  int(tokensAfter),
+		})
+	}
 	return true
 }
 

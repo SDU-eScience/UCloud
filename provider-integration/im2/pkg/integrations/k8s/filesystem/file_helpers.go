@@ -141,6 +141,56 @@ func WriteFileAtomic(path string, data []byte, perm uint32) *util.HttpError {
 	return nil
 }
 
+func WriteFileAtomicFromReader(path string, src io.Reader, maxBytes int64, perm uint32) *util.HttpError {
+	if err := DoCreateFolder(filepath.Dir(path)); err != nil {
+		return err
+	}
+
+	_, statErr := os.Stat(path)
+	created := errors.Is(statErr, os.ErrNotExist)
+
+	tmpPath := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.tmp-%s", filepath.Base(path), util.RandomToken(16)))
+	tmpFile, ok := OpenFile(tmpPath, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, perm)
+	if !ok {
+		return util.UserHttpError("Could not create temporary file")
+	}
+
+	reader := src
+	if maxBytes > 0 {
+		reader = io.LimitReader(src, maxBytes+1)
+	}
+	written, writeErr := io.Copy(tmpFile, reader)
+	tooLarge := maxBytes > 0 && written > maxBytes
+	if writeErr == nil && !tooLarge {
+		writeErr = tmpFile.Sync()
+	}
+	closeErr := tmpFile.Close()
+	if tooLarge {
+		deleteTemporaryFile(tmpPath)
+		return util.UserHttpError("File is too large")
+	}
+	if writeErr != nil || closeErr != nil {
+		deleteTemporaryFile(tmpPath)
+		return util.UserHttpError("Could not write file")
+	}
+
+	parent, ok := OpenFile(filepath.Dir(path), unix.O_RDONLY, 0)
+	if !ok {
+		deleteTemporaryFile(tmpPath)
+		return util.UserHttpError("Could not write file")
+	}
+	defer util.SilentClose(parent)
+
+	if err := unix.Renameat(int(parent.Fd()), filepath.Base(tmpPath), int(parent.Fd()), filepath.Base(path)); err != nil {
+		deleteTemporaryFile(tmpPath)
+		return util.UserHttpError("Could not write file")
+	}
+	if created {
+		activityRecordCreatedPath(path)
+	}
+	return nil
+}
+
 func deleteTemporaryFile(path string) {
 	parent, ok := OpenFile(filepath.Dir(path), unix.O_RDONLY, 0)
 	if !ok {

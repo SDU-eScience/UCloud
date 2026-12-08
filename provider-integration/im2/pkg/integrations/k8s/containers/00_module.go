@@ -51,6 +51,7 @@ func Init() controller.JobsService {
 	initSyncthing()
 	initIntegratedTerminal()
 	initIntegratedInferenceSandbox()
+	shared.JobRegisterInternetApply(jobApplyInternetAccess)
 	shared.TerminalRegisterBackend(&terminalBackend{})
 
 	loadIApps()
@@ -509,6 +510,23 @@ func requestDynamicParameters(owner orc.ResourceOwner, app *orc.Application) []o
 			cacheParam.DefaultValue = json.RawMessage(`false`)
 			result = append(result, cacheParam)
 		}
+	}
+
+	hasBlockInternet := false
+	for _, candidate := range app.Invocation.Parameters {
+		hasBlockInternet = hasBlockInternet || candidate.Name == shared.JobBlockInternetParam
+	}
+	if !hasBlockInternet {
+		blockInternetParam := orc.ApplicationParameterBoolean(
+			shared.JobBlockInternetParam,
+			true,
+			"Block internet access",
+			"Block outbound public internet access for this job.",
+			"true",
+			"false",
+		)
+		blockInternetParam.DefaultValue = json.RawMessage(`false`)
+		result = append(result, blockInternetParam)
 	}
 
 	param := orc.ApplicationParameterEnumeration(

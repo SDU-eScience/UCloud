@@ -11,16 +11,19 @@ import (
 var agentSystemPromptTemplate string
 
 type AgentPromptOptions struct {
-	ModelTitle       string
-	ModelProvider    string
-	DisableTools     bool
-	HasTranscription bool
-	HasImages        bool
-	AvailableTools   []string
-	InternetDenied   bool
-	Workspace        *AgentWorkspaceContext
-	MachineOptions   []AgentMachineOption
-	WorkbenchStatus  *AgentWorkbenchStatus
+	ModelTitle              string
+	ModelProvider           string
+	DisableTools            bool
+	HasTranscription        bool
+	HasImages               bool
+	AvailableTools          []string
+	InternetDenied          bool
+	InternetAccessRequested bool
+	Workspace               *AgentWorkspaceContext
+	MachineOptions          []AgentMachineOption
+	WorkbenchStatus         *AgentWorkbenchStatus
+	IsSubagent              bool
+	SubagentMode            string
 }
 
 func AgentBuildSystemPrompt(opts AgentPromptOptions) string {
@@ -65,9 +68,36 @@ func agentPromptToolSections(opts AgentPromptOptions) string {
 	}
 
 	sections = append(sections, fmt.Sprintf("\n## Available tools\n\nThe following tools are available in this session: %s. Only these tools can be called. Any other tool mentioned elsewhere does not exist in this session.\n", strings.Join(opts.AvailableTools, ", ")))
+	if opts.IsSubagent {
+		modeNote := "You are running as an isolated background sub-agent spawned by a parent chat thread."
+		if opts.SubagentMode == "explore" {
+			modeNote = "You are running as a read-only exploration sub-agent spawned by a parent chat thread."
+		}
+		sections = append(sections, "\n## Sub-agent role\n\n"+modeNote+"\n* Focus strictly on the assigned task and return a clear, concise, self-contained final answer with the key findings, file paths, or results the parent agent needs.\n* You cannot spawn nested sub-agents.\n")
+	} else {
+		hasSubagentTool := false
+		for _, name := range opts.AvailableTools {
+			if name == AgentToolNameSpawnSubagent {
+				hasSubagentTool = true
+				break
+			}
+		}
+		if hasSubagentTool {
+			sections = append(sections, "\n## Sub-agents\n\n* Use `spawn_subagent` to isolate noisy exploration, large codebase searches, or independent parallel work into separate child context windows.\n* `spawn_subagent` returns immediately with a `subagent_id`; you may spawn multiple sub-agents in parallel, then use `subagent` (`wait`, `status`, `list`, `stop`) to collect their results.\n* Provide complete, self-contained context in each sub-agent's `prompt` since sub-agents do not see the parent conversation.\n")
+		}
+	}
 	sections = append(sections, "\n## Tool history\n\n* Previous turns can include compact source records instead of page content. Records are not evidence for new factual claims.\n* Older tool results can have `output_omitted` set to true. Use recent evidence or recover the source content when needed.\n* Do not repeat commands with side effects just to recover omitted output.\n")
 
-	if opts.InternetDenied {
+	if opts.Workspace != nil {
+		wsInternetEnabled := opts.Workspace.InternetAccess == "enabled" || (!opts.InternetDenied && opts.Workspace.InternetAccess != "disabled")
+		if wsInternetEnabled {
+			sections = append(sections, "\n## Internet access\n\nInternet access is enabled for this workbench.\n\n* Use `web_fetch` only when current external information is needed (recent releases, policies, current events, live docs) — not for writing, summarizing, or analyzing content already provided.\n* Never invent or guess URLs; use only URLs supplied by the user or returned by a tool.\n* Mention briefly when fetched web information materially affected the answer.\n")
+		} else if opts.Workspace.InternetAccessRequested || opts.InternetAccessRequested {
+			sections = append(sections, "\n## Internet access\n\nOutbound internet access is **disabled** and blocked at the network level for this workbench.\n\n* Commands that contact external hosts (such as `curl`, `wget`, `pip install`, `npm install`, `apt-get`, or `git clone`) will fail, and `web_fetch` is unavailable. Do not attempt external network commands.\n* Internet access has already been requested for this workbench and cannot be requested again. If internet access is still required, tell the user they can enable it manually by editing the workbench settings.\n")
+		} else {
+			sections = append(sections, "\n## Internet access\n\nOutbound internet access is **disabled** and blocked at the network level for this workbench.\n\n* Commands that contact external hosts (such as `curl`, `wget`, `pip install`, `npm install`, `apt-get`, or `git clone`) will fail, and `web_fetch` is unavailable. Do not attempt external network commands while internet is disabled.\n* If internet access is genuinely required to complete the task, call `request_internet_access` once with a clear reason. You may only request internet access once per workbench; if declined, the user must enable it manually in workbench settings.\n")
+		}
+	} else if opts.InternetDenied {
 		sections = append(sections, "\n## Internet access\n\nInternet access is not enabled in this conversation.\n\n* Do not attempt to fetch URLs. If needed, call `request_internet_access` with a short reason.\n* If declined or unavailable, say so briefly and answer from existing knowledge.\n")
 	} else {
 		sections = append(sections, "\n## Internet access\n\n* Use `web_fetch` only when current external information is needed (recent releases, policies, current events, live docs) — not for writing, summarizing, or analyzing content already provided.\n* Never invent or guess URLs; use only URLs supplied by the user or returned by a tool.\n* Mention briefly when fetched web information materially affected the answer.\n")
@@ -121,7 +151,8 @@ func agentPromptToolSections(opts AgentPromptOptions) string {
 	}
 
 	if opts.Workspace == nil {
-		if opts.WorkbenchStatus == nil {
+		if opts.IsSubagent {
+		} else if opts.WorkbenchStatus == nil {
 			sections = append(sections, "\n## Workbench\n\nNo workbench or compute job is attached to this chat.\n\n* Answer directly when no code execution, file processing, or environment is needed.\n* Call `propose_workbench` first when writing/modifying non-trivial code (so it can be written to files, run, and verified) or when shell commands, scripts, UCloud files, dependencies, or multi-step compute are needed.\n* Choose the smallest sufficient machine from the list above. If the user declines the workbench, stop and wait for their next message.\n\n"+AgentInitScriptExecutionConditions()+"\n")
 		} else {
 			sections = append(sections, "\n## Workbench\n\nA workbench is configured for this chat, as described above. No compute job is currently running for this turn. If the previous job failed, inspect the failure log and use `propose_init_script_update` to fix the initialization script and restart the existing workbench rather than creating a duplicate workbench.\n")
@@ -130,7 +161,7 @@ func agentPromptToolSections(opts AgentPromptOptions) string {
 		ws := opts.Workspace
 		var wsLines []string
 		wsLines = append(wsLines, "\n## Attached UCloud workbench\n")
-		wsLines = append(wsLines, "Job rules:\n* Prefer `read`, `write`, `edit`, `glob`, and `grep` over `cat`, heredocs, `sed`, `find`, or `grep` in `bash`. Batch independent `read`/`glob`/`grep` calls in parallel, and batch multiple changes to one file in a single `edit` call with `edits`.\n* Use `bash` for builds, tests, package installs, and commands; use `background: true` + `process` for long-running servers/watchers (never `setsid`, `nohup`, or `&`) and stop them when done.\n* Do all file work in your working folder (visible in the UCloud file manager) and verify outputs before reporting them.\n* Call `attach_job_file` to present generated plots, images, or downloadable files (place the returned `markdown` in your reply for images; never invent image references). Call `request_extend_time` if remaining time drops low.\n* Preinstalled Ubuntu tools: bash/zsh/fish, tmux, screen, Python 3 + pip (mpi4py, openai), Node.js + npm, gcc/g++/gfortran, make/cmake/autoconf, git, curl, wget, jq, rsync, tar/gzip/zip, tree, htop, pandoc, ImageMagick, SSH, and EasyBuild (`module load`). Check before assuming other runtimes (R, Julia, Java) or packages exist.")
+		wsLines = append(wsLines, "Job rules:\n* Prefer `read`, `write`, `edit`, `glob`, and `grep` over `cat`, heredocs, `sed`, `find`, or `grep` in `bash`. Batch independent `read`/`glob`/`grep` calls in parallel, and batch multiple changes to one file in a single `edit` call with `edits`.\n* Use `bash` for builds, tests, package installs, and commands; use `background: true` + `process` for long-running servers/watchers (never `setsid`, `nohup`, or `&`) and stop them when done.\n* Do all file work in your working folder (visible in the UCloud file manager) and verify outputs before reporting them.\n* Call `attach_job_file` to present generated plots, images, videos (prefer H.264/AAC MP4 or WebM), or workspace files (place the returned `markdown` in your reply to show images/videos inline; never invent media references). Call `request_extend_time` if remaining time drops low.\n* Preinstalled Ubuntu tools: bash/zsh/fish, tmux, screen, Python 3 + pip (mpi4py, openai), Node.js + npm, gcc/g++/gfortran, make/cmake/autoconf, git, curl, wget, jq, rsync, tar/gzip/zip, tree, htop, pandoc, ImageMagick, SSH, and EasyBuild (`module load`). Check before assuming other runtimes (R, Julia, Java) or packages exist.")
 		if ws.WorkbenchId != "" {
 			wsLines = append(wsLines, "\n"+AgentInitScriptExecutionConditions())
 			wsLines = append(wsLines, "* Test candidate `init.sh` changes with `test_init_script` before saving them with `propose_init_script_update`.")

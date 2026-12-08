@@ -62,6 +62,11 @@ func (app *InferencePlaygroundApp) threadByIdLocked(threadId string) (*playgroun
 			return &app.Threads[i], true
 		}
 	}
+	if app.Subagents != nil {
+		if sub, ok := app.Subagents[threadId]; ok && sub != nil {
+			return sub, true
+		}
+	}
 	return nil, false
 }
 

@@ -1,7 +1,7 @@
 import {BinaryReader, BinaryWriter} from "@/Utilities/BinaryCodec";
 import {InferenceCapability, InferenceModelOption} from "./api";
 
-export const PLAYGROUND_WIRE_VERSION = 1;
+export const PLAYGROUND_WIRE_VERSION = 4;
 export const PLAYGROUND_WIRE_HEADER_BYTES = 9;
 
 export const enum PlaygroundOp {
@@ -19,6 +19,8 @@ export const enum PlaygroundOp {
     WorkspaceAttach = 0x1A,
     WorkspaceDetach = 0x1B,
     WorkspaceRefresh = 0x1C,
+    TaskStop = 0x1D,
+    TasksRefresh = 0x1E,
 
     RpcAttachmentCreate = 0x30,
     RpcAttachmentChunk = 0x31,
@@ -54,6 +56,7 @@ export const enum PlaygroundOp {
     WorkbenchRemoved = 0xA0,
     ThreadNotice = 0xA1,
     ThreadLoading = 0xA2,
+    TasksUpdate = 0xA3,
 
     Ping = 0xFE,
     Pong = 0xFF,
@@ -111,6 +114,10 @@ export interface PlaygroundWorkbench {
     jobId: string;
     createdAt: number;
     updatedAt: number;
+    jobState: string;
+    jobExpiresAtMs: number;
+    internetAccess: "enabled" | "disabled";
+    internetAccessRequested: boolean;
 }
 
 export interface PlaygroundThreadSummary {
@@ -245,6 +252,19 @@ export interface PlaygroundInternetPermission {
     reason: string;
 }
 
+export interface PlaygroundTask {
+    id: string;
+    kind: "subagent" | "process" | string;
+    title: string;
+    status: string;
+    subtitle: string;
+    startedAt: number;
+    finishedAt: number;
+    exitCode: number;
+    subagentId: string;
+    pendingApproval: boolean;
+}
+
 export interface PlaygroundThreadDetail {
     id: string;
     title: string;
@@ -263,6 +283,10 @@ export interface PlaygroundThreadDetail {
     workspace: PlaygroundWorkspaceStatus;
     pendingApproval: PlaygroundPendingApproval | null;
     internetPermission: PlaygroundInternetPermission | null;
+    parentThreadId: string;
+    subagentMode: string;
+    subagentStatus: string;
+    tasks: PlaygroundTask[];
 }
 
 export interface PlaygroundHelloAck {
@@ -312,6 +336,7 @@ export interface PlaygroundWorkbenchSavePayload {
     minMemoryGb: number;
     timeAllocationHours: number;
     initScript: string;
+    internetAccess: "enabled" | "disabled";
 }
 
 export function encodePlaygroundFrame(
@@ -406,6 +431,10 @@ export function decodePlaygroundWorkbench(r: BinaryReader): PlaygroundWorkbench 
         jobId: r.readString(),
         createdAt: r.readS64(),
         updatedAt: r.readS64(),
+        jobState: r.readString(),
+        jobExpiresAtMs: r.readS64(),
+        internetAccess: r.readString() === "enabled" ? "enabled" : "disabled",
+        internetAccessRequested: r.readBool(),
     };
 }
 
@@ -576,6 +605,21 @@ export function decodePlaygroundInternetPermission(r: BinaryReader): PlaygroundI
     };
 }
 
+export function decodePlaygroundTask(r: BinaryReader): PlaygroundTask {
+    return {
+        id: r.readString(),
+        kind: r.readString(),
+        title: r.readString(),
+        status: r.readString(),
+        subtitle: r.readString(),
+        startedAt: r.readS64(),
+        finishedAt: r.readS64(),
+        exitCode: r.readS64(),
+        subagentId: r.readString(),
+        pendingApproval: r.readBool(),
+    };
+}
+
 export function decodePlaygroundThreadDetail(r: BinaryReader): PlaygroundThreadDetail {
     const id = r.readString();
     const title = r.readString();
@@ -598,6 +642,12 @@ export function decodePlaygroundThreadDetail(r: BinaryReader): PlaygroundThreadD
     const workspace = decodePlaygroundWorkspaceStatus(r);
     const pendingApproval = decodePlaygroundApproval(r);
     const internetPermission = decodePlaygroundInternetPermission(r);
+    const parentThreadId = r.readString();
+    const subagentMode = r.readString();
+    const subagentStatus = r.readString();
+    const taskCount = r.readUvarint();
+    const tasks: PlaygroundTask[] = [];
+    for (let i = 0; i < taskCount; i++) tasks.push(decodePlaygroundTask(r));
     return {
         id,
         title,
@@ -616,6 +666,10 @@ export function decodePlaygroundThreadDetail(r: BinaryReader): PlaygroundThreadD
         workspace,
         pendingApproval,
         internetPermission,
+        parentThreadId,
+        subagentMode,
+        subagentStatus,
+        tasks,
     };
 }
 
@@ -726,5 +780,6 @@ export function encodePlaygroundWorkbenchSave(reqId: number, payload: Playground
         w.writeF64(payload.minMemoryGb);
         w.writeS32(payload.timeAllocationHours);
         w.writeString(payload.initScript);
+        w.writeString(payload.internetAccess);
     });
 }

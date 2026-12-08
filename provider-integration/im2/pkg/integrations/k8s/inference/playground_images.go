@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"golang.org/x/sys/unix"
 	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
@@ -26,6 +28,7 @@ import (
 
 const playgroundImageMaxCalls = 4
 const playgroundImageMaxBytes = attachmentMaxFileBytes
+const playgroundVideoMaxBytes = 256 << 20
 const playgroundInlineImageBudget = 12 << 20
 
 type playgroundTurnKey struct{}
@@ -100,6 +103,52 @@ func playgroundImagePathValid(path string) bool {
 	}
 }
 
+func playgroundVideoPathValid(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".webm", ".mov", ".ogv":
+		return playgroundAssetPathValid(path)
+	default:
+		return false
+	}
+}
+
+func playgroundVideoMimeByExtension(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".ogv":
+		return "video/ogg"
+	default:
+		return ""
+	}
+}
+
+func playgroundVideoDetectContentType(ext string, header []byte) (string, string) {
+	ext = strings.ToLower(ext)
+	switch ext {
+	case ".mp4", ".mov":
+		if len(header) >= 12 && string(header[4:8]) == "ftyp" {
+			if ext == ".mov" || string(header[8:12]) == "qt  " {
+				return ".mov", "video/quicktime"
+			}
+			return ".mp4", "video/mp4"
+		}
+	case ".webm":
+		if len(header) >= 4 && header[0] == 0x1a && header[1] == 0x45 && header[2] == 0xdf && header[3] == 0xa3 {
+			return ".webm", "video/webm"
+		}
+	case ".ogv":
+		if len(header) >= 4 && string(header[:4]) == "OggS" {
+			return ".ogv", "video/ogg"
+		}
+	}
+	return "", ""
+}
+
 func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
 	if !playgroundAssetPathValid(path) {
 		return "", util.HttpErr(http.StatusNotFound, "image not found")
@@ -118,8 +167,14 @@ func playgroundImagePath(owner orcapi.ResourceOwner, path string) (string, *util
 	return playgroundAssetPath(owner, path)
 }
 
-func playgroundMarkdownImagePaths(text string) []string {
-	const prefix = "#ucloud-image:"
+func playgroundVideoPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
+	if !playgroundVideoPathValid(path) {
+		return "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	return playgroundAssetPath(owner, path)
+}
+
+func playgroundMarkdownPrefixedPaths(text string, prefix string) []string {
 	if !strings.Contains(text, prefix) {
 		return nil
 	}
@@ -149,12 +204,28 @@ func playgroundMarkdownImagePaths(text string) []string {
 	return paths
 }
 
+func playgroundMarkdownImagePaths(text string) []string {
+	return playgroundMarkdownPrefixedPaths(text, "#ucloud-image:")
+}
+
+func playgroundMarkdownVideoPaths(text string) []string {
+	return playgroundMarkdownPrefixedPaths(text, "#ucloud-video:")
+}
+
 func playgroundImageMarkdown(label string, imagePath string) string {
 	label = strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(strings.TrimSpace(label))
 	if label == "" {
 		label = "image"
 	}
 	return "![" + label + "](#ucloud-image:" + imagePath + ")"
+}
+
+func playgroundVideoMarkdown(label string, videoPath string) string {
+	label = strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(strings.TrimSpace(label))
+	if label == "" {
+		label = "video"
+	}
+	return "![" + label + "](#ucloud-video:" + videoPath + ")"
 }
 
 func playgroundImageRead(owner orcapi.ResourceOwner, path string) ([]byte, *util.HttpError) {
@@ -172,6 +243,38 @@ func playgroundImageRead(owner orcapi.ResourceOwner, path string) ([]byte, *util
 		return nil, util.HttpErr(http.StatusNotFound, "image not found")
 	}
 	return data, nil
+}
+
+func playgroundVideoOpen(owner orcapi.ResourceOwner, path string) (*os.File, string, *util.HttpError) {
+	internalPath, err := playgroundVideoPath(owner, path)
+	if err != nil {
+		return nil, "", err
+	}
+	file, ok := filesystem.OpenFile(internalPath, unix.O_RDONLY, 0)
+	if !ok {
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	info, statErr := file.Stat()
+	if statErr != nil || !info.Mode().IsRegular() || info.Size() > playgroundVideoMaxBytes {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	var header [512]byte
+	n, readErr := io.ReadFull(file, header[:])
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	_, contentType := playgroundVideoDetectContentType(filepath.Ext(path), header[:n])
+	if contentType == "" {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusInternalServerError, "could not read video")
+	}
+	return file, contentType, nil
 }
 
 func playgroundImagesDirectory(root string, thread playgroundChatThread) string {

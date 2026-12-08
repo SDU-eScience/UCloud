@@ -7,6 +7,7 @@ import {
     decodePlaygroundInternetPermission,
     decodePlaygroundMessage,
     decodePlaygroundMessagePart,
+    decodePlaygroundTask,
     decodePlaygroundThreadDetail,
     decodePlaygroundThreadSummary,
     decodePlaygroundUsage,
@@ -26,6 +27,7 @@ import {
     PlaygroundOp,
     PlaygroundPendingApproval,
     PlaygroundSendAttachment,
+    PlaygroundTask,
     PlaygroundThreadDetail,
     PlaygroundThreadSummary,
     PlaygroundTokenUsage,
@@ -67,6 +69,7 @@ export interface PlaygroundClientCallbacks {
     onWorkbenchUpsert(workbench: PlaygroundWorkbench): void;
     onWorkbenchRemoved(workbenchId: string): void;
     onThreadNotice(threadId: string, severity: number, message: string): void;
+    onTasksUpdate(parentThreadId: string, tasks: PlaygroundTask[]): void;
     onSeq(seq: number): void;
 }
 
@@ -94,6 +97,8 @@ export interface PlaygroundClient {
     attachWorkspace(threadId: string, jobId: string, folderPath: string, workbenchId: string, newThread: boolean): void;
     detachWorkspace(threadId: string): void;
     refreshWorkspace(threadId: string): void;
+    stopTask(parentThreadId: string, kind: string, taskId: string): void;
+    refreshTasks(parentThreadId: string): void;
 
     rpcCreateAttachment(filename: string): Promise<string>;
     rpcAppendAttachmentChunk(attachmentId: string, chunk: Uint8Array): Promise<void>;
@@ -119,6 +124,7 @@ interface PendingRpc {
 const utf8Decoder = new TextDecoder();
 const PING_INTERVAL_MS = 25_000;
 const PONG_TIMEOUT_MS = 10_000;
+const HANDSHAKE_TIMEOUT_MS = 15_000;
 const RPC_TIMEOUT_MS = 120_000;
 
 function toWebSocketUrl(raw: string): string {
@@ -140,6 +146,7 @@ export function createPlaygroundClient(
     let closed = false;
     let reconnectAttempt = 0;
     let reconnectTimer: number | null = null;
+    let handshakeTimer: number | null = null;
     let pingTimer: number | null = null;
     let pongTimer: number | null = null;
     let nextReqId = 1;
@@ -149,6 +156,10 @@ export function createPlaygroundClient(
         if (reconnectTimer !== null) {
             window.clearTimeout(reconnectTimer);
             reconnectTimer = null;
+        }
+        if (handshakeTimer !== null) {
+            window.clearTimeout(handshakeTimer);
+            handshakeTimer = null;
         }
         if (pingTimer !== null) {
             window.clearInterval(pingTimer);
@@ -266,6 +277,10 @@ export function createPlaygroundClient(
             return;
         }
         if (frame.op === PlaygroundOp.AuthError) {
+            if (handshakeTimer !== null) {
+                window.clearTimeout(handshakeTimer);
+                handshakeTimer = null;
+            }
             const r = new BinaryReader(frame.payload);
             const code = r.readU16();
             const reason = r.readString();
@@ -282,6 +297,10 @@ export function createPlaygroundClient(
             return;
         }
         if (frame.op === PlaygroundOp.HelloAck) {
+            if (handshakeTimer !== null) {
+                window.clearTimeout(handshakeTimer);
+                handshakeTimer = null;
+            }
             const ack = decodePlaygroundHelloAck(frame.seq, frame.payload);
             handshakeComplete = true;
             reconnectAttempt = 0;
@@ -401,6 +420,14 @@ export function createPlaygroundClient(
             case PlaygroundOp.ThreadNotice:
                 callbacks.onThreadNotice(r.readString(), r.readU8(), r.readString());
                 break;
+            case PlaygroundOp.TasksUpdate: {
+                const parentThreadId = r.readString();
+                const count = r.readUvarint();
+                const tasks: PlaygroundTask[] = [];
+                for (let i = 0; i < count; i++) tasks.push(decodePlaygroundTask(r));
+                callbacks.onTasksUpdate(parentThreadId, tasks);
+                break;
+            }
         }
     };
 
@@ -418,6 +445,13 @@ export function createPlaygroundClient(
                 socket.close();
                 return;
             }
+            if (handshakeTimer !== null) window.clearTimeout(handshakeTimer);
+            handshakeTimer = window.setTimeout(() => {
+                handshakeTimer = null;
+                if (ws === socket && !handshakeComplete) {
+                    socket.close();
+                }
+            }, HANDSHAKE_TIMEOUT_MS);
             const sync = callbacks.getSyncState();
             socket.send(encodePlaygroundHello(
                 sessionToken,
@@ -432,7 +466,12 @@ export function createPlaygroundClient(
         socket.onmessage = ev => {
             if (ws !== socket || closed) return;
             if (ev.data instanceof ArrayBuffer) {
-                handleMessage(ev.data);
+                try {
+                    handleMessage(ev.data);
+                } catch (err) {
+                    console.error("Failed to decode inference playground message:", err);
+                    socket.close();
+                }
             }
         };
 
@@ -441,6 +480,10 @@ export function createPlaygroundClient(
             ws = null;
             const wasConnected = handshakeComplete;
             handshakeComplete = false;
+            if (handshakeTimer !== null) {
+                window.clearTimeout(handshakeTimer);
+                handshakeTimer = null;
+            }
             if (pingTimer !== null) {
                 window.clearInterval(pingTimer);
                 pingTimer = null;
@@ -596,6 +639,18 @@ export function createPlaygroundClient(
         refreshWorkspace(threadId) {
             sendRaw(encodePlaygroundFrame(PlaygroundOp.WorkspaceRefresh, 0, w => {
                 w.writeString(threadId);
+            }));
+        },
+        stopTask(parentThreadId, kind, taskId) {
+            sendRaw(encodePlaygroundFrame(PlaygroundOp.TaskStop, 0, w => {
+                w.writeString(parentThreadId);
+                w.writeString(kind);
+                w.writeString(taskId);
+            }));
+        },
+        refreshTasks(parentThreadId) {
+            sendRaw(encodePlaygroundFrame(PlaygroundOp.TasksRefresh, 0, w => {
+                w.writeString(parentThreadId);
             }));
         },
 

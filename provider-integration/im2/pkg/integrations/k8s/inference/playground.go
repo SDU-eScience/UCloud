@@ -62,6 +62,11 @@ type InferencePlaygroundApp struct {
 	Models               []InferenceModel
 	Threads              []playgroundChatThread
 	Workbenches          []playgroundWorkbench
+	Subagents            map[string]*playgroundChatThread
+	SubagentsByParent    map[string][]string
+	SubagentLoaded       map[string]bool
+	SubagentWaiters      map[string][]chan struct{}
+	ThreadProcesses      map[string][]agentloop.AgentProcessInfo
 	LoadingThreadIds     []string
 	DeletedThreadIds     []string
 	DeletedThreadPaths   []string
@@ -159,6 +164,11 @@ type playgroundChatThread struct {
 	PendingApproval         *agentloop.AgentPendingApproval
 	Compactions             []agentloop.AgentCompactionRecord
 	CompactionTestRemaining int
+	ParentThreadId          string
+	SubagentMode            string
+	SubagentStatus          string
+	StartedAt               int64
+	FinishedAt              int64
 	Dirty                   bool
 	Deleted                 bool
 	StoragePath             string
@@ -206,6 +216,11 @@ func InferencePlayground(owner orcapi.ResourceOwner) *InferencePlaygroundApp {
 		workspaceProposalPending:  map[string]chan agentloop.AgentApprovalDecision{},
 		agentMuxClients:           map[string]*playgroundAgentMuxClient{},
 		pendingCompactions:        map[string]*playgroundPendingCompaction{},
+		Subagents:                 map[string]*playgroundChatThread{},
+		SubagentsByParent:         map[string][]string{},
+		SubagentLoaded:            map[string]bool{},
+		SubagentWaiters:           map[string][]chan struct{}{},
+		ThreadProcesses:           map[string][]agentloop.AgentProcessInfo{},
 	}
 }
 
@@ -272,6 +287,12 @@ func (app *InferencePlaygroundApp) startThreadFlusher() {
 }
 
 func (app *InferencePlaygroundApp) flushThreadImmediateLocked(threadId string) {
+	if app.Subagents != nil {
+		if sub, ok := app.Subagents[threadId]; ok && sub != nil {
+			app.playgroundFlushSubagentLocked(threadId)
+			return
+		}
+	}
 	select {
 	case app.flushCh <- struct{}{}:
 	default:
@@ -285,6 +306,14 @@ func (app *InferencePlaygroundApp) flushThreadsSnapshot() {
 		if app.Threads[i].Dirty {
 			hasDirty = true
 			break
+		}
+	}
+	if !hasDirty {
+		for _, sub := range app.Subagents {
+			if sub != nil && sub.Dirty {
+				hasDirty = true
+				break
+			}
 		}
 	}
 	if !hasDirty {
@@ -302,6 +331,11 @@ func (app *InferencePlaygroundApp) flushThreadsLocked() {
 		}
 		app.DeletedThreadIds = nil
 		app.DeletedThreadPaths = nil
+	}
+	for subId, sub := range app.Subagents {
+		if sub != nil && sub.Dirty {
+			app.playgroundFlushSubagentLocked(subId)
+		}
 	}
 }
 
@@ -333,6 +367,7 @@ func (app *InferencePlaygroundApp) renameThread(id string, requestedTitle string
 
 func (app *InferencePlaygroundApp) deleteThread(id string) {
 	app.playgroundCancelPendingCompactionLocked(id)
+	app.playgroundCleanupSubagentsForParentLocked(id)
 	app.closeAgentMux(id)
 	inferenceAgentLeaseDelete(id)
 	if cancel := app.chatCancels[id]; cancel != nil {
@@ -435,6 +470,11 @@ func (app *InferencePlaygroundApp) requestInternetPermission(ctx context.Context
 	perm := playgroundInternetPermission{Active: true, URL: targetUrl, ThreadId: threadId}
 	app.threadInternetPerm[threadId] = perm
 	app.hubBroadcastInternetLocked(threadId, perm)
+	if sub := app.Subagents[threadId]; sub != nil && sub.ParentThreadId != "" {
+		sub.RunState = agentloop.AgentRunStateAwaitingApproval
+		app.hubBroadcastTasksLocked(sub.ParentThreadId)
+		app.playgroundSubagentNotifyWaitersLocked(sub.ParentThreadId)
+	}
 	app.mu.Unlock()
 
 	select {
@@ -463,13 +503,26 @@ func (app *InferencePlaygroundApp) resolveInternetPermission(threadId string, gr
 	}
 	app.internetPermissionPendingMu.Unlock()
 
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			app.Threads[i].InternetAccess = playgroundInternetBoolToState(granted)
-			app.Threads[i].UpdatedAt = time.Now().UnixMilli()
-			app.Threads[i].Dirty = true
+	state := playgroundInternetBoolToState(granted)
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		thread.InternetAccess = state
+		thread.UpdatedAt = time.Now().UnixMilli()
+		thread.Dirty = true
+		if thread.ParentThreadId == "" {
 			app.sortThreads()
-			break
+		} else {
+			if granted {
+				app.setInternetAccessState(thread.ParentThreadId, state)
+				if parent, hasParent := app.threadByIdLocked(thread.ParentThreadId); hasParent {
+					parent.InternetAccess = state
+					parent.Dirty = true
+				}
+			}
+			if thread.RunState == agentloop.AgentRunStateAwaitingApproval {
+				thread.RunState = agentloop.AgentRunStateRunning
+			}
+			app.hubBroadcastTasksLocked(thread.ParentThreadId)
+			app.playgroundSubagentNotifyWaitersLocked(thread.ParentThreadId)
 		}
 	}
 	delete(app.threadInternetPerm, threadId)
@@ -480,6 +533,13 @@ func (app *InferencePlaygroundApp) clearInternetPermission(threadId string) {
 	app.mu.Lock()
 	delete(app.threadInternetPerm, threadId)
 	app.hubBroadcastInternetLocked(threadId, playgroundInternetPermission{})
+	if sub := app.Subagents[threadId]; sub != nil && sub.ParentThreadId != "" {
+		if sub.RunState == agentloop.AgentRunStateAwaitingApproval {
+			sub.RunState = agentloop.AgentRunStateRunning
+		}
+		app.hubBroadcastTasksLocked(sub.ParentThreadId)
+		app.playgroundSubagentNotifyWaitersLocked(sub.ParentThreadId)
+	}
 	app.mu.Unlock()
 }
 
@@ -1160,8 +1220,11 @@ func (app *InferencePlaygroundApp) runChatResponseStreamingInner(
 		var iterContent strings.Builder
 		var iterReasoning strings.Builder
 		for chunk := range chunks {
-			streamUsage = chunk.Usage
-			*lastRequestUsage = streamUsage
+			if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
+				streamUsage = chunk.Usage
+				*lastRequestUsage = streamUsage
+				app.broadcastLiveUsage(threadId, inferenceChatUsageAdd(*usageSeen, streamUsage), streamUsage)
+			}
 			if len(chunk.Choices) == 0 {
 				continue
 			}
@@ -1384,6 +1447,15 @@ func playgroundUpsertToolPartWithIndex(parts []playgroundChatMessagePart, part p
 				updated := slices.Clone(parts)
 				updated[i] = part
 				return updated, i, true
+			}
+		}
+		if part.Status != "running" {
+			for i := range parts {
+				if parts[i].Kind == "thinking" && parts[i].Body == part.Body {
+					updated := slices.Clone(parts)
+					updated[i] = part
+					return updated, i, true
+				}
 			}
 		}
 		updated := make([]playgroundChatMessagePart, 0, len(parts)+1)
@@ -1759,6 +1831,25 @@ func inferenceChatUsageAdd(a InferenceChatUsage, b InferenceChatUsage) Inference
 	return a
 }
 
+func (app *InferencePlaygroundApp) broadcastLiveUsage(threadId string, turnUsage InferenceChatUsage, lastRequestUsage InferenceChatUsage) {
+	delta := playgroundTokenUsageFromChatUsage(turnUsage)
+	lastQuery := playgroundTokenUsageFromChatUsage(lastRequestUsage)
+	app.mu.Lock()
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		session := InferencePlaygroundTokenUsage{
+			Input:       thread.Usage.Input + delta.Input,
+			CachedInput: thread.Usage.CachedInput + delta.CachedInput,
+			Output:      thread.Usage.Output + delta.Output,
+			Reported:    thread.Usage.Reported + delta.Reported,
+		}
+		if lastQuery.Input > 0 || lastQuery.CachedInput > 0 || lastQuery.Output > 0 || lastQuery.Reported > 0 {
+			thread.LastQuery = lastQuery
+		}
+		app.hubBroadcastUsageLocked(threadId, session, thread.LastQuery)
+	}
+	app.mu.Unlock()
+}
+
 func (app *InferencePlaygroundApp) applyChatUsage(threadId string, usage InferenceChatUsage, lastRequestUsage InferenceChatUsage) {
 	turnUsage := playgroundTokenUsageFromChatUsage(usage)
 	lastQuery := playgroundTokenUsageFromChatUsage(lastRequestUsage)
@@ -1770,9 +1861,11 @@ func (app *InferencePlaygroundApp) applyChatUsage(threadId string, usage Inferen
 	thread.Usage.CachedInput += turnUsage.CachedInput
 	thread.Usage.Output += turnUsage.Output
 	thread.Usage.Reported += turnUsage.Reported
-	thread.LastQuery = lastQuery
+	if lastQuery.Input > 0 || lastQuery.CachedInput > 0 || lastQuery.Output > 0 || lastQuery.Reported > 0 {
+		thread.LastQuery = lastQuery
+	}
 	thread.Dirty = true
-	app.hubBroadcastUsageLocked(threadId, thread.Usage, lastQuery)
+	app.hubBroadcastUsageLocked(threadId, thread.Usage, thread.LastQuery)
 }
 
 func playgroundTokenUsageFromChatUsage(usage InferenceChatUsage) InferencePlaygroundTokenUsage {

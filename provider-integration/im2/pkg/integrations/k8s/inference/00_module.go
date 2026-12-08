@@ -158,6 +158,7 @@ func Init() {
 	inferenceModelCatalogLoad()
 	controller.InferencePlaygroundImageRead = playgroundImageRead
 	controller.InferencePlaygroundFileRead = playgroundFileRead
+	controller.InferencePlaygroundVideoOpen = playgroundVideoOpen
 	controller.InferencePlaygroundWsHandler = playgroundHandleWebSocket
 	inferenceAgentInitServer()
 

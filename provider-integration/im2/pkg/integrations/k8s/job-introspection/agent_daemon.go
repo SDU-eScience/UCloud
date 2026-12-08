@@ -45,30 +45,33 @@ type AgentHostServer struct {
 }
 
 type AgentHostTurn struct {
-	Mu                     sync.Mutex
-	ThreadId               string
-	JobId                  string
-	AgentToken             string
-	ProviderBase           string
-	AssistantIndex         int
-	ModelName              string
-	StartedAt              int64
-	Revision               int64
-	RunState               string
-	Thread                 agentloop.AgentPersistedThread
-	InternetAccess         string
-	WorkDir                string
-	WorkbenchId            string
-	WorkbenchName          string
-	InitScript             string
-	InitScriptCacheEnabled bool
-	Pending                *agentloop.AgentPendingApproval
-	Cancel                 context.CancelFunc
-	NextSeq                uint64
-	Events                 []agentloop.AgentStreamEvent
-	Subscribers            map[int]chan agentloop.AgentStreamEvent
-	ApprovalCh             map[string]chan agentloop.AgentApprovalDecision
-	Done                   chan struct{}
+	Mu                      sync.Mutex
+	ThreadId                string
+	ParentThreadId          string
+	SubagentMode            string
+	JobId                   string
+	AgentToken              string
+	ProviderBase            string
+	AssistantIndex          int
+	ModelName               string
+	StartedAt               int64
+	Revision                int64
+	RunState                string
+	Thread                  agentloop.AgentPersistedThread
+	InternetAccess          string
+	InternetAccessRequested bool
+	WorkDir                 string
+	WorkbenchId             string
+	WorkbenchName           string
+	InitScript              string
+	InitScriptCacheEnabled  bool
+	Pending                 *agentloop.AgentPendingApproval
+	Cancel                  context.CancelFunc
+	NextSeq                 uint64
+	Events                  []agentloop.AgentStreamEvent
+	Subscribers             map[int]chan agentloop.AgentStreamEvent
+	ApprovalCh              map[string]chan agentloop.AgentApprovalDecision
+	Done                    chan struct{}
 }
 
 func agentHostSocketDir() string {
@@ -147,11 +150,38 @@ func agentHostWatchedBinaryState() string {
 }
 
 func agentHostNewServer() *AgentHostServer {
-	return &AgentHostServer{
+	srv := &AgentHostServer{
 		Turns:      map[string]*AgentHostTurn{},
 		Processes:  agentloop.AgentNewProcessManager(),
 		BinaryHash: agentHostSelfBinaryHash(),
 	}
+	srv.Processes.SetOnChange(func(info agentloop.AgentProcessInfo) {
+		rootThreadId := strings.TrimSpace(info.ThreadId)
+		list := srv.Processes.ListForThread(rootThreadId)
+		srv.Mu.Lock()
+		var targets []*AgentHostTurn
+		for _, turn := range srv.Turns {
+			turn.Mu.Lock()
+			turnRoot := strings.TrimSpace(turn.ParentThreadId)
+			if turnRoot == "" {
+				turnRoot = turn.ThreadId
+			}
+			active := turn.RunState == agentloop.AgentRunStateRunning || turn.RunState == agentloop.AgentRunStateAwaitingApproval
+			turn.Mu.Unlock()
+			if active && (rootThreadId == "" || turnRoot == rootThreadId) {
+				targets = append(targets, turn)
+			}
+		}
+		srv.Mu.Unlock()
+		for _, turn := range targets {
+			agentHostEmit(turn, agentloop.AgentStreamEvent{
+				Kind:      "processes",
+				RunState:  agentloop.AgentRunStateRunning,
+				Processes: list,
+			})
+		}
+	})
+	return srv
 }
 
 func agentHostRefreshIdleLocked(srv *AgentHostServer) {
@@ -550,6 +580,35 @@ func agentHostServeConn(srv *AgentHostServer, conn net.Conn) {
 				}
 			}
 
+		case agentloop.AgentMuxOpListProcesses:
+			var procs []agentloop.AgentProcessInfo
+			if srv.Processes != nil {
+				procs = srv.Processes.ListForThread(msg.ThreadId)
+			}
+			_ = writeMsg(agentloop.AgentMuxMessage{
+				Op:        agentloop.AgentMuxOpProcessesReply,
+				ThreadId:  msg.ThreadId,
+				Processes: procs,
+			})
+
+		case agentloop.AgentMuxOpKillProcess:
+			var killErr string
+			if srv.Processes != nil && strings.TrimSpace(msg.ProcessId) != "" {
+				if err := srv.Processes.Kill(strings.TrimSpace(msg.ProcessId)); err != nil {
+					killErr = err.Error()
+				}
+			}
+			var procs []agentloop.AgentProcessInfo
+			if srv.Processes != nil {
+				procs = srv.Processes.ListForThread(msg.ThreadId)
+			}
+			_ = writeMsg(agentloop.AgentMuxMessage{
+				Op:        agentloop.AgentMuxOpProcessesReply,
+				ThreadId:  msg.ThreadId,
+				Processes: procs,
+				Error:     killErr,
+			})
+
 		case agentloop.AgentMuxOpStatus:
 			srv.Mu.Lock()
 			var active []string
@@ -619,6 +678,8 @@ func agentHostStartTurn(srv *AgentHostServer, payload agentloop.AgentStartTurnPa
 	turnCtx, cancel := context.WithCancel(context.Background())
 	turn := &AgentHostTurn{
 		ThreadId:       payload.ThreadId,
+		ParentThreadId: strings.TrimSpace(payload.ParentThreadId),
+		SubagentMode:   strings.TrimSpace(payload.SubagentMode),
 		JobId:          payload.JobId,
 		AgentToken:     payload.AgentToken,
 		ProviderBase:   agentHostProviderBase(payload.ProviderHost),
@@ -654,6 +715,7 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 
 	httpClient := &http.Client{Timeout: 0}
 	webFetchCacheDir := filepath.Join(agentHostSocketDir(), "webfetch-"+payload.ThreadId)
+	baseUsage := payload.Thread.Usage
 
 	var bufMu sync.Mutex
 	var contentBuf strings.Builder
@@ -741,33 +803,56 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 	maxIter := payload.MaxIterations
 	lowTimeWarned := false
 
+	isSubagent := strings.TrimSpace(payload.ParentThreadId) != ""
+	subagentMode := strings.TrimSpace(payload.SubagentMode)
+
 	buildTools := func(ws *agentloop.AgentWorkspaceContext) []agentloop.AgentChatTool {
 		if payload.DisableTools {
 			return nil
 		}
-		tools := []agentloop.AgentChatTool{
-			agentloop.AgentToolDefBash(),
-			agentloop.AgentToolDefAttachJobFile(),
-			agentloop.AgentToolDefRequestExtendTime(),
-		}
-		tools = append(tools, agentloop.AgentFileTools()...)
-		tools = append(tools, agentloop.AgentProcessTools()...)
-		if ws == nil || ws.DynamicFolderMounts {
-			tools = append(tools, agentloop.AgentToolDefRequestFolderMount())
-		}
-		if ws != nil && strings.TrimSpace(ws.WorkbenchId) != "" {
-			tools = append(tools, agentloop.AgentToolDefTestInitScript(ws.InitScriptCacheEnabled))
-			tools = append(tools, agentloop.AgentToolDefProposeInitScriptUpdate(false))
+		var tools []agentloop.AgentChatTool
+		if isSubagent && subagentMode == "explore" {
+			for _, ft := range agentloop.AgentFileTools() {
+				switch ft.Function.Name {
+				case agentloop.AgentToolNameRead, agentloop.AgentToolNameGlob, agentloop.AgentToolNameGrep:
+					tools = append(tools, ft)
+				}
+			}
+			tools = append(tools, agentloop.AgentToolDefRequestExtendTime())
+			if ws == nil || ws.DynamicFolderMounts {
+				tools = append(tools, agentloop.AgentToolDefRequestFolderMount())
+			}
+		} else {
+			tools = []agentloop.AgentChatTool{
+				agentloop.AgentToolDefBash(),
+				agentloop.AgentToolDefAttachJobFile(),
+				agentloop.AgentToolDefRequestExtendTime(),
+			}
+			tools = append(tools, agentloop.AgentFileTools()...)
+			tools = append(tools, agentloop.AgentProcessTools()...)
+			if ws == nil || ws.DynamicFolderMounts {
+				tools = append(tools, agentloop.AgentToolDefRequestFolderMount())
+			}
+			if !isSubagent {
+				tools = append(tools, agentloop.AgentToolDefSpawnSubagent(), agentloop.AgentToolDefSubagent())
+				if ws != nil && strings.TrimSpace(ws.WorkbenchId) != "" {
+					tools = append(tools, agentloop.AgentToolDefTestInitScript(ws.InitScriptCacheEnabled))
+					tools = append(tools, agentloop.AgentToolDefProposeInitScriptUpdate(false))
+				}
+			}
 		}
 		turn.Mu.Lock()
-		internetDenied := turn.InternetAccess == "denied"
+		internetEnabled := turn.InternetAccess == "enabled" || turn.InternetAccess == "granted"
+		internetRequested := turn.InternetAccessRequested
 		turn.Mu.Unlock()
-		if internetDenied {
-			tools = append(tools, agentloop.AgentToolDefRequestInternetAccess())
-		} else {
+		if internetEnabled {
 			tools = append(tools, agentloop.AgentToolDefWebFetch())
+		} else if !internetRequested {
+			tools = append(tools, agentloop.AgentToolDefRequestInternetAccess())
 		}
-		tools = append(tools, payload.ExtraTools...)
+		if !isSubagent {
+			tools = append(tools, payload.ExtraTools...)
+		}
 		return tools
 	}
 
@@ -785,6 +870,10 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 				turn.WorkbenchName = strings.TrimSpace(wsCtx.WorkbenchName)
 				turn.InitScript = wsCtx.InitScript
 				turn.InitScriptCacheEnabled = wsCtx.InitScriptCacheEnabled
+				if strings.TrimSpace(wsCtx.InternetAccess) != "" {
+					turn.InternetAccess = strings.TrimSpace(wsCtx.InternetAccess)
+				}
+				turn.InternetAccessRequested = wsCtx.InternetAccessRequested
 				turn.Mu.Unlock()
 			}
 			tools := buildTools(wsCtx)
@@ -798,17 +887,21 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 				avail = append(avail, t.Function.Name)
 			}
 			turn.Mu.Lock()
-			internetDenied := turn.InternetAccess == "denied"
+			internetEnabled := turn.InternetAccess == "enabled" || turn.InternetAccess == "granted"
+			internetRequested := turn.InternetAccessRequested
 			turn.Mu.Unlock()
 			sysPrompt := agentloop.AgentBuildSystemPrompt(agentloop.AgentPromptOptions{
-				ModelTitle:       payload.ModelTitle,
-				ModelProvider:    payload.ModelProvider,
-				DisableTools:     payload.DisableTools,
-				HasTranscription: payload.HasTranscription,
-				HasImages:        payload.HasImageGen || payload.HasImageEdit,
-				AvailableTools:   avail,
-				InternetDenied:   internetDenied,
-				Workspace:        wsCtx,
+				ModelTitle:              payload.ModelTitle,
+				ModelProvider:           payload.ModelProvider,
+				DisableTools:            payload.DisableTools,
+				HasTranscription:        payload.HasTranscription && !isSubagent,
+				HasImages:               (payload.HasImageGen || payload.HasImageEdit) && !isSubagent,
+				AvailableTools:          avail,
+				InternetDenied:          !internetEnabled,
+				InternetAccessRequested: internetRequested,
+				Workspace:               wsCtx,
+				IsSubagent:              isSubagent,
+				SubagentMode:            subagentMode,
 			})
 			if len(req.Messages) > 0 && req.Messages[0].Role == "system" && req.Messages[0].Content.String() != sysPrompt {
 				req.Messages[0].Content = agentloop.AgentTextContent(sysPrompt)
@@ -831,33 +924,10 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 			turn.Mu.Lock()
 			state := turn.InternetAccess
 			turn.Mu.Unlock()
-			if state == "granted" {
+			if state == "enabled" || state == "granted" {
 				return ""
 			}
-			if state == "denied" {
-				return "internet access is not enabled in this session"
-			}
-			decision := agentHostRequestApproval(checkCtx, httpClient, turn, agentloop.AgentPendingApproval{
-				Active:   true,
-				Kind:     agentloop.AgentApprovalInternet,
-				ThreadId: turn.ThreadId,
-				URL:      targetURL,
-				Title:    "Allow internet access?",
-				Reason:   "The assistant wants to fetch a public URL.",
-			})
-			turn.Mu.Lock()
-			if decision.Approved {
-				turn.InternetAccess = "granted"
-				turn.Thread.InternetAccess = "granted"
-			} else {
-				turn.InternetAccess = "denied"
-				turn.Thread.InternetAccess = "denied"
-			}
-			turn.Mu.Unlock()
-			if !decision.Approved {
-				return "internet access is not enabled in this session"
-			}
-			return ""
+			return "internet access is disabled for this workbench"
 		},
 		ExecuteTool: func(toolCtx context.Context, call agentloop.AgentChatToolCall) agentloop.AgentToolResult {
 			return agentHostExecuteTool(toolCtx, httpClient, srv, turn, call, webFetchCacheDir)
@@ -969,10 +1039,23 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 			})
 			agentHostCheckpoint(httpClient, turn, false)
 		},
+		OnUsage: func(usage agentloop.AgentChatUsage, lastUsage agentloop.AgentChatUsage) {
+			turn.Mu.Lock()
+			agentHostApplyUsageLocked(turn, baseUsage, usage, lastUsage)
+			turn.Mu.Unlock()
+			agentHostEmit(turn, agentloop.AgentStreamEvent{
+				Kind:      "usage",
+				ModelName: turn.ModelName,
+				StartedAt: turn.StartedAt,
+				RunState:  agentloop.AgentRunStateRunning,
+				Usage:     usage,
+				LastUsage: lastUsage,
+			})
+		},
 		OnCheckpoint: func(cpCtx context.Context, content string, reasoning string, usage agentloop.AgentChatUsage, lastUsage agentloop.AgentChatUsage) {
 			flushStream()
 			turn.Mu.Lock()
-			agentHostApplyUsageLocked(turn, usage, lastUsage)
+			agentHostApplyUsageLocked(turn, baseUsage, usage, lastUsage)
 			turn.Mu.Unlock()
 			agentHostCheckpoint(httpClient, turn, false)
 		},
@@ -998,7 +1081,7 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 		finalContent = "(no response)"
 	}
 	agentHostUpdateAssistantLocked(turn, finalContent, outcome.Reasoning, "", false, firstTok, finishedAt, outcome.Usage.CompletionTokens, outcome.GenerationMs)
-	agentHostApplyUsageLocked(turn, outcome.Usage, outcome.LastUsage)
+	agentHostApplyUsageLocked(turn, baseUsage, outcome.Usage, outcome.LastUsage)
 	turn.RunState = agentloop.AgentRunStateIdle
 	turn.Thread.RunState = agentloop.AgentRunStateIdle
 	turn.Thread.PendingApproval = nil
@@ -1078,7 +1161,11 @@ func agentHostExecuteTool(
 			if !filepath.IsAbs(cwd) {
 				cwd = filepath.Join(workDir, cwd)
 			}
-			info, startErr := srv.Processes.Start(args.Command, cwd)
+			rootThreadId := strings.TrimSpace(turn.ParentThreadId)
+			if rootThreadId == "" {
+				rootThreadId = turn.ThreadId
+			}
+			info, startErr := srv.Processes.StartForThread(rootThreadId, args.Command, cwd)
 			if startErr != nil {
 				return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, startErr.Error()), Error: startErr.Error()}
 			}
@@ -1097,32 +1184,53 @@ func agentHostExecuteTool(
 			Reason string `json:"reason"`
 		}
 		_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+		turn.Mu.Lock()
+		alreadyEnabled := turn.InternetAccess == "enabled" || turn.InternetAccess == "granted"
+		alreadyRequested := turn.InternetAccessRequested
+		workbenchId := turn.WorkbenchId
+		turn.Mu.Unlock()
+		if alreadyEnabled {
+			out := agentloop.AgentToolJSON(map[string]any{"status": "granted"})
+			return agentloop.AgentToolResult{Message: agentloop.AgentToolMessage(call.Id, out), Output: out}
+		}
+		if alreadyRequested {
+			msg := "internet access has already been requested for this workbench; tell the user they can enable it manually in the workbench settings if still required"
+			return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
+		}
 		decision := agentHostRequestApproval(ctx, client, turn, agentloop.AgentPendingApproval{
-			Active:     true,
-			Kind:       agentloop.AgentApprovalInternet,
-			ThreadId:   turn.ThreadId,
-			ToolCallId: call.Id,
-			Title:      "Allow internet access?",
-			Reason:     strings.TrimSpace(args.Reason),
+			Active:      true,
+			Kind:        agentloop.AgentApprovalInternet,
+			ThreadId:    turn.ThreadId,
+			ToolCallId:  call.Id,
+			WorkbenchId: workbenchId,
+			Title:       "Enable internet access for this workbench?",
+			Reason:      strings.TrimSpace(args.Reason),
 		})
 		turn.Mu.Lock()
+		turn.InternetAccessRequested = true
 		if decision.Approved {
-			turn.InternetAccess = "granted"
-			turn.Thread.InternetAccess = "granted"
+			turn.InternetAccess = "enabled"
 		} else {
-			turn.InternetAccess = "denied"
-			turn.Thread.InternetAccess = "denied"
+			turn.InternetAccess = "disabled"
 		}
 		turn.Mu.Unlock()
 		if decision.Approved {
+			out := agentloop.AgentToolJSON(map[string]any{
+				"status":  "granted",
+				"message": "Internet access is now enabled for this workbench.",
+			})
 			return agentloop.AgentToolResult{
-				Message: agentloop.AgentToolMessage(call.Id, agentloop.AgentToolJSON(map[string]any{"status": "granted"})),
-				Output:  `{"status":"granted"}`,
+				Message: agentloop.AgentToolMessage(call.Id, out),
+				Output:  out,
 			}
 		}
+		msg := decision.Error
+		if msg == "" {
+			msg = "internet access was declined; do not request it again — if still required, inform the user they can enable it manually in the workbench settings"
+		}
 		return agentloop.AgentToolResult{
-			Message: agentloop.AgentToolMessage(call.Id, agentloop.AgentToolJSON(map[string]any{"status": "denied"})),
-			Error:   "internet access was declined",
+			Message: agentloop.AgentToolMessage(call.Id, agentloop.AgentToolJSON(map[string]any{"status": "denied", "message": msg})),
+			Error:   msg,
 		}
 
 	case agentloop.AgentToolNameRequestFolderMount:
@@ -1339,7 +1447,7 @@ func agentHostExecuteTool(
 		}
 		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
 
-	case "generate_image", "edit_image", "transcribe_file", agentloop.AgentToolNameAttachJobFile:
+	case "generate_image", "edit_image", "transcribe_file", agentloop.AgentToolNameAttachJobFile, agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
 		return agentHostProxyTool(ctx, client, turn, call)
 
 	case agentloop.AgentToolNameRead, agentloop.AgentToolNameWrite, agentloop.AgentToolNameEdit, agentloop.AgentToolNameGlob, agentloop.AgentToolNameGrep:
@@ -1820,19 +1928,40 @@ func agentHostAppendPartLocked(turn *AgentHostTurn, part agentloop.AgentMessageP
 	msg.Parts = append(msg.Parts, part)
 }
 
-func agentHostApplyUsageLocked(turn *AgentHostTurn, usage agentloop.AgentChatUsage, lastUsage agentloop.AgentChatUsage) {
-	if usage.TotalTokens == 0 && usage.PromptTokens == 0 && usage.CompletionTokens == 0 {
-		return
+func agentHostTokenUsageFromChatUsage(usage agentloop.AgentChatUsage) agentloop.AgentTokenUsage {
+	cached := usage.CachedTokens
+	if cached < 0 {
+		cached = 0
 	}
-	turn.Thread.Usage.Input += usage.PromptTokens
-	turn.Thread.Usage.CachedInput += usage.CachedTokens
-	turn.Thread.Usage.Output += usage.CompletionTokens
-	turn.Thread.Usage.Reported += usage.TotalTokens
-	turn.Thread.LastQuery = agentloop.AgentTokenUsage{
-		Input:       lastUsage.PromptTokens,
-		CachedInput: lastUsage.CachedTokens,
-		Output:      lastUsage.CompletionTokens,
-		Reported:    lastUsage.TotalTokens,
+	if cached > usage.PromptTokens {
+		cached = usage.PromptTokens
+	}
+	input := usage.PromptTokens - cached
+	output := usage.CompletionTokens
+	reported := usage.TotalTokens
+	if reported == 0 {
+		reported = input + cached + output
+	}
+	return agentloop.AgentTokenUsage{
+		Input:       input,
+		CachedInput: cached,
+		Output:      output,
+		Reported:    reported,
+	}
+}
+
+func agentHostApplyUsageLocked(turn *AgentHostTurn, baseUsage agentloop.AgentTokenUsage, usage agentloop.AgentChatUsage, lastUsage agentloop.AgentChatUsage) {
+	if usage.TotalTokens != 0 || usage.PromptTokens != 0 || usage.CompletionTokens != 0 {
+		turnUsage := agentHostTokenUsageFromChatUsage(usage)
+		turn.Thread.Usage = agentloop.AgentTokenUsage{
+			Input:       baseUsage.Input + turnUsage.Input,
+			CachedInput: baseUsage.CachedInput + turnUsage.CachedInput,
+			Output:      baseUsage.Output + turnUsage.Output,
+			Reported:    baseUsage.Reported + turnUsage.Reported,
+		}
+	}
+	if lastUsage.TotalTokens != 0 || lastUsage.PromptTokens != 0 || lastUsage.CompletionTokens != 0 {
+		turn.Thread.LastQuery = agentHostTokenUsageFromChatUsage(lastUsage)
 	}
 }
 

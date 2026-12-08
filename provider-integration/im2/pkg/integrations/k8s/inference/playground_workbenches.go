@@ -11,6 +11,7 @@ import (
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
+	"ucloud.dk/pkg/integrations/k8s/shared"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
@@ -27,6 +28,7 @@ type playgroundWorkbenchSaveRequest struct {
 	MinMemoryGb         float64 `json:"minMemoryGb"`
 	TimeAllocationHours int     `json:"timeAllocationHours"`
 	InitScript          string  `json:"initScript"`
+	InternetAccess      string  `json:"internetAccess"`
 }
 
 type playgroundWorkbenchInitScriptRequest struct {
@@ -175,7 +177,7 @@ func (app *InferencePlaygroundApp) migrateThreadsToWorkbenchesLocked() {
 
 		var job *orcapi.Job
 		if jobId != "" {
-			if found, ok := ctrl.JobRetrieve(jobId); ok {
+			if found, ok := ctrl.JobRetrieveActive(jobId); ok {
 				job = found
 			}
 		}
@@ -273,19 +275,57 @@ func (app *InferencePlaygroundApp) updateWorkbenchFromJobLocked(workbench *playg
 
 func (app *InferencePlaygroundApp) playgroundSaveWorkbenchRpc(request playgroundWorkbenchSaveRequest) (playgroundWorkbench, error) {
 	app.mu.Lock()
+	prevInternet := ""
+	if existing, ok := app.workbenchByIdLocked(request.Id); ok {
+		prevInternet = playgroundWorkbenchNormalizeInternetAccess(existing.InternetAccess)
+	}
 	workbench, err := app.saveWorkbenchLocked(request)
 	if err != nil {
 		app.mu.Unlock()
 		return playgroundWorkbench{}, err
 	}
 	response := *workbench
+	applyJobId := ""
+	nextInternet := playgroundWorkbenchNormalizeInternetAccess(response.InternetAccess)
+	if response.JobId != "" && nextInternet != prevInternet {
+		applyJobId = response.JobId
+	}
 	app.hubBroadcastWorkbenchUpsertLocked(response)
 	if strings.TrimSpace(request.ThreadId) != "" {
 		app.hubBroadcastThreadSummaryLocked(request.ThreadId)
 		app.hubBroadcastWorkspaceStatusLocked(request.ThreadId)
 	}
 	app.mu.Unlock()
+
+	if applyJobId != "" {
+		if job, ok := ctrl.JobRetrieveActive(applyJobId); ok && job != nil && job.Status.State == orcapi.JobStateRunning {
+			if applyErr := shared.JobApplyInternetAccess(applyJobId, nextInternet == playgroundWorkbenchInternetEnabled); applyErr != nil {
+				return response, applyErr
+			}
+		}
+	}
 	return response, nil
+}
+
+func (app *InferencePlaygroundApp) playgroundRecordWorkbenchInternetDecision(workbenchId string, approved bool) (string, bool) {
+	app.mu.Lock()
+	wb, ok := app.workbenchByIdLocked(workbenchId)
+	if !ok {
+		app.mu.Unlock()
+		return "", false
+	}
+	wb.InternetAccessRequested = true
+	if approved {
+		wb.InternetAccess = playgroundWorkbenchInternetEnabled
+	} else {
+		wb.InternetAccess = playgroundWorkbenchInternetDisabled
+	}
+	wb.UpdatedAt = time.Now().UnixMilli()
+	_ = inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, wb)
+	wbCopy := *wb
+	app.hubBroadcastWorkbenchUpsertLocked(wbCopy)
+	app.mu.Unlock()
+	return wbCopy.JobId, wbCopy.InternetAccess == playgroundWorkbenchInternetEnabled
 }
 
 func (app *InferencePlaygroundApp) playgroundGetWorkbenchInitScriptRpc(workbenchId string) (playgroundWorkbenchInitScriptResponse, error) {
@@ -400,6 +440,21 @@ func (app *InferencePlaygroundApp) saveWorkbenchLocked(request playgroundWorkben
 	workbench.TimeAllocationHours = request.TimeAllocationHours
 	if workbench.TimeAllocationHours <= 0 {
 		workbench.TimeAllocationHours = playgroundWorkbenchDefaultHours
+	}
+	requestedInternet := strings.ToLower(strings.TrimSpace(request.InternetAccess))
+	if created {
+		if requestedInternet != playgroundWorkbenchInternetEnabled && requestedInternet != playgroundWorkbenchInternetDisabled {
+			app.removeWorkbenchLocked(id)
+			return nil, util.UserHttpError("Select whether internet access should be enabled or disabled")
+		}
+		workbench.InternetAccess = requestedInternet
+	} else if requestedInternet != "" {
+		if requestedInternet != playgroundWorkbenchInternetEnabled && requestedInternet != playgroundWorkbenchInternetDisabled {
+			return nil, util.UserHttpError("Invalid internet access setting")
+		}
+		workbench.InternetAccess = requestedInternet
+	} else if workbench.InternetAccess == "" {
+		workbench.InternetAccess = playgroundWorkbenchInternetDisabled
 	}
 	workbench.UpdatedAt = now
 

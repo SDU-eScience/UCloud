@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -12,6 +13,24 @@ import (
 	orc "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
+
+const (
+	JobFirewallSensitiveLabel = "ucloud.dk/firewallSensitive"
+	JobBlockInternetParam     = "ucBlockInternet"
+)
+
+var jobInternetApply func(jobId string, enabled bool) *util.HttpError
+
+func JobRegisterInternetApply(fn func(jobId string, enabled bool) *util.HttpError) {
+	jobInternetApply = fn
+}
+
+func JobApplyInternetAccess(jobId string, enabled bool) *util.HttpError {
+	if jobInternetApply == nil || strings.TrimSpace(jobId) == "" {
+		return nil
+	}
+	return jobInternetApply(strings.TrimSpace(jobId), enabled)
+}
 
 var privateNetworkCIDRBlocks = []string{
 	"10.0.0.0/8",
@@ -84,12 +103,12 @@ func privateNetworkInternetEgressExceptions() []string {
 	return except
 }
 
-func AllowNetworkToClusterDNS(policy *networking.NetworkPolicy) {
+func ClusterDNSEgressRule() networking.NetworkPolicyEgressRule {
 	dnsPorts := []networking.NetworkPolicyPort{
 		{Protocol: util.Pointer(core.ProtocolUDP), Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 53}},
 		{Protocol: util.Pointer(core.ProtocolTCP), Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 53}},
 	}
-	policy.Spec.Egress = append(policy.Spec.Egress, networking.NetworkPolicyEgressRule{
+	return networking.NetworkPolicyEgressRule{
 		Ports: dnsPorts,
 		To: []networking.NetworkPolicyPeer{
 			{
@@ -101,7 +120,37 @@ func AllowNetworkToClusterDNS(policy *networking.NetworkPolicy) {
 				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "coredns"}},
 			},
 		},
-	})
+	}
+}
+
+func AllowNetworkToClusterDNS(policy *networking.NetworkPolicy) {
+	policy.Spec.Egress = append(policy.Spec.Egress, ClusterDNSEgressRule())
+}
+
+func IM2EgressRule() networking.NetworkPolicyEgressRule {
+	peers := []networking.NetworkPolicyPeer{
+		{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "ucloud-im"}},
+		},
+	}
+	if ip := net.ParseIP(strings.TrimSpace(ProviderHostname)); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			peers = append(peers, networking.NetworkPolicyPeer{
+				IPBlock: &networking.IPBlock{CIDR: ip4.String() + "/32"},
+			})
+		} else {
+			peers = append(peers, networking.NetworkPolicyPeer{
+				IPBlock: &networking.IPBlock{CIDR: ip.String() + "/128"},
+			})
+		}
+	}
+	return networking.NetworkPolicyEgressRule{
+		To: peers,
+	}
+}
+
+func AllowNetworkToIM2(policy *networking.NetworkPolicy) {
+	policy.Spec.Egress = append(policy.Spec.Egress, IM2EgressRule())
 }
 
 func DenyNetworkToPublicInternet(policy *networking.NetworkPolicy) {

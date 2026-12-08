@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ var inferencePlaygroundSessions = struct {
 
 var InferencePlaygroundImageRead func(owner orcapi.ResourceOwner, path string) ([]byte, *util.HttpError)
 var InferencePlaygroundFileRead func(owner orcapi.ResourceOwner, path string) ([]byte, string, *util.HttpError)
+var InferencePlaygroundVideoOpen func(owner orcapi.ResourceOwner, path string) (*os.File, string, *util.HttpError)
 var InferencePlaygroundWsHandler func(conn *ws.Conn, lookupSession func(token string) (orcapi.ResourceOwner, bool))
 
 type inferencePlaygroundImageLink struct {
@@ -55,8 +57,18 @@ func InferencePlaygroundFileURL(owner orcapi.ResourceOwner, path string) string 
 	return inferencePlaygroundAssetURL(owner, path, "files")
 }
 
+func InferencePlaygroundVideoURL(owner orcapi.ResourceOwner, path string) string {
+	return inferencePlaygroundAssetURL(owner, path, "videos")
+}
+
 func inferencePlaygroundAssetURL(owner orcapi.ResourceOwner, path string, kind string) string {
 	now := time.Now()
+	ttl := 10 * time.Minute
+	reuseMargin := time.Minute
+	if kind == "videos" {
+		ttl = time.Hour
+		reuseMargin = 5 * time.Minute
+	}
 	token := ""
 	inferencePlaygroundImageLinks.Lock()
 	for key, link := range inferencePlaygroundImageLinks.Links {
@@ -64,14 +76,14 @@ func inferencePlaygroundAssetURL(owner orcapi.ResourceOwner, path string, kind s
 			delete(inferencePlaygroundImageLinks.Links, key)
 			continue
 		}
-		if token == "" && link.Owner == owner && link.Path == path && link.Kind == kind && link.ExpiresAt.Sub(now) > time.Minute {
+		if token == "" && link.Owner == owner && link.Path == path && link.Kind == kind && link.ExpiresAt.Sub(now) > reuseMargin {
 			token = key
 		}
 	}
 	if token == "" {
 		token = util.SecureToken()
 		inferencePlaygroundImageLinks.Links[token] = inferencePlaygroundImageLink{
-			Owner: owner, Path: path, Kind: kind, ExpiresAt: now.Add(10 * time.Minute),
+			Owner: owner, Path: path, Kind: kind, ExpiresAt: now.Add(ttl),
 		}
 	}
 	inferencePlaygroundImageLinks.Unlock()
@@ -87,10 +99,15 @@ func inferencePlaygroundServeFile(w http.ResponseWriter, r *http.Request) {
 	inferencePlaygroundServeAsset(w, r, "files")
 }
 
+func inferencePlaygroundServeVideo(w http.ResponseWriter, r *http.Request) {
+	inferencePlaygroundServeAsset(w, r, "videos")
+}
+
 func inferencePlaygroundServeAsset(w http.ResponseWriter, r *http.Request, kind string) {
 	w.Header().Set("Access-Control-Allow-Origin", cfg.Provider.Hosts.UCloudPublic.ToURL())
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Range")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
@@ -98,7 +115,7 @@ func inferencePlaygroundServeAsset(w http.ResponseWriter, r *http.Request, kind 
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -121,6 +138,26 @@ func inferencePlaygroundServeAsset(w http.ResponseWriter, r *http.Request, kind 
 			return
 		}
 		owner = session.Owner
+	}
+	if kind == "videos" {
+		if InferencePlaygroundVideoOpen == nil {
+			http.NotFound(w, r)
+			return
+		}
+		file, contentType, err := InferencePlaygroundVideoOpen(owner, path)
+		if err != nil {
+			http.Error(w, err.Why, err.StatusCode)
+			return
+		}
+		defer util.SilentClose(file)
+		info, statErr := file.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			http.Error(w, "video not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		http.ServeContent(w, r, filepath.Base(path), info.ModTime(), file)
+		return
 	}
 	if (kind == "images" && InferencePlaygroundImageRead == nil) || (kind == "files" && InferencePlaygroundFileRead == nil) {
 		http.NotFound(w, r)
@@ -149,6 +186,7 @@ func initInference() {
 		providerPath := fmt.Sprintf("/ucloud/%s/inference/playground", cfg.Provider.Id)
 		Mux.HandleFunc(providerPath+"/images", inferencePlaygroundServeImage)
 		Mux.HandleFunc(providerPath+"/files", inferencePlaygroundServeFile)
+		Mux.HandleFunc(providerPath+"/videos", inferencePlaygroundServeVideo)
 		upgrader := ws.Upgrader{
 			EnableCompression: true,
 			CheckOrigin:       func(r *http.Request) bool { return true },

@@ -3,7 +3,6 @@ import * as React from "react";
 import {useSearchParams} from "react-router-dom";
 
 import {callAPI} from "@/Authentication/DataHook";
-import {MainContainer} from "@/ui-components/MainContainer";
 import {Box, Button, Flex, Icon, Link, Text, TextArea} from "@/ui-components";
 import AppRoutes from "@/Routes";
 import {default as ReactModal} from "react-modal";
@@ -19,7 +18,7 @@ import {ProjectSwitcher} from "@/Project/ProjectSwitcher";
 import {useProjectId} from "@/Project/Api";
 import {usePage} from "@/Navigation/Redux";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
-import Tooltip from "@/ui-components/Tooltip";
+import Tooltip, {TooltipV2} from "@/ui-components/Tooltip";
 import {injectStyle, injectStyleSimple} from "@/Unstyled";
 import {RichSelect} from "@/ui-components/RichSelect";
 import {format, isToday} from "date-fns";
@@ -28,7 +27,7 @@ import {MarkdownDocument} from "@/ui-components/Markdown";
 import {CopyButton} from "@/ui-components/CopyButton";
 import {IconButton} from "@/ui-components/IconButton";
 import {ChunkedFileReader} from "@/Files/ChunkedFileReader";
-import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
+import {ResizableSidebar} from "@/ui-components/ResizableSidebar";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import {IconName} from "@/ui-components/Icon";
 import {inferenceThreadStore} from "./ThreadStore";
@@ -49,6 +48,7 @@ import {
     PlaygroundCompactionRecord,
     PlaygroundMessagePart,
     PlaygroundSendAttachment,
+    PlaygroundTask,
     PlaygroundThreadSummary,
 } from "./PlaygroundWire";
 
@@ -218,7 +218,7 @@ const TraceSummaryNumberClass = injectStyle("inference-trace-summary-number", k 
 
 const PlaygroundThemeClass = injectStyle("inference-playground-theme", k => `
     ${k} {
-        --playground-panel: #ffffff;
+        --playground-panel: var(--backgroundCard);
         --playground-surface: var(--backgroundDefault);
         --playground-surface-raised: var(--dialogToolbar);
         --playground-hover: var(--dialogToolbar);
@@ -229,6 +229,12 @@ const PlaygroundThemeClass = injectStyle("inference-playground-theme", k => `
         --playground-border: var(--borderColor);
         --playground-border-hover: var(--borderColorHover);
         --document-border: var(--playground-border);
+        --ws-surface: var(--playground-panel);
+        --ws-border: var(--playground-border);
+        --ws-hover: var(--rowHover);
+        --ws-active: var(--rowActive);
+        --ws-fg: var(--textPrimary);
+        --ws-fg-secondary: var(--textSecondary);
     }
 
     html.dark ${k} {
@@ -237,7 +243,7 @@ const PlaygroundThemeClass = injectStyle("inference-playground-theme", k => `
         --borderColor: #3d424a;
         --borderColorHover: #5a616c;
         --textSecondary: #b2b7bf;
-        --playground-panel: #22252a;
+        --playground-panel: #1e2024;
         --playground-surface: #121314;
         --playground-surface-raised: #2a2d32;
         --playground-hover: #30343a;
@@ -245,8 +251,12 @@ const PlaygroundThemeClass = injectStyle("inference-playground-theme", k => `
         --playground-user-bg: #383c43;
         --playground-user-text: #f3f5f7;
         --playground-logo-bg: #292c31;
-        --playground-border: #3f444c;
-        --playground-border-hover: #626975;
+        --playground-border: #333840;
+        --playground-border-hover: #525965;
+        --ws-surface: var(--playground-panel);
+        --ws-border: var(--playground-border);
+        --ws-hover: #272b31;
+        --ws-active: #30353d;
     }
 `);
 
@@ -254,44 +264,72 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
     ${k} {
         display: flex;
         flex-direction: column;
-        gap: 14px;
-        padding: 2px;
+        gap: 12px;
     }
 
     ${k} .inference-workbench-group {
         display: flex;
         flex-direction: column;
-        gap: 5px;
+        gap: 3px;
     }
 
     ${k} .inference-workbench-heading {
         display: flex;
         align-items: center;
-        gap: 6px;
-        height: 26px;
-        padding: 0 2px;
+        gap: 2px;
+        height: 28px;
+        padding: 0 4px;
         border-radius: 6px;
         color: var(--textSecondary);
     }
 
     ${k} .inference-workbench-heading:hover {
-        background: var(--rowHover);
+        background: var(--ws-hover, var(--rowHover));
     }
 
     ${k} .inference-workbench-group[data-active="true"] .inference-workbench-heading {
         color: var(--textPrimary);
     }
 
-    ${k} .inference-workbench-icon {
+    ${k} .inference-workbench-leading {
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: inherit;
+        opacity: 0.85;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
         flex: none;
-        opacity: 0.8;
+    }
+
+    ${k} .inference-workbench-leading:hover {
+        background: var(--ws-active, var(--borderColorHover));
+        color: var(--textPrimary);
+        opacity: 1;
+    }
+
+    ${k} .inference-workbench-leading .icon-hover {
+        display: none;
+    }
+
+    ${k} .inference-workbench-heading:hover .inference-workbench-leading .icon-default {
+        display: none;
+    }
+
+    ${k} .inference-workbench-heading:hover .inference-workbench-leading .icon-hover {
+        display: inline-flex;
     }
 
     ${k} .inference-workbench-title-btn {
         flex: 1;
         min-width: 0;
         height: 100%;
-        padding: 0 4px 0 0;
+        padding: 0 4px;
         border: 0;
         background: transparent;
         color: inherit;
@@ -327,10 +365,10 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
     }
 
     ${k} .inference-workbench-empty {
-        padding: 2px 8px 4px 18px;
+        padding: 2px 8px 4px 24px;
         font-size: 12px;
         color: var(--textSecondary);
-        opacity: 0.75;
+        opacity: 0.72;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -345,21 +383,26 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
         border-radius: 4px;
         background: transparent;
         color: var(--textSecondary);
+        opacity: 0.65;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
     }
 
+    ${k} .inference-workbench-heading:hover .inference-workbench-add {
+        opacity: 1;
+    }
+
     ${k} .inference-workbench-add:hover {
-        background: var(--borderColorHover);
+        background: var(--ws-active, var(--borderColorHover));
         color: var(--textPrimary);
     }
 
     ${k} .inference-thread-tabs {
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 3px;
     }
 
     ${k} .inference-thread-row {
@@ -381,21 +424,13 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
     }
 
     ${k} .inference-thread-row:hover {
-        background: var(--rowHover);
+        background: var(--ws-hover, var(--rowHover));
         color: var(--textPrimary);
     }
 
     ${k} .inference-thread-row[data-active="true"] {
-        background: var(--rowActive);
+        background: var(--ws-active, var(--rowActive));
         color: var(--textPrimary);
-    }
-
-    html.dark ${k} .inference-thread-row:hover {
-        background: #15181c;
-    }
-
-    html.dark ${k} .inference-thread-row[data-active="true"] {
-        background: #1a1e23;
     }
 `);
 
@@ -408,6 +443,7 @@ const PlaygroundImageOpenContext = React.createContext<(part: ChatMessagePart) =
 const PlaygroundThreadImagesContext = React.createContext<Map<string, ChatMessagePart>>(new Map());
 const PlaygroundTranscriptionAvailableContext = React.createContext(false);
 const PlaygroundTranscriptionCapabilitiesContext = React.createContext<string[]>([]);
+const PlaygroundOpenThreadContext = React.createContext<((threadId: string) => void) | null>(null);
 
 const playgroundImageModalStyle: ReactModal.Styles = {
     content: {
@@ -466,6 +502,14 @@ function PlaygroundChatComposer({
                 setLocalDraft(store.getDraft(currentThreadId));
             }
         }, [currentThreadId, store]);
+        const composerRef = React.useRef<HTMLInputElement | null>(null);
+        const composerFocusSeq = state.composerFocusSeq;
+        const lastFocusSeqRef = React.useRef(composerFocusSeq);
+        React.useEffect(() => {
+            if (composerFocusSeq === lastFocusSeqRef.current) return;
+            lastFocusSeqRef.current = composerFocusSeq;
+            composerRef.current?.focus();
+        }, [composerFocusSeq]);
         const value = localDraft;
         const setValue = React.useCallback((next: string) => {
             setLocalDraft(next);
@@ -708,6 +752,7 @@ function PlaygroundChatComposer({
                     rows={rows}
                     placeholder={placeholder}
                     value={value}
+                    inputRef={composerRef}
                     onChange={(ev) => {
                         setValue(ev.currentTarget.value);
                     }}
@@ -869,81 +914,454 @@ type ChatMessageViewModel = {
     hidden: boolean;
 };
 
+const PLAYGROUND_SIDEBAR_WIDTH_KEY = "ucloud.inference.sidebarWidth";
+const PLAYGROUND_SIDEBAR_DEFAULT_WIDTH = 280;
+const PLAYGROUND_SIDEBAR_MIN_WIDTH = 220;
+const PLAYGROUND_SIDEBAR_MAX_WIDTH = 480;
+
+function readSavedSidebarWidth(): number {
+    try {
+        const raw = window.localStorage.getItem(PLAYGROUND_SIDEBAR_WIDTH_KEY);
+        if (!raw) return PLAYGROUND_SIDEBAR_DEFAULT_WIDTH;
+        const parsed = Number(raw);
+        if (!Number.isFinite(parsed)) return PLAYGROUND_SIDEBAR_DEFAULT_WIDTH;
+        return Math.max(PLAYGROUND_SIDEBAR_MIN_WIDTH, Math.min(PLAYGROUND_SIDEBAR_MAX_WIDTH, Math.round(parsed)));
+    } catch {
+        return PLAYGROUND_SIDEBAR_DEFAULT_WIDTH;
+    }
+}
+
 const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k => `
-    ${k} .playground-body {
+    ${k} {
+        --sidebar-gap: 14px;
         display: flex;
         flex-direction: row;
-        gap: 32px;
-        align-self: stretch;
         width: 100%;
+        height: 100vh;
         min-height: 0;
-        height: calc(100vh - 115px);
+        padding: 8px;
+        gap: var(--sidebar-gap);
+        box-sizing: border-box;
+        background: var(--backgroundDefault);
+        color: var(--textPrimary);
     }
 
     ${k} .playground-main {
-        flex: 1;
+        position: relative;
+        flex: 1 1 auto;
         min-width: 0;
         min-height: 0;
         overflow: hidden;
         display: flex;
         flex-direction: column;
-        gap: 16px;
-        padding: 16px;
-        border-radius: 18px;
-        border: 1px solid var(--borderColor);
-        background: var(--playground-panel, transparent);
     }
 
-    ${k} .playground-sidebar {
-        width: 320px;
+    ${k} .playground-reconnecting-pill {
+        position: absolute;
+        top: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 10;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--playground-border);
+        background: var(--playground-panel);
+        box-shadow: var(--defaultShadow);
+    }
+
+    ${k} .playground-conversation-header {
         flex-shrink: 0;
-        min-height: 0;
+        width: 100%;
+        height: 44px;
+        padding: 1px 24px 0 24px;
+        box-sizing: border-box;
+    }
+
+    ${k} .playground-conversation-header-inner {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 100%;
+        min-width: 0;
+        border-bottom: 1px solid var(--playground-border);
+    }
+
+    ${k} .playground-conversation-title {
+        min-width: 0;
         overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--textPrimary);
+    }
+
+    ${k} .playground-subagent-back-btn {
+        height: 26px;
+        padding: 0 8px;
+        border: 1px solid var(--playground-border);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textPrimary);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        flex: none;
+        transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    ${k} .playground-subagent-back-btn:hover {
+        background: var(--playground-hover);
+        border-color: var(--playground-border-hover);
+    }
+
+    ${k} .playground-subagent-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        background: var(--playground-hover);
+        color: var(--textSecondary);
+        font-size: 11px;
+        font-weight: 600;
+        flex: none;
+    }
+
+    ${k} .playground-subagent-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        border: 1px solid var(--playground-border);
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--textSecondary);
+        flex: none;
+    }
+
+    ${k} .playground-subagent-status[data-status="awaiting_approval"] {
+        border-color: var(--warningMain);
+        color: var(--warningMain);
+    }
+
+    ${k} .playground-subagent-status[data-status="failed"] {
+        border-color: var(--errorMain);
+        color: var(--errorMain);
+    }
+
+    ${k} .playground-subagent-interrupt-btn {
+        height: 26px;
+        padding: 0 8px;
+        border: 1px solid var(--playground-border);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--errorMain);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        flex: none;
+    }
+
+    ${k} .playground-subagent-interrupt-btn:hover {
+        background: var(--playground-hover);
+        border-color: var(--errorMain);
+    }
+
+    ${k} .playground-subagent-composer-notice {
+        width: 100%;
+        padding: 14px 16px;
+        border: 1px solid var(--playground-border);
+        border-radius: 16px;
+        background: var(--playground-surface);
+        color: var(--textSecondary);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        box-sizing: border-box;
+    }
+
+    ${k} .playground-conversation-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        scrollbar-gutter: stable both-edges;
+        padding: 16px 24px;
+        box-sizing: border-box;
         display: flex;
         flex-direction: column;
-        gap: 16px;
-        border-radius: 16px;
-        padding: 16px;
-        border: 1px solid var(--borderColor);
-        background: var(--playground-panel, transparent);
     }
 
-    ${k} .playground-sidebar-header,
-    ${k} .playground-sidebar-footer {
+    ${k} .playground-conversation-column {
+        width: 100%;
+        max-width: 920px;
+        margin: 0 auto;
+        box-sizing: border-box;
+    }
+
+    ${k} .playground-conversation-scroll > .playground-conversation-column {
+        flex: 1 0 auto;
+        display: flex;
+        flex-direction: column;
+    }
+
+    ${k} .playground-empty-state {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        border: 1px dashed var(--playground-border);
+        border-radius: 8px;
+        color: var(--textSecondary);
+        text-align: center;
+        padding: 24px;
+        box-sizing: border-box;
+    }
+
+    ${k} .playground-empty-state h3 {
+        margin: 0;
+        color: var(--textPrimary);
+        font-size: 16px;
+    }
+
+    ${k} .playground-empty-state p {
+        margin: 0;
+        max-width: 420px;
+        font-size: 13px;
+        line-height: 1.5;
+    }
+
+    ${k} .playground-composer-outer {
         flex-shrink: 0;
+        width: 100%;
+        padding: 0 24px 10px 24px;
+        box-sizing: border-box;
     }
 
-    ${k} .playground-thread-header {
+    ${k} .playground-sidebar .vsidebar-header {
+        height: 43px;
+        padding: 5px 8px;
+        box-sizing: border-box;
+    }
+
+    ${k} .playground-sidebar .vsidebar-scroll {
+        padding: 12px 10px;
+    }
+
+    ${k} .playground-sidebar .vsidebar-footer {
+        padding: 10px 14px;
+    }
+
+    ${k} .playground-sidebar-header-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1;
+        min-width: 0;
+    }
+
+    ${k} .playground-sidebar-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex: none;
+    }
+
+    ${k} .playground-sidebar-header-btn {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textSecondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: none;
+        transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    ${k} .playground-sidebar-header-btn:hover:not(:disabled) {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+
+    ${k} .playground-sidebar-header-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+
+    ${k} .playground-sidebar-footer-inner {
+        position: relative;
+        width: 100%;
         display: flex;
         flex-direction: column;
         gap: 10px;
-        padding-top: 8px;
+        box-sizing: border-box;
     }
 
-    ${k} .playground-thread-actions {
+    ${k} .playground-tasks-anchor {
+        position: relative;
+        width: 100%;
+    }
+
+    ${k} .playground-tasks-trigger {
+        width: 100%;
+        padding: 4px 6px;
+        margin: -4px -6px;
+        width: calc(100% + 12px);
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textSecondary);
         display: flex;
         flex-direction: column;
-        align-items: stretch;
+        gap: 2px;
+        text-align: left;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        box-sizing: border-box;
+        transition: background-color 120ms ease;
+    }
+
+    ${k} .playground-tasks-trigger:hover,
+    ${k} .playground-tasks-trigger[data-open="true"] {
+        background: var(--ws-hover, var(--rowHover));
+    }
+
+    ${k} .playground-tasks-trigger-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-weight: bold;
+    }
+
+    ${k} .playground-tasks-trigger-counts {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         gap: 8px;
     }
 
-    ${k} .playground-sidebar-footer {
+    ${k} .playground-tasks-popover {
+        position: absolute;
+        bottom: calc(100% + 10px);
+        right: 0;
+        width: min(340px, calc(100vw - 24px));
+        max-height: min(420px, 60vh);
         display: flex;
-        gap: 16px;
         flex-direction: column;
+        border-radius: 10px;
+        border: 1px solid var(--playground-border);
+        background: var(--playground-panel);
+        box-shadow: var(--defaultShadow);
+        z-index: 40;
+        overflow: hidden;
     }
 
-    ${k} .playground-sidebar-body {
-        min-height: 0;
+    ${k} .playground-tasks-popover-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--playground-border);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--textPrimary);
+    }
+
+    ${k} .playground-tasks-list {
         overflow-y: auto;
+        padding: 6px;
         display: flex;
         flex-direction: column;
-        flex-grow: 1;
-        gap: 16px;
+        gap: 4px;
     }
 
-    ${k} .playground-body {
-        margin-top: 16px;
+    ${k} .playground-task-item {
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    ${k} .playground-task-item:hover {
+        background: var(--ws-hover, var(--rowHover));
+    }
+
+    ${k} .playground-task-item[data-active="true"] {
+        background: var(--ws-active, var(--rowActive));
+        border-color: var(--playground-border);
+    }
+
+    ${k} .playground-task-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 8px;
+    }
+
+    ${k} .playground-task-main {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        padding: 0;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font: inherit;
+    }
+
+    ${k} .playground-task-stop {
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--textSecondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: none;
+    }
+
+    ${k} .playground-task-stop:hover {
+        background: var(--playground-hover);
+        color: var(--errorMain);
+    }
+
+    ${k} .playground-task-details {
+        padding: 0 8px 8px 30px;
+        font-size: 11px;
+        color: var(--textSecondary);
+        word-break: break-word;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
     }
 
     ${k} .threads-popover-toggle {
@@ -951,21 +1369,20 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
     }
 
     @media (max-width: 900px) {
-        ${k} .playground-body {
-            height: auto;
-            flex-direction: column;
-        }
-
-        ${k} .playground-main {
-            min-height: 62vh;
-        }
-
-        ${k} .playground-body {
-            height: calc(100vh - 116px);
-        }
-
         ${k} {
-            --popOverWidth: min(400px, 100vw - var(--sidebarWidth) - 42px);
+            --popOverWidth: min(360px, 100vw - var(--sidebarWidth, 0px) - 42px);
+        }
+
+        ${k} .playground-conversation-header {
+            padding: 1px 12px 0 12px;
+        }
+
+        ${k} .playground-conversation-scroll {
+            padding: 12px 12px;
+        }
+
+        ${k} .playground-composer-outer {
+            padding: 0 12px 8px 12px;
         }
 
         ${k} .threads-popover-toggle {
@@ -978,14 +1395,15 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
             height: 42px;
             border-top-left-radius: 12px;
             border-bottom-left-radius: 12px;
-            background: var(--backgroundDefault);
-            border: 1px solid var(--borderColor);
+            background: var(--playground-panel);
+            border: 1px solid var(--playground-border);
             padding-left: 8px;
             padding-top: 6px;
+            z-index: 30;
             transition: right 0.25s cubic-bezier(0.5,1,0.5,1);
         }
 
-        ${k} .threads-popover-toggle[data-open=true] {
+        ${k} .threads-popover-toggle[data-open="true"] {
             right: calc(var(--popOverWidth) - 1px);
             border-right: 0;
         }
@@ -994,41 +1412,25 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
             position: fixed;
             top: 0;
             right: calc(0px - var(--popOverWidth));
-            width: var(--popOverWidth);
+            width: var(--popOverWidth) !important;
             height: 100%;
-            border-top-right-radius: 0;
-            border-bottom-right-radius: 0;
+            z-index: 29;
+            border-radius: 8px 0 0 8px;
             transition: right 0.25s cubic-bezier(0.5,1,0.5,1);
         }
 
-        ${k} .playground-sidebar[data-open=true] {
+        ${k} .playground-sidebar[data-open="true"] {
             right: 0;
+        }
+
+        ${k} .playground-sidebar .vsidebar-resize-handle {
+            display: none;
         }
     }
 
     @media (max-width: 500px) {
         ${k} {
-            margin: -16px;
-            height: 100vh;
-        }
-
-        ${k} > div {
-            border-radius: 0;
-            height: 100%;
-        }
-
-        ${k} > div > div {
-            height: 100%;
-        }
-
-        ${k} div.playground-main {
-            border: none;
-            padding: 0;
-            padding-bottom: 1px;
-        }
-
-        ${k} .playground-body {
-            height: calc(100vh - 76px);
+            padding: 4px;
         }
 
         ${k} .playground-main .${ComposerActionButtonHoverClass} > div {
@@ -1406,6 +1808,57 @@ function playgroundImageKey(part: ChatMessagePart): string {
 }
 
 const PlaygroundMarkdownImagePrefix = "#ucloud-image:";
+const PlaygroundMarkdownVideoPrefix = "#ucloud-video:";
+
+function playgroundIsVideoPath(path: string): boolean {
+    const lower = path.toLowerCase();
+    return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov") || lower.endsWith(".ogv");
+}
+
+function playgroundIsVideoPart(part: ChatMessagePart): boolean {
+    return part.imagePath !== "" && (part.workspaceMimeType.startsWith("video/") || playgroundIsVideoPath(part.imagePath));
+}
+
+function PlaygroundVideoPart({part, inline = false}: {
+    part: ChatMessagePart;
+    inline?: boolean;
+}): React.ReactNode {
+    const [failed, setFailed] = React.useState(false);
+    React.useEffect(() => {
+        setFailed(false);
+    }, [part.url]);
+    const content = failed ? (
+        <span role="status">Video unavailable. The file may have been deleted or the link expired.</span>
+    ) : part.url ? (
+        <video
+            src={part.url}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={part.fileName || "Video"}
+            onError={() => setFailed(true)}
+            style={{
+                display: "block",
+                width: "100%",
+                maxWidth: inline ? 640 : 480,
+                maxHeight: 480,
+                borderRadius: 8,
+                background: "#000",
+                border: "1px solid var(--playground-border, var(--borderColor))",
+            }}
+        />
+    ) : (
+        <UcxSpinner size={24}/>
+    );
+    if (inline) {
+        return <span style={{display: "block", minWidth: 0, maxWidth: "100%", margin: "8px 0"}}>{content}</span>;
+    }
+    return (
+        <figure style={{margin: 0, width: "min(480px, 100%)", maxWidth: "100%"}}>
+            {content}
+        </figure>
+    );
+}
 
 function playgroundEmptyMessagePart(overrides: Partial<ChatMessagePart> & {kind: ChatMessagePart["kind"]}): ChatMessagePart {
     return {
@@ -1443,27 +1896,45 @@ function playgroundMarkdownImagePart(imagePath: string, alt: string): ChatMessag
     });
 }
 
+function playgroundMarkdownVideoPart(videoPath: string, alt: string): ChatMessagePart {
+    return playgroundEmptyMessagePart({
+        kind: "workspace_file",
+        imagePath: videoPath,
+        fileName: alt || "Video",
+    });
+}
+
 function PlaygroundMarkdownImage({src, alt, parts}: {
     src: string;
     alt: string;
     parts: ChatMessagePart[];
 }): React.ReactNode {
-    const threadImagesByPath = React.useContext(PlaygroundThreadImagesContext);
+    const threadMediaByPath = React.useContext(PlaygroundThreadImagesContext);
+    if (src.startsWith(PlaygroundMarkdownVideoPrefix)) {
+        const videoPath = src.slice(PlaygroundMarkdownVideoPrefix.length);
+        if (videoPath === "") return null;
+        const part = parts.find(candidate =>
+            candidate.imagePath === videoPath &&
+            candidate.kind === "workspace_file"
+        ) ?? threadMediaByPath.get(videoPath);
+        return <PlaygroundVideoPart part={part ?? playgroundMarkdownVideoPart(videoPath, alt)} inline/>;
+    }
     if (!src.startsWith(PlaygroundMarkdownImagePrefix)) return null;
     const imagePath = src.slice(PlaygroundMarkdownImagePrefix.length);
     if (imagePath === "") return null;
     const part = parts.find(candidate =>
         candidate.imagePath === imagePath &&
         (candidate.kind === "image" || candidate.kind === "workspace_file")
-    ) ?? threadImagesByPath.get(imagePath);
+    ) ?? threadMediaByPath.get(imagePath);
     return <PlaygroundImagePart part={part ?? playgroundMarkdownImagePart(imagePath, alt)} inline/>;
 }
 
 function playgroundMarkdownImagePaths(parts: ChatMessagePart[]): Set<string> {
     const paths = new Set<string>();
     for (const part of parts) {
-        if (part.kind !== "text" || !part.text.includes(PlaygroundMarkdownImagePrefix)) continue;
-        for (const match of part.text.matchAll(/!\[[^\]]*\]\(\s*<?#ucloud-image:([^)>\s]+)>?\s*\)/g)) {
+        if (part.kind !== "text") continue;
+        if (!part.text.includes(PlaygroundMarkdownImagePrefix) && !part.text.includes(PlaygroundMarkdownVideoPrefix)) continue;
+        for (const match of part.text.matchAll(/!\[[^\]]*\]\(\s*<?#ucloud-(?:image|video):([^)>\s]+)>?\s*\)/g)) {
             if (match[1]) paths.add(match[1]);
         }
     }
@@ -1483,7 +1954,12 @@ function PlaygroundAttachmentGallery({parts}: {parts: ChatMessagePart[]}): React
             marginTop: 8,
         }}
     >
-        {parts.map((part, index) => part.imagePath !== ""
+        {parts.map((part, index) => playgroundIsVideoPart(part)
+            ? <PlaygroundVideoPart
+                key={part.imagePath || index}
+                part={part}
+            />
+            : part.imagePath !== ""
             ? <PlaygroundImagePart
                 key={part.imagePath || index}
                 part={part}
@@ -1843,7 +2319,7 @@ const StreamingMarkdownPart = React.memo(function StreamingMarkdownPart({text, s
     return <MarkdownDocument text={stableText} image={image}/>;
 }, (prev, next) => {
     if (prev.text !== next.text || prev.streaming !== next.streaming) return false;
-    if (!next.text.includes(PlaygroundMarkdownImagePrefix)) return true;
+    if (!next.text.includes(PlaygroundMarkdownImagePrefix) && !next.text.includes(PlaygroundMarkdownVideoPrefix)) return true;
     return prev.parts === next.parts;
 });
 
@@ -1864,6 +2340,8 @@ const ToolDisplayNames: Record<string, string> = {
     request_folder_mount: "Requesting folder mount",
     request_extend_time: "Requesting time extension",
     attach_job_file: "Attaching job file",
+    spawn_subagent: "Spawning sub-agent",
+    subagent: "Managing sub-agents",
     workbench_start: "Starting workbench job",
 };
 
@@ -1884,6 +2362,8 @@ const ToolIcons: Record<string, IconName> = {
     request_folder_mount: "heroFolderPlus",
     request_extend_time: "heroClock",
     attach_job_file: "heroDocumentArrowDown",
+    spawn_subagent: "heroCpuChip",
+    subagent: "heroQueueList",
     workbench_start: "heroServer",
 };
 
@@ -1986,8 +2466,7 @@ function TraceGroup({parts, streaming, waitingForResponse}: {
     const indexed = parts.map((part, index) => ({part, index}));
     const toolRunning = parts.some(part => tracePartRunning(part, streaming));
     const showSpinner = toolRunning || waitingForResponse;
-    const errors = indexed.filter(({part}) => !tracePartRunning(part, streaming) && part.status === "error");
-    const rows = expanded ? indexed : errors;
+    const rows = expanded ? indexed : [];
     const headerStyle: React.CSSProperties = {
         display: "flex",
         alignItems: "center",
@@ -2157,6 +2636,8 @@ function traceSummaryClause(name: string, count: number): string {
         case "glob": return count === 1 ? "searched for files" : `searched for files ${formatNumber(count)} times`;
         case "grep": return count === 1 ? "searched file contents" : `searched file contents ${formatNumber(count)} times`;
         case "process": return `managed ${traceSummaryCount(count, "process", "processes")}`;
+        case "spawn_subagent": return `spawned ${traceSummaryCount(count, "sub-agent")}`;
+        case "subagent": return `checked ${traceSummaryCount(count, "sub-agent")}`;
         case "attach_job_file": return `attached ${traceSummaryCount(count, "file")}`;
         case "workbench_start": return "started the workbench job";
         case "web_fetch": return `fetched ${traceSummaryCount(count, "page")}`;
@@ -2184,6 +2665,8 @@ function TraceRow({part, kind, streaming, isLast}: {
     const error = part.status === "error";
     const running = tracePartRunning(part, streaming);
     const [open, setOpen] = React.useState(false);
+    const openThread = React.useContext(PlaygroundOpenThreadContext);
+    const subagentThreadId = kind === "tool" ? traceSubagentThreadId(part) : "";
     const title = tracePartTitle(part, streaming);
     const icon = error ? "heroExclamationTriangle" : kind === "thinking" ? "heroSparkles" : toolIcon(part.toolName || part.summary);
     const body = (part.body || part.text).trim();
@@ -2212,38 +2695,67 @@ function TraceRow({part, kind, streaming, isLast}: {
             </span>
         </div>
         <div style={{minWidth: 0, paddingBottom: 8}}>
-            <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => setOpen(value => !value)}
-                className={TraceRowClass}
-                style={{
-                    width: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "2px 4px",
-                    marginLeft: -4,
-                    border: 0,
-                    background: "transparent",
-                    color: "inherit",
-                    cursor: "pointer",
-                    textAlign: "left",
-                }}
-            >
-                <span style={{
-                    fontWeight: 500,
-                    fontSize: 13,
-                    minWidth: 0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                }}>
-                    {title}
-                </span>
-                <span style={{flex: 1}}/>
-                <Icon name={open ? "heroChevronDown" : "heroChevronRight"} size={14}/>
-            </button>
+            <div style={{display: "flex", alignItems: "center", gap: 2}}>
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpen(value => !value)}
+                    className={TraceRowClass}
+                    style={{
+                        flex: 1,
+                        minWidth: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "2px 4px",
+                        marginLeft: -4,
+                        border: 0,
+                        background: "transparent",
+                        color: "inherit",
+                        cursor: "pointer",
+                        textAlign: "left",
+                    }}
+                >
+                    <span style={{
+                        fontWeight: 500,
+                        fontSize: 13,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                    }}>
+                        {title}
+                    </span>
+                    <span style={{flex: 1}}/>
+                    <Icon name={open ? "heroChevronDown" : "heroChevronRight"} size={14}/>
+                </button>
+                {subagentThreadId !== "" && openThread ? (
+                    <TooltipV2 tooltip="Open sub-agent">
+                        <button
+                            type="button"
+                            aria-label="Open sub-agent"
+                            className={TraceRowClass}
+                            onClick={ev => {
+                                ev.stopPropagation();
+                                openThread(subagentThreadId);
+                            }}
+                            style={{
+                                flex: "none",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                padding: 4,
+                                border: 0,
+                                background: "transparent",
+                                color: "var(--textSecondary)",
+                                cursor: "pointer",
+                            }}
+                        >
+                            <Icon name="heroArrowUpRight" size={14}/>
+                        </button>
+                    </TooltipV2>
+                ) : null}
+            </div>
             {open ? (
                 <div style={{
                     padding: "6px 0 4px",
@@ -2289,6 +2801,8 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
             case "glob": return "Failed to find files";
             case "grep": return "Failed to search files";
             case "process": return "Process command failed";
+            case "spawn_subagent": return "Failed to spawn sub-agent";
+            case "subagent": return "Sub-agent request failed";
             case "web_fetch": return "Failed to fetch web page";
             case "propose_workbench": return "Workbench proposal failed";
             case "attach_job_file": return "Failed to attach job file";
@@ -2311,6 +2825,8 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
             case "glob": return "Finding files";
             case "grep": return "Searching files";
             case "process": return "Managing process";
+            case "spawn_subagent": return "Spawning sub-agent";
+            case "subagent": return "Waiting on sub-agent";
             case "web_fetch": return "Fetching web page";
             case "propose_workbench": return "Proposing workbench";
             case "attach_job_file": return "Attaching job file";
@@ -2332,6 +2848,8 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
         case "glob": return "Found files";
         case "grep": return "Searched files";
         case "process": return "Managed process";
+        case "spawn_subagent": return "Spawned sub-agent";
+        case "subagent": return "Checked sub-agent";
         case "web_fetch": return "Fetched web page";
         case "propose_workbench": return "Proposed workbench";
         case "attach_job_file": return "Attached job file";
@@ -2621,6 +3139,15 @@ function toolResult(body: string): string {
     return "";
 }
 
+function traceSubagentThreadId(part: ChatMessagePart): string {
+    const name = (part.toolName || part.summary || "").trim();
+    if (name !== "spawn_subagent" && name !== "subagent") return "";
+    const body = (part.body || part.text).trim();
+    const fromResult = toolText(toolOutput(body).value, "subagent_id");
+    if (fromResult !== "") return fromResult;
+    return toolText(toolArguments(part), "subagent_id");
+}
+
 function toolIcon(name: string): IconName {
     return ToolIcons[name.trim()] ?? "heroCodeBracket";
 }
@@ -2826,12 +3353,21 @@ function ThreadListNode({
         Operation<ThreadListItem>[]
     >([]);
     const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(() => new Set());
+    const [nowMs, setNowMs] = React.useState(() => Date.now());
     const openOperationsRef = React.useRef<(left: number, top: number) => void>(doNothing);
     const threads = state.threads;
-    const currentThreadId = state.activeThreadId;
+    const currentThreadId = state.activeThread?.parentThreadId || state.activeThreadId;
     const loadingThreadIds = state.loadingThreadIds;
     const workbenches = state.workbenches;
     const workspace = state.activeThread?.workspace ?? emptyWorkspaceStatus(state.catalog?.providerId ?? "", state.draftWorkbenchId);
+    const hasRunningWorkbench = workbenches.some(wb => wb.jobState === "RUNNING" && wb.jobExpiresAtMs > 0);
+
+    React.useEffect(() => {
+        if (!hasRunningWorkbench) return;
+        setNowMs(Date.now());
+        const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+        return () => window.clearInterval(timer);
+    }, [hasRunningWorkbench]);
 
     const threadOperations = React.useCallback(
         (thread: ThreadListItem): Operation<ThreadListItem>[] => [
@@ -2946,10 +3482,17 @@ function ThreadListNode({
                 const title = group.workbench?.name || (group.workbenchId === "" ? "Chats" : "Workbench");
                 const folderPath = group.workbench?.folderPath ?? "";
                 const newThreadLabel = group.workbenchId === "" ? "New chat" : `New thread in ${title}`;
-                const showTimeWarning = active && group.workbenchId !== "" &&
-                    workspace.state === "RUNNING" &&
-                    workspace.timeRemainingSeconds > 0 &&
-                    workspace.timeRemainingSeconds < 3600;
+                const workbenchRemainingSeconds = (() => {
+                    if (group.workbenchId === "") return 0;
+                    if (group.workbench?.jobState === "RUNNING" && group.workbench.jobExpiresAtMs > nowMs) {
+                        return Math.ceil((group.workbench.jobExpiresAtMs - nowMs) / 1000);
+                    }
+                    if (active && workspace.workbenchId === group.workbenchId && workspace.state === "RUNNING" && workspace.timeRemainingSeconds > 0) {
+                        return workspace.timeRemainingSeconds;
+                    }
+                    return 0;
+                })();
+                const showTimeWarning = workbenchRemainingSeconds > 0 && workbenchRemainingSeconds < 3600;
 
                 return (
                     <div
@@ -2958,7 +3501,26 @@ function ThreadListNode({
                         data-active={active}
                     >
                         <div className="inference-workbench-heading" title={folderPath}>
-                            {group.workbenchId === "" ? <Icon className="inference-workbench-icon" name="heroChatBubbleLeftRight" size={13}/> : null}
+                            <button
+                                type="button"
+                                className="inference-workbench-leading"
+                                aria-expanded={!collapsed}
+                                onClick={() => toggleGroup(group.workbenchId)}
+                                title={collapsed ? `Expand ${title}` : `Collapse ${title}`}
+                            >
+                                {collapsed ? (
+                                    <Icon name="heroChevronRight" size={12}/>
+                                ) : (
+                                    <>
+                                        <span className="icon-default">
+                                            <Icon name={group.workbenchId === "" ? "heroChatBubbleLeftRight" : "heroFolderOpen"} size={13}/>
+                                        </span>
+                                        <span className="icon-hover">
+                                            <Icon name="heroChevronDown" size={12}/>
+                                        </span>
+                                    </>
+                                )}
+                            </button>
                             <button
                                 type="button"
                                 className="inference-workbench-title-btn"
@@ -2969,7 +3531,7 @@ function ThreadListNode({
                                 <span className="inference-workbench-title">{title}</span>
                                 {showTimeWarning ? <span className="inference-workbench-time" title="Less than an hour remaining">
                                     <Icon name="heroExclamationTriangle" size={11}/>
-                                    {formatRemainingTime(workspace.timeRemainingSeconds)}
+                                    {formatRemainingTime(workbenchRemainingSeconds)}
                                 </span> : null}
                             </button>
                             {group.workbenchId !== "" ? <WorkspaceSwitcher
@@ -3030,7 +3592,7 @@ function ThreadListNode({
                                                     flex: 1,
                                                     minWidth: 0,
                                                     border: 0,
-                                                    padding: "0 6px 0 18px",
+                                                    padding: "0 6px 0 24px",
                                                     textAlign: "left",
                                                     cursor: "pointer",
                                                     background: "transparent",
@@ -3108,45 +3670,36 @@ function PlaygroundFrame({onOpenThread}: {onOpenThread: (threadId: string) => vo
         ? "Storage resources are required to use the AI platform"
         : connection.noAllocation ? "You need to apply for resources before you can use the chat" : "";
 
+    React.useEffect(() => {
+        const previousOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        return () => {
+            document.body.style.overflow = previousOverflow;
+        };
+    }, []);
+
     return (
-        <MainContainer
-            main={
-                <div className={`${PlaygroundThemeClass} ${PlaygroundWorkspaceClass}`} style={{display: "flex", flexDirection: "column", gap: 8, minHeight: 0}}>
-                    <TabbedCard
-                        style={{flex: 1, minHeight: 0, overflow: "hidden"}}
-                        rightControls={<>
-                            {connection.showReconnecting ? (
-                                <Flex style={{alignItems: "center", marginRight: 16}}>
-                                    <ConnectionStatusIndicator connected={false} text="Reconnecting..."/>
-                                </Flex>
-                            ) : null}
-                            <ProjectSwitcher/>
-                        </>}
-                    >
-                        <TabbedCardTab name="Chat" icon="heroChatBubbleLeftRight">
-                            <PlaygroundWorkspace
-                                connected={connected}
-                                connectionStatus={connectionStatus}
-                                disabledReason={disabledReason}
-                                disabledReasonIsStorage={connection.noStorage}
-                                onOpenThread={onOpenThread}
-                            />
-                        </TabbedCardTab>
-                    </TabbedCard>
-                </div>
-            }
+        <PlaygroundWorkspace
+            connected={connected}
+            showReconnecting={connection.showReconnecting}
+            connectionStatus={connectionStatus}
+            disabledReason={disabledReason}
+            disabledReasonIsStorage={connection.noStorage}
+            onOpenThread={onOpenThread}
         />
     );
 }
 
 function PlaygroundWorkspace({
     connected,
+    showReconnecting = false,
     connectionStatus,
     disabledReason = "",
     disabledReasonIsStorage = false,
     onOpenThread,
 }: {
     connected: boolean;
+    showReconnecting?: boolean;
     connectionStatus: string;
     disabledReason?: string;
     disabledReasonIsStorage?: boolean;
@@ -3155,7 +3708,23 @@ function PlaygroundWorkspace({
     const store = usePlaygroundStore();
     const client = store.getClient();
     const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
+    const activeWorkbenchId = usePlaygroundSelector(s =>
+        s.activeThread?.workbenchId ||
+        s.threads.find(t => t.id === s.activeThreadId)?.workbenchId ||
+        s.draftWorkbenchId ||
+        ""
+    );
     const [showThreads, setShowThreads] = React.useState(false);
+    const [sidebarWidth, setSidebarWidth] = React.useState<number>(() => readSavedSidebarWidth());
+    const workspaceRef = React.useRef<HTMLDivElement | null>(null);
+
+    const handleResizeSidebar = React.useCallback((nextWidth: number) => {
+        setSidebarWidth(nextWidth);
+        try {
+            window.localStorage.setItem(PLAYGROUND_SIDEBAR_WIDTH_KEY, String(nextWidth));
+        } catch {
+        }
+    }, []);
 
     React.useEffect(() => {
         function onResize() {
@@ -3169,16 +3738,17 @@ function PlaygroundWorkspace({
             }
         }
 
-        const routerWrapper = document.querySelector("[data-component='main']");
-        if (routerWrapper) {
-            routerWrapper.addEventListener("click", closeThreads);
+        const root = workspaceRef.current;
+        if (root) {
+            root.addEventListener("click", closeThreads);
         }
 
         window.addEventListener("resize", onResize);
         return () => {
             window.removeEventListener("resize", onResize);
-            const routerWrapper = document.querySelector("[data-component='router-wrapper']");
-            if (routerWrapper) { routerWrapper.removeEventListener("click", closeThreads); }
+            if (root) {
+                root.removeEventListener("click", closeThreads);
+            }
         };
     }, []);
 
@@ -3188,29 +3758,38 @@ function PlaygroundWorkspace({
 
     const newThread = () => {
         if (!connected || !client) return;
-        client.createThread("");
+        store.createThread(activeWorkbenchId);
     };
     const newThreadInWorkbench = (workbenchId: string) => {
         if (!connected || !client) return;
-        client.createThread(workbenchId);
+        store.createThread(workbenchId);
     };
-    const footer = <ContextWindowIndicator/>;
 
     return (
-        <div className="playground-body">
+        <div ref={workspaceRef} className={`${PlaygroundThemeClass} ${PlaygroundWorkspaceClass}`}>
             <div className="playground-main">
-                <PlaygroundConversation connected={connected} disabledReason={disabledReason} disabledReasonIsStorage={disabledReasonIsStorage}/>
-            </div>
-            <div className="playground-sidebar" onClick={stopPropagation} data-open={showThreads}>
-                <PlaygroundThreadSidebar
+                {showReconnecting ? (
+                    <div className="playground-reconnecting-pill">
+                        <ConnectionStatusIndicator connected={false} text="Reconnecting..."/>
+                    </div>
+                ) : null}
+                <PlaygroundConversation
                     connected={connected}
-                    connectionStatus={connectionStatus}
-                    footer={footer}
+                    disabledReason={disabledReason}
+                    disabledReasonIsStorage={disabledReasonIsStorage}
                     onOpenThread={onOpenThread}
-                    onNewThread={newThread}
-                    onNewThreadInWorkbench={newThreadInWorkbench}
                 />
             </div>
+            <PlaygroundThreadSidebar
+                width={sidebarWidth}
+                onResizeWidth={handleResizeSidebar}
+                showThreads={showThreads}
+                connected={connected}
+                connectionStatus={connectionStatus}
+                onOpenThread={onOpenThread}
+                onNewThread={newThread}
+                onNewThreadInWorkbench={newThreadInWorkbench}
+            />
             <div className="threads-popover-toggle" data-open={showThreads} onClick={e => {
                 e.stopPropagation();
                 setShowThreads(t => !t);
@@ -3221,20 +3800,265 @@ function PlaygroundWorkspace({
     );
 }
 
-function PlaygroundSidebarShell({header, children, footer}: React.PropsWithChildren<{header?: React.ReactNode; footer: React.ReactNode}>): React.ReactNode {
-    return <>
-        {header ? <div className="playground-sidebar-header">{header}</div> : null}
-        <div className="playground-sidebar-body">{children}</div>
-        <div className="playground-sidebar-footer">{footer}</div>
-    </>;
-}
-
 function ConnectionStatusIndicator({connected, text, compact = false}: {connected: boolean; text: string; compact?: boolean}): React.ReactNode {
     return <div style={{marginTop: "auto", marginBottom: compact ? 10 : undefined, display: "flex", alignItems: "center", justifyContent: compact ? "center" : undefined, gap: compact ? 0 : 8, color: "var(--textSecondary)", fontSize: 12}}>
         <Tooltip tooltipContentWidth={160} trigger={<div style={{width: 8, height: 8, borderRadius: 999, background: connected ? "var(--successMain)" : "var(--warningMain)"}}/>}>
             {text}
         </Tooltip>
         {!compact ? text : null}
+    </div>;
+}
+
+function playgroundTaskStatusLabel(status: string): string {
+    switch (status) {
+        case "running": return "Running";
+        case "awaiting_approval": return "Needs approval";
+        case "completed": return "Completed";
+        case "failed": return "Failed";
+        case "stopped": return "Stopped";
+        case "exited": return "Exited";
+        case "killed": return "Stopped";
+        default: return status || "Done";
+    }
+}
+
+function playgroundTaskIsActive(status: string): boolean {
+    return status === "running" || status === "awaiting_approval";
+}
+
+const EMPTY_TASKS: PlaygroundTask[] = [];
+
+function TasksOverviewButton({
+    rootThreadId,
+    activeThreadId,
+    onOpenThread,
+}: {
+    rootThreadId: string;
+    activeThreadId: string;
+    onOpenThread: (threadId: string) => void;
+}): React.ReactNode {
+    const store = usePlaygroundStore();
+    const client = store.getClient();
+    const tasks = usePlaygroundSelector(s => (rootThreadId ? (s.tasksByThread[rootThreadId] ?? EMPTY_TASKS) : EMPTY_TASKS));
+    const [open, setOpen] = React.useState(false);
+    const [expandedProcessId, setExpandedProcessId] = React.useState<string | null>(null);
+    const anchorRef = React.useRef<HTMLDivElement | null>(null);
+
+    React.useEffect(() => {
+        if (!open) return;
+        const onPointerDown = (event: MouseEvent) => {
+            if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
+                setOpen(false);
+            }
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") setOpen(false);
+        };
+        document.addEventListener("mousedown", onPointerDown);
+        window.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("mousedown", onPointerDown);
+            window.removeEventListener("keydown", onKeyDown);
+        };
+    }, [open]);
+
+    React.useEffect(() => {
+        setExpandedProcessId(null);
+    }, [rootThreadId]);
+
+    if (!rootThreadId) return null;
+
+    const visibleTasks = tasks.filter(t => playgroundTaskIsActive(t.status) || t.status === "failed");
+    const activeCount = visibleTasks.filter(t => playgroundTaskIsActive(t.status)).length;
+    const subagentCount = visibleTasks.filter(t => t.kind === "subagent").length;
+    const processCount = visibleTasks.filter(t => t.kind === "process").length;
+    const needsApproval = visibleTasks.some(t => t.pendingApproval || t.status === "awaiting_approval");
+
+    const toggleOpen = () => {
+        const next = !open;
+        setOpen(next);
+        if (next && client && rootThreadId) {
+            client.refreshTasks(rootThreadId);
+        }
+    };
+
+    const countParts: string[] = [];
+    if (subagentCount > 0) countParts.push(`${subagentCount} ${subagentCount === 1 ? "sub-agent" : "sub-agents"}`);
+    if (processCount > 0) countParts.push(`${processCount} ${processCount === 1 ? "process" : "processes"}`);
+    const leftSummary = countParts.length > 0 ? countParts.join(", ") : "0 tasks";
+    const rightSummary = needsApproval ? "Needs approval" : activeCount > 0 ? `${activeCount} active` : "Idle";
+
+    return <div ref={anchorRef} className="playground-tasks-anchor">
+        <button
+            type="button"
+            className="playground-tasks-trigger"
+            data-open={open}
+            aria-expanded={open}
+            onClick={toggleOpen}
+        >
+            <div className="playground-tasks-trigger-head">
+                <span>Tasks</span>
+            </div>
+            <div className="playground-tasks-trigger-counts">
+                <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}>{leftSummary}</span>
+                <span style={{flexShrink: 0, color: needsApproval ? "var(--warningMain)" : undefined}}>{rightSummary}</span>
+            </div>
+        </button>
+        {open ? (
+            <div className="playground-tasks-popover" role="dialog" aria-label="Background tasks">
+                <div className="playground-tasks-popover-header">
+                    <span>Tasks</span>
+                    <span style={{fontWeight: 400, color: "var(--textSecondary)"}}>
+                        {activeCount > 0 ? `${activeCount} active` : visibleTasks.length > 0 ? `${visibleTasks.length} total` : "Idle"}
+                    </span>
+                </div>
+                {visibleTasks.length === 0 ? (
+                    <div style={{padding: "16px 12px", fontSize: 12, color: "var(--textSecondary)", textAlign: "center"}}>
+                        No active background sub-agents or processes in this thread.
+                    </div>
+                ) : (
+                    <div className="playground-tasks-list">
+                        {visibleTasks.map(task => {
+                            const isSubagent = task.kind === "subagent";
+                            const active = playgroundTaskIsActive(task.status);
+                            const viewing = isSubagent && task.subagentId === activeThreadId;
+                            const expanded = !isSubagent && expandedProcessId === task.id;
+                            const statusLabel = playgroundTaskStatusLabel(task.status);
+                            return <div
+                                key={`${task.kind}:${task.id}`}
+                                className="playground-task-item"
+                                data-active={viewing}
+                            >
+                                <div className="playground-task-row">
+                                    <button
+                                        type="button"
+                                        className="playground-task-main"
+                                        onClick={() => {
+                                            if (isSubagent && task.subagentId) {
+                                                onOpenThread(task.subagentId);
+                                                setOpen(false);
+                                            } else {
+                                                setExpandedProcessId(prev => prev === task.id ? null : task.id);
+                                            }
+                                        }}
+                                    >
+                                        <span style={{
+                                            width: 20,
+                                            height: 20,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            justifyContent: "center",
+                                            color: task.status === "awaiting_approval"
+                                                ? "var(--warningMain)"
+                                                : task.status === "failed"
+                                                ? "var(--errorMain)"
+                                                : "var(--textSecondary)",
+                                            flexShrink: 0,
+                                        }}>
+                                            {task.status === "running"
+                                                ? <UcxSpinner size={13}/>
+                                                : <Icon name={isSubagent ? "heroCpuChip" : "heroCommandLine"} size={14}/>}
+                                        </span>
+                                        <div style={{flex: 1, minWidth: 0}}>
+                                            <div style={{
+                                                fontSize: 12,
+                                                fontWeight: 500,
+                                                color: "var(--textPrimary)",
+                                                overflow: "hidden",
+                                                textOverflow: "ellipsis",
+                                                whiteSpace: "nowrap",
+                                            }} title={task.title}>
+                                                {task.title || (isSubagent ? "Sub-agent" : task.id)}
+                                            </div>
+                                            <div style={{
+                                                fontSize: 11,
+                                                color: task.status === "awaiting_approval"
+                                                    ? "var(--warningMain)"
+                                                    : task.status === "failed"
+                                                    ? "var(--errorMain)"
+                                                    : "var(--textSecondary)",
+                                                overflow: "hidden",
+                                                textOverflow: "ellipsis",
+                                                whiteSpace: "nowrap",
+                                            }}>
+                                                {isSubagent ? "Sub-agent" : "Process"}, {statusLabel}{task.subtitle ? `, ${task.subtitle}` : ""}
+                                            </div>
+                                        </div>
+                                    </button>
+                                    {active && client ? (
+                                        <TooltipV2 tooltip="Interrupt task">
+                                            <button
+                                                type="button"
+                                                className="playground-task-stop"
+                                                aria-label={`Interrupt ${task.title}`}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    client.stopTask(rootThreadId, task.kind, task.id);
+                                                }}
+                                            >
+                                                <Icon name="heroStopCircle" size={16}/>
+                                            </button>
+                                        </TooltipV2>
+                                    ) : null}
+                                </div>
+                                {expanded ? (
+                                    <div className="playground-task-details">
+                                        <div style={{fontFamily: "monospace", color: "var(--textPrimary)"}}>{task.title}</div>
+                                        {task.subtitle ? <div>{task.subtitle}</div> : null}
+                                        {!active ? <div>Exit code: {task.exitCode}</div> : null}
+                                    </div>
+                                ) : null}
+                            </div>;
+                        })}
+                    </div>
+                )}
+            </div>
+        ) : null}
+    </div>;
+}
+
+function SubagentComposerNotice({
+    parentTitle,
+    onBack,
+    onInterrupt,
+}: {
+    parentTitle: string;
+    onBack: () => void;
+    onInterrupt?: () => void;
+}): React.ReactNode {
+    return <div className="playground-subagent-composer-notice">
+        <div style={{display: "flex", alignItems: "center", gap: 10, minWidth: 0}}>
+            <Icon name="heroCpuChip" size={18} color="textSecondary"/>
+            <div style={{minWidth: 0}}>
+                <div style={{fontSize: 13, fontWeight: 600, color: "var(--textPrimary)"}}>
+                    Viewing a sub-agent (read-only)
+                </div>
+                <div style={{fontSize: 12, color: "var(--textSecondary)"}}>
+                    You cannot send messages directly to a sub-agent. Return to the main thread to continue.
+                </div>
+            </div>
+        </div>
+        <div style={{display: "flex", alignItems: "center", gap: 8, flex: "none"}}>
+            {onInterrupt ? (
+                <button
+                    type="button"
+                    className="playground-subagent-interrupt-btn"
+                    onClick={onInterrupt}
+                >
+                    <Icon name="heroStopCircle" size={14}/>
+                    <span>Interrupt</span>
+                </button>
+            ) : null}
+            <button
+                type="button"
+                className="playground-subagent-back-btn"
+                onClick={onBack}
+                title={parentTitle ? `Back to ${parentTitle}` : "Back to main chat"}
+            >
+                <Icon name="heroArrowLeft" size={13}/>
+                <span>Back to main chat</span>
+            </button>
+        </div>
     </div>;
 }
 
@@ -3251,9 +4075,10 @@ function ContextWindowIndicator(): React.ReactNode {
 
     return <div style={{
         color: "var(--textSecondary)",
-        fontSize: 12
+        fontSize: 12,
+        width: "100%",
     }}>
-            <div style={{fontWeight: "bold"}}>Context window</div>
+        <div style={{fontWeight: "bold"}}>Context window</div>
         <div style={{
             display: "flex",
             justifyContent: "space-between",
@@ -3265,7 +4090,12 @@ function ContextWindowIndicator(): React.ReactNode {
     </div>;
 }
 
-function PlaygroundConversation({connected, disabledReason = "", disabledReasonIsStorage = false}: {connected: boolean; disabledReason?: string; disabledReasonIsStorage?: boolean}): React.ReactNode {
+function PlaygroundConversation({connected, disabledReason = "", disabledReasonIsStorage = false, onOpenThread}: {
+    connected: boolean;
+    disabledReason?: string;
+    disabledReasonIsStorage?: boolean;
+    onOpenThread: (threadId: string) => void;
+}): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
     const state = usePlaygroundSelector(s => s);
@@ -3290,6 +4120,7 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
             for (const part of message.displayParts) {
                 if (part.kind !== "image" && part.kind !== "workspace_file") continue;
                 if (part.kind === "workspace_file" && !part.imagePath) continue;
+                if (playgroundIsVideoPart(part)) continue;
                 if (!part.url) continue;
                 const key = playgroundImageKey(part);
                 if (seen.has(key)) continue;
@@ -3301,13 +4132,17 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     }, [messages]);
     const threadImagesByPath = React.useMemo(() => {
         const byPath = new Map<string, ChatMessagePart>();
-        for (const part of threadImages) {
-            if (part.imagePath && !byPath.has(part.imagePath)) {
-                byPath.set(part.imagePath, part);
+        for (const message of messages) {
+            for (const part of message.displayParts) {
+                if (part.kind !== "image" && part.kind !== "workspace_file") continue;
+                if (!part.imagePath || !part.url) continue;
+                if (!byPath.has(part.imagePath)) {
+                    byPath.set(part.imagePath, part);
+                }
             }
         }
         return byPath;
-    }, [threadImages]);
+    }, [messages]);
     const openImage = React.useCallback((part: ChatMessagePart) => {
         setActiveImageKey(playgroundImageKey(part));
     }, []);
@@ -3354,14 +4189,41 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     }, []);
 
     const transcriptionModel = catalog?.transcriptionModel ?? "";
+    const activeWorkbenchId = activeThread?.workbenchId || state.draftWorkbenchId;
+    const activeWorkbench = activeWorkbenchId
+        ? state.workbenches.find(wb => wb.id === activeWorkbenchId)
+        : undefined;
+    const selectedThreadSummary = currentThreadId !== ""
+        ? state.threads.find(t => t.id === currentThreadId)
+        : undefined;
+    const selectedThreadTitle = activeThread?.title || selectedThreadSummary?.title || "New thread";
+    const parentThreadId = activeThread?.parentThreadId ?? "";
+    const isSubagent = parentThreadId !== "";
+    const parentThreadTitle = isSubagent
+        ? (state.threads.find(t => t.id === parentThreadId)?.title || "Main thread")
+        : "";
+    const subagentStatus = activeThread?.subagentStatus || (loading ? "running" : "completed");
+    const subagentActive = isSubagent && (playgroundTaskIsActive(subagentStatus) || loading);
+    const connection = state.connection;
 
     return (
+        <PlaygroundOpenThreadContext.Provider value={onOpenThread}>
         <PlaygroundTranscriptionAvailableContext.Provider value={connected && !loading && transcriptionModel !== ""}>
         <PlaygroundTranscriptionCapabilitiesContext.Provider value={modelCapabilities(catalog, transcriptionModel)}>
         <PlaygroundImageOpenContext.Provider value={openImage}>
         <PlaygroundThreadImagesContext.Provider value={threadImagesByPath}>
+            {currentThreadId !== "" ? (
+                <div className="playground-conversation-header">
+                    <div className="playground-conversation-column playground-conversation-header-inner">
+                        <span className="playground-conversation-title" title={selectedThreadTitle}>
+                            {selectedThreadTitle}
+                        </span>
+                    </div>
+                </div>
+            ) : null}
             <div
                 ref={containerRef}
+                className="playground-conversation-scroll"
                 onScroll={(ev) => {
                     const el = ev.currentTarget;
                     const previousScrollHeight = previousScrollHeightRef.current;
@@ -3369,13 +4231,34 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
                     pinnedToBottomRef.current = playgroundConversationIsAtBottom(el) || wasPinnedBeforeGrowth;
                     previousScrollHeightRef.current = el.scrollHeight;
                 }}
-                style={{flex: 1, minHeight: 0, overflowY: "auto", padding: "16px 8px"}}
             >
-                <div ref={contentRef}>
+                <div ref={contentRef} className="playground-conversation-column">
                     {disabledReason !== "" ? (
                         <NoAllocationNotice reason={disabledReason} storage={disabledReasonIsStorage}/>
                     ) : messages.length === 0 ? (
-                        <Text color="textSecondary">No messages yet.</Text>
+                        !connection.ready ? (
+                            <div className="playground-empty-state">
+                                {!connection.loadingSession && connection.error ? (
+                                    <>
+                                        <Icon name="heroExclamationTriangle" size={32}/>
+                                        <h3>Unable to connect</h3>
+                                        <p>{connection.error}</p>
+                                    </>
+                                ) : (
+                                    <span>Loading chat workspace...</span>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="playground-empty-state">
+                                <Icon name={activeWorkbench ? "heroFolderOpen" : "heroChatBubbleLeftRight"} size={32}/>
+                                <h3>{activeWorkbench ? activeWorkbench.name : "Start a new conversation"}</h3>
+                                <p>
+                                    {activeWorkbench
+                                        ? "Ask the assistant to work in this workbench, run commands, edit files, or analyze results."
+                                        : "Ask a question, attach files or images, or create a workbench to work with your files and jobs."}
+                                </p>
+                            </div>
+                        )
                     ) : (() => {
                         const nodes: React.ReactNode[] = [];
                         let compIdx = 0;
@@ -3398,30 +4281,39 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
                     {permission?.active && !pendingApproval?.active && client ? <InternetPermissionCard client={client} threadId={permission.threadId || currentThreadId} url={permission.url}/> : null}
                 </div>
             </div>
-            {compacting || compactionStatus !== "" ? (
-                <div style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "6px 14px",
-                    fontSize: 12,
-                    color: "var(--textSecondary)",
-                    borderTop: "1px solid var(--playground-border, var(--borderColor))",
-                }}>
-                    {compacting ? <UcxSpinner size={14}/> : <Icon name="heroArchiveBox" size={14}/>}
-                    <span>{compactionStatus || "Compacting conversation..."}</span>
+            <div className="playground-composer-outer">
+                <div className="playground-conversation-column">
+                    {compacting || compactionStatus !== "" ? (
+                        <div style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            padding: "6px 14px",
+                            fontSize: 12,
+                            color: "var(--textSecondary)",
+                        }}>
+                            {compacting ? <UcxSpinner size={14}/> : <Icon name="heroArchiveBox" size={14}/>}
+                            <span>{compactionStatus || "Compacting conversation..."}</span>
+                        </div>
+                    ) : null}
+                    {isSubagent ? (
+                        <SubagentComposerNotice
+                            parentTitle={parentThreadTitle}
+                            onBack={() => onOpenThread(parentThreadId)}
+                            onInterrupt={subagentActive && client ? () => client.stopTask(parentThreadId, "subagent", currentThreadId) : undefined}
+                        />
+                    ) : disabledReason === "" ? (
+                        <PlaygroundChatComposer
+                            placeholder="Ask anything"
+                            rows={3}
+                            sendIcon="heroArrowUp"
+                            disabled={!connected || loading}
+                        />
+                    ) : (
+                        <DisabledComposerPlaceholder disabledReason={disabledReason}/>
+                    )}
                 </div>
-            ) : null}
-            {disabledReason === "" ? (
-                <PlaygroundChatComposer
-                    placeholder="Ask anything"
-                    rows={3}
-                    sendIcon="heroArrowUp"
-                    disabled={!connected || loading}
-                />
-            ) : (
-                <DisabledComposerPlaceholder disabledReason={disabledReason}/>
-            )}
+            </div>
             <PlaygroundImageModal
                 images={threadImages}
                 activeKey={activeImageKey}
@@ -3432,6 +4324,7 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
         </PlaygroundImageOpenContext.Provider>
         </PlaygroundTranscriptionCapabilitiesContext.Provider>
         </PlaygroundTranscriptionAvailableContext.Provider>
+        </PlaygroundOpenThreadContext.Provider>
     );
 }
 
@@ -3584,16 +4477,20 @@ function NoAllocationNotice({reason, storage = false}: {reason: string; storage?
 }
 
 function PlaygroundThreadSidebar({
+    width,
+    onResizeWidth,
+    showThreads,
     connected,
     connectionStatus,
-    footer,
     onOpenThread,
     onNewThread,
     onNewThreadInWorkbench,
 }: {
+    width: number;
+    onResizeWidth: (nextWidth: number) => void;
+    showThreads: boolean;
     connected: boolean;
     connectionStatus: string;
-    footer: React.ReactNode;
     onOpenThread: (threadId: string) => void;
     onNewThread: () => void;
     onNewThreadInWorkbench: (workbenchId: string) => void;
@@ -3604,28 +4501,75 @@ function PlaygroundThreadSidebar({
     const activeThread = usePlaygroundSelector(s => s.activeThread);
     const catalog = usePlaygroundSelector(s => s.catalog);
     const draftWorkbenchId = usePlaygroundSelector(s => s.draftWorkbenchId);
-    const ready = usePlaygroundSelector(s => s.connection.ready);
+    const modelId = usePlaygroundSelector(s => s.selectedModelId);
+    const connection = usePlaygroundSelector(s => s.connection);
+    const ready = connection.ready;
     const workspace = activeThread?.workspace ?? emptyWorkspaceStatus(catalog?.providerId ?? "", draftWorkbenchId);
 
-    const header = <div className="playground-thread-header">
-        <div className="playground-thread-actions">
-            <Button
-                type="button"
-                disabled={!connected || !client}
-                onClick={onNewThread}
-                color={"secondaryMain"}
-                width="100%"
-            >
-                <Icon name="heroPlus" size={16} mr={8}/>
-                New thread
-            </Button>
-            <NewWorkbenchButton workspace={workspace} client={client} threadId={currentThreadId} disabled={!connected}/>
+    const workbenches = usePlaygroundSelector(s => s.workbenches);
+    const activeWorkbenchId = usePlaygroundSelector(s =>
+        s.activeThread?.workbenchId ||
+        s.threads.find(t => t.id === s.activeThreadId)?.workbenchId ||
+        s.draftWorkbenchId ||
+        ""
+    );
+    const activeWorkbenchName = activeWorkbenchId
+        ? workbenches.find(w => w.id === activeWorkbenchId)?.name ?? ""
+        : "";
+    const newThreadTooltip = activeWorkbenchName ? `New thread in ${activeWorkbenchName}` : "New chat";
+
+    const rootThreadId = activeThread?.parentThreadId || currentThreadId;
+    const lastQuery = activeThread?.lastQuery;
+    const contextTokens = (lastQuery?.input ?? 0) + (lastQuery?.cachedInput ?? 0) + (lastQuery?.output ?? 0);
+    const hasContext = contextTokens > 0 || modelContextWindow(catalog, modelId) > 0;
+    const hasFooter = hasContext || rootThreadId !== "";
+
+    const header = <div className="playground-sidebar-header-row">
+        <ProjectSwitcher variant="sidebar"/>
+        <div className="playground-sidebar-header-actions">
+            <TooltipV2 tooltip={newThreadTooltip} disabled={!connected || !client}>
+                <button
+                    type="button"
+                    className="playground-sidebar-header-btn"
+                    aria-label={newThreadTooltip}
+                    disabled={!connected || !client}
+                    onClick={onNewThread}
+                >
+                    <Icon name="heroPencilSquare" size={15}/>
+                </button>
+            </TooltipV2>
+            <NewWorkbenchButton
+                workspace={workspace}
+                client={client}
+                threadId={currentThreadId}
+                disabled={!connected}
+                className="playground-sidebar-header-btn"
+            />
         </div>
     </div>;
 
-    return <PlaygroundSidebarShell header={header} footer={<>
-        {footer}
-    </>}>
+    return <ResizableSidebar
+        placement="right"
+        width={width}
+        minWidth={PLAYGROUND_SIDEBAR_MIN_WIDTH}
+        maxWidth={PLAYGROUND_SIDEBAR_MAX_WIDTH}
+        defaultWidth={PLAYGROUND_SIDEBAR_DEFAULT_WIDTH}
+        onResizeWidth={onResizeWidth}
+        className="playground-sidebar"
+        dataOpen={showThreads}
+        onClick={stopPropagation}
+        header={header}
+        footer={hasFooter ? (
+            <div className="playground-sidebar-footer-inner">
+                <TasksOverviewButton
+                    rootThreadId={rootThreadId}
+                    activeThreadId={currentThreadId}
+                    onOpenThread={onOpenThread}
+                />
+                <ContextWindowIndicator/>
+            </div>
+        ) : undefined}
+    >
         {ready ? (
             <ThreadListNode
                 connected={connected}
@@ -3633,10 +4577,14 @@ function PlaygroundThreadSidebar({
                 onOpenThread={onOpenThread}
                 onNewThreadInWorkbench={onNewThreadInWorkbench}
             />
+        ) : connection.noAllocation || connection.noStorage ? (
+            <Text color="textSecondary" fontSize="12px" p={8}>No active allocation.</Text>
+        ) : !connection.loadingSession && connection.error ? (
+            <Text color="textSecondary" fontSize="12px" p={8}>{connection.error}</Text>
         ) : (
-            <Text color="textSecondary">Loading...</Text>
+            <Text color="textSecondary" fontSize="12px" p={8}>Loading...</Text>
         )}
-    </PlaygroundSidebarShell>;
+    </ResizableSidebar>;
 }
 
 function PlaygroundContexts({onOpenThread}: {onOpenThread: (threadId: string) => void}): React.ReactNode {
@@ -3688,6 +4636,8 @@ export default function Playground(): React.ReactNode {
             return next;
         }, {replace: true});
     }, [setSearchParams]);
+    const syncUrlThreadIdRef = React.useRef(syncUrlThreadId);
+    syncUrlThreadIdRef.current = syncUrlThreadId;
 
     const openThread = React.useCallback((threadId: string) => {
         store.setActiveThreadLocal(threadId);
@@ -3695,7 +4645,7 @@ export default function Playground(): React.ReactNode {
         const client = store.getClient();
         if (!client) return;
         if (threadId === "") {
-            client.createThread("");
+            store.createThread("");
             return;
         }
         const active = store.getState().activeThread;
@@ -3744,9 +4694,9 @@ export default function Playground(): React.ReactNode {
         store.getClient()?.close();
         store.setClient(null);
         store.resetForProjectChange();
-        syncUrlThreadId("");
+        syncUrlThreadIdRef.current("");
         setSessionNonce(x => x + 1);
-    }, [projectId, store, syncUrlThreadId]);
+    }, [projectId, store]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -3778,13 +4728,23 @@ export default function Playground(): React.ReactNode {
                         result.connectTo,
                         result.sessionToken,
                         store.buildCallbacks(
-                            () => {
+                            (statusCode, reason) => {
                                 if (!mountedRef.current) return;
+                                if (statusCode === 400 || statusCode === 403) {
+                                    store.getClient()?.close();
+                                    store.setClient(null);
+                                    store.setConnectionPatch({
+                                        connected: false,
+                                        loadingSession: false,
+                                        error: statusCode === 400 ? "Please reload the page to update the chat client." : (reason || "Access denied"),
+                                    });
+                                    return;
+                                }
                                 setSessionNonce(v => v + 1);
                             },
                             (threadId) => {
                                 if (!mountedRef.current) return;
-                                syncUrlThreadId(threadId);
+                                syncUrlThreadIdRef.current(threadId);
                             },
                         ),
                     );
@@ -3821,7 +4781,7 @@ export default function Playground(): React.ReactNode {
                 openRetryTimerRef.current = null;
             }
         };
-    }, [sessionNonce, store, syncUrlThreadId]);
+    }, [sessionNonce, store]);
 
     return (
         <PlaygroundStoreContext.Provider value={store}>

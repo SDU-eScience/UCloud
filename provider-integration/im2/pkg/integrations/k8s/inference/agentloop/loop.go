@@ -64,6 +64,7 @@ type AgentLoopDeps struct {
 	OnToolPart          func(part AgentMessagePart)
 	OnExtraPart         func(part AgentMessagePart)
 	OnCompaction        func(ev AgentCompactionEvent)
+	OnUsage             func(usage AgentChatUsage, lastUsage AgentChatUsage)
 	OnCheckpoint        func(ctx context.Context, content string, reasoning string, usage AgentChatUsage, lastUsage AgentChatUsage)
 	ShouldStopAfterTool func(call AgentChatToolCall, result AgentToolResult) bool
 }
@@ -199,6 +200,9 @@ func AgentLoopRun(ctx context.Context, deps AgentLoopDeps, request *AgentChatReq
 		} else if deps.OnExtraPart != nil {
 			deps.OnExtraPart(AgentCompactionSummaryPart(ev))
 		}
+		if deps.OnUsage != nil && ev.TokensAfter > 0 {
+			deps.OnUsage(usageSeen, AgentChatUsage{PromptTokens: ev.TokensAfter, TotalTokens: ev.TokensAfter})
+		}
 		return true
 	}
 
@@ -319,6 +323,9 @@ func AgentLoopRun(ctx context.Context, deps AgentLoopDeps, request *AgentChatReq
 			if chunk.Usage.TotalTokens > 0 || chunk.Usage.CompletionTokens > 0 || chunk.Usage.PromptTokens > 0 {
 				streamUsage = chunk.Usage
 				lastUsage = streamUsage
+				if deps.OnUsage != nil {
+					deps.OnUsage(AgentChatUsageAdd(usageSeen, streamUsage), lastUsage)
+				}
 			}
 			if firstChunkAt.IsZero() && len(chunk.Choices) > 0 {
 				firstChunkAt = time.Now()

@@ -58,6 +58,11 @@ type playgroundPersistedThread struct {
 	RunState        string                            `json:"runState,omitempty"`
 	PendingApproval *agentloop.AgentPendingApproval   `json:"pendingApproval,omitempty"`
 	Compactions     []agentloop.AgentCompactionRecord `json:"compactions,omitempty"`
+	ParentThreadId  string                            `json:"parentThreadId,omitempty"`
+	SubagentMode    string                            `json:"subagentMode,omitempty"`
+	SubagentStatus  string                            `json:"subagentStatus,omitempty"`
+	StartedAt       string                            `json:"startedAt,omitempty"`
+	FinishedAt      string                            `json:"finishedAt,omitempty"`
 }
 
 type playgroundPersistedMessage struct {
@@ -374,6 +379,11 @@ func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedT
 		RunState:        thread.RunState,
 		PendingApproval: thread.PendingApproval,
 		Compactions:     thread.Compactions,
+		ParentThreadId:  thread.ParentThreadId,
+		SubagentMode:    thread.SubagentMode,
+		SubagentStatus:  thread.SubagentStatus,
+		StartedAt:       playgroundFormatTime(thread.StartedAt),
+		FinishedAt:      playgroundFormatTime(thread.FinishedAt),
 	}
 }
 
@@ -428,6 +438,8 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 	if playgroundTokenUsageIsZero(lastQuery) {
 		lastQuery = playgroundPersistedLastQueryFallback(persisted.Usage, messages)
 	}
+	startedAt, _ := playgroundParseTime(persisted.StartedAt)
+	finishedAt, _ := playgroundParseTime(persisted.FinishedAt)
 	return playgroundChatThread{
 		Id:              persisted.Id,
 		Title:           title,
@@ -445,12 +457,24 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 		RunState:        persisted.RunState,
 		PendingApproval: persisted.PendingApproval,
 		Compactions:     persisted.Compactions,
+		ParentThreadId:  strings.TrimSpace(persisted.ParentThreadId),
+		SubagentMode:    strings.TrimSpace(persisted.SubagentMode),
+		SubagentStatus:  strings.TrimSpace(persisted.SubagentStatus),
+		StartedAt:       startedAt,
+		FinishedAt:      finishedAt,
 	}, true
 }
 
 func inferencePlaygroundThreadWriteSingle(owner string, project util.Option[string], thread *playgroundChatThread) bool {
 	if thread == nil || len(thread.Messages) == 0 {
 		return false
+	}
+	if strings.TrimSpace(thread.ParentThreadId) != "" {
+		parent, ok := inferencePlaygroundThreadLoadById(owner, project, strings.TrimSpace(thread.ParentThreadId))
+		if !ok {
+			return false
+		}
+		return inferencePlaygroundSubagentWriteSingle(owner, project, parent, thread)
 	}
 	thread.Dirty = true
 	slice := []playgroundChatThread{*thread}
@@ -460,6 +484,86 @@ func inferencePlaygroundThreadWriteSingle(owner string, project util.Option[stri
 		thread.Dirty = false
 	}
 	return ok
+}
+
+func playgroundSubagentsDirectory(root string, parent playgroundChatThread) string {
+	return filepath.Join(playgroundImagesDirectory(root, parent), "subagents")
+}
+
+func playgroundSubagentPath(root string, parent playgroundChatThread, subId string) string {
+	return filepath.Join(playgroundSubagentsDirectory(root, parent), subId+".json")
+}
+
+func inferencePlaygroundSubagentsLoad(owner string, project util.Option[string], parent playgroundChatThread) []playgroundChatThread {
+	if strings.TrimSpace(parent.Id) == "" {
+		return nil
+	}
+	basePath, _, err := filesystem.InitializeMemberFiles(owner, project)
+	if err != nil {
+		return nil
+	}
+	dir := playgroundSubagentsDirectory(playgroundChatsRoot(basePath), parent)
+	names := playgroundSortedChildren(dir, false)
+	result := make([]playgroundChatThread, 0, len(names))
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		thread, ok := playgroundThreadRead(filepath.Join(dir, name))
+		if !ok {
+			continue
+		}
+		if thread.ParentThreadId == "" {
+			thread.ParentThreadId = parent.Id
+		}
+		result = append(result, thread)
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		return result[i].CreatedAt > result[j].CreatedAt
+	})
+	return result
+}
+
+func inferencePlaygroundSubagentLoadById(owner string, project util.Option[string], parentId string, subId string) (playgroundChatThread, bool) {
+	parent, ok := inferencePlaygroundThreadLoadById(owner, project, parentId)
+	if !ok {
+		return playgroundChatThread{}, false
+	}
+	basePath, _, err := filesystem.InitializeMemberFiles(owner, project)
+	if err != nil {
+		return playgroundChatThread{}, false
+	}
+	return playgroundThreadRead(playgroundSubagentPath(playgroundChatsRoot(basePath), parent, subId))
+}
+
+func inferencePlaygroundSubagentWriteSingle(owner string, project util.Option[string], parent playgroundChatThread, sub *playgroundChatThread) bool {
+	if sub == nil || strings.TrimSpace(sub.Id) == "" || strings.TrimSpace(parent.Id) == "" {
+		return false
+	}
+	basePath, drive, err := filesystem.InitializeMemberFiles(owner, project)
+	if err != nil {
+		return false
+	}
+	if ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
+		return false
+	}
+	root := playgroundChatsRoot(basePath)
+	dir := playgroundSubagentsDirectory(root, parent)
+	if err := filesystem.DoCreateFolder(dir); err != nil {
+		return false
+	}
+	targetPath := playgroundSubagentPath(root, parent, sub.Id)
+	data, jsonErr := json.MarshalIndent(playgroundThreadPersisted(*sub), "", "  ")
+	if jsonErr != nil {
+		return false
+	}
+	data = append(data, '\n')
+	if writeErr := filesystem.WriteFileAtomic(targetPath, data, 0660); writeErr != nil {
+		return false
+	}
+	sub.StoragePath = targetPath
+	sub.Dirty = false
+	return true
 }
 
 func inferencePlaygroundThreadLoadById(owner string, project util.Option[string], threadId string) (playgroundChatThread, bool) {

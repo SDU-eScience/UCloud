@@ -17,6 +17,7 @@ import (
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	"ucloud.dk/pkg/integrations/k8s/shared"
+	"ucloud.dk/shared/pkg/log"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
@@ -99,26 +100,19 @@ func playgroundHubAcquire(owner orcapi.ResourceOwner) *InferencePlaygroundApp {
 		hub.hubEpoch = playgroundRandomEpoch()
 		hub.hubCtx, hub.hubCancel = context.WithCancel(context.Background())
 		playgroundHubs[key] = hub
-	} else {
-		hub.mu.Lock()
-		if hub.idleTimer != nil {
-			hub.idleTimer.Stop()
-			hub.idleTimer = nil
-		}
-		hub.mu.Unlock()
 	}
 	playgroundHubsMu.Unlock()
 
 	hub.initOnce.Do(func() {
 		hub.mu.Lock()
+		defer hub.mu.Unlock()
 		hub.OnInit()
-		hub.mu.Unlock()
 	})
 	return hub
 }
 
 func (app *InferencePlaygroundApp) hubScheduleIdleLocked() {
-	if len(app.conns) > 0 || len(app.LoadingThreadIds) > 0 || len(app.pendingCompactions) > 0 {
+	if len(app.conns) > 0 || len(app.LoadingThreadIds) > 0 || len(app.pendingCompactions) > 0 || app.hasRunningSubagentsLocked() {
 		if app.idleTimer != nil {
 			app.idleTimer.Stop()
 			app.idleTimer = nil
@@ -138,7 +132,7 @@ func (app *InferencePlaygroundApp) hubScheduleIdleLocked() {
 		}
 		app.mu.Lock()
 		app.idleTimer = nil
-		if len(app.conns) > 0 || len(app.LoadingThreadIds) > 0 || len(app.pendingCompactions) > 0 {
+		if len(app.conns) > 0 || len(app.LoadingThreadIds) > 0 || len(app.pendingCompactions) > 0 || app.hasRunningSubagentsLocked() {
 			app.mu.Unlock()
 			playgroundHubsMu.Unlock()
 			return
@@ -172,10 +166,12 @@ func playgroundHandleWebSocket(conn *ws.Conn, lookupSession func(token string) (
 	}
 	frame, err := playgroundWireDecodeFrame(raw)
 	if err != nil || frame.Op != playgroundOpHello {
+		log.Warn("inference playground ws: invalid hello frame: err=%v op=%d", err, frame.Op)
 		return
 	}
 	hello, err := playgroundWireDecodeHello(frame.Payload)
 	if err != nil || hello.Version != playgroundWireVersion {
+		log.Warn("inference playground ws: hello decode/version mismatch: err=%v version=%d expected=%d", err, hello.Version, playgroundWireVersion)
 		_ = conn.WriteMessage(ws.BinaryMessage, playgroundWireEncodeFrame(playgroundOpAuthError, 0, 0, func(b *util.UBuffer) {
 			b.WriteU16(400)
 			b.WriteStringVarint("Unsupported playground protocol version")
@@ -330,6 +326,11 @@ func (app *InferencePlaygroundApp) hubThreadDetailLocked(thread *playgroundChatT
 		approval = &cp
 	}
 	internetPerm := app.threadInternetPerm[thread.Id]
+	rootId := app.rootThreadIdLocked(thread.Id)
+	subagentStatus := ""
+	if thread.ParentThreadId != "" {
+		subagentStatus = app.playgroundSubagentStatusLocked(thread)
+	}
 	return playgroundWireThreadDetail{
 		Id:                 thread.Id,
 		Title:              thread.Title,
@@ -348,6 +349,10 @@ func (app *InferencePlaygroundApp) hubThreadDetailLocked(thread *playgroundChatT
 		Workspace:          wsStatus,
 		PendingApproval:    approval,
 		InternetPermission: internetPerm,
+		ParentThreadId:     thread.ParentThreadId,
+		SubagentMode:       thread.SubagentMode,
+		SubagentStatus:     subagentStatus,
+		Tasks:              app.playgroundTasksForThreadLocked(rootId),
 	}
 }
 
@@ -473,13 +478,34 @@ func (app *InferencePlaygroundApp) hubSendThreadOpened(conn *playgroundWsConn, d
 
 func (app *InferencePlaygroundApp) hubBroadcastThreadSummaryLocked(threadId string) {
 	thread, ok := app.threadByIdLocked(threadId)
-	if !ok || thread.Deleted {
+	if !ok || thread.Deleted || thread.ParentThreadId != "" {
 		return
 	}
 	summary := app.hubThreadSummaryLocked(thread)
 	app.hubEmitGlobalLocked(playgroundOpThreadSummary, func(b *util.UBuffer) {
 		playgroundWireWriteThreadSummary(b, summary)
 	})
+}
+
+func (app *InferencePlaygroundApp) hubBroadcastTasksLocked(parentThreadId string) {
+	if parentThreadId == "" {
+		return
+	}
+	tasks := app.playgroundTasksForThreadLocked(parentThreadId)
+	app.seq++
+	frame := playgroundWireEncodeFrame(playgroundOpTasksUpdate, app.seq, 0, func(b *util.UBuffer) {
+		b.WriteStringVarint(parentThreadId)
+		b.WriteUvarint(uint64(len(tasks)))
+		for _, t := range tasks {
+			playgroundWireWriteTask(b, t)
+		}
+	})
+	app.hubAppendRingLocked("", frame)
+	for conn := range app.conns {
+		if conn.activeThreadId == parentThreadId || app.rootThreadIdLocked(conn.activeThreadId) == parentThreadId {
+			conn.enqueue(frame)
+		}
+	}
 }
 
 func (app *InferencePlaygroundApp) hubBroadcastThreadRemovedLocked(threadId string) {
@@ -680,15 +706,27 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		app.mu.Lock()
 		client.activeThreadId = threadId
 		if thread, ok := app.threadByIdLocked(threadId); ok && !thread.Deleted {
-			if knownRev == 0 || knownRev != uint64(thread.Revision) || app.threadLoading(thread.Id) {
+			rootId := app.rootThreadIdLocked(thread.Id)
+			if knownRev == 0 || knownRev != uint64(thread.Revision) || app.threadLoading(thread.Id) || thread.ParentThreadId != "" {
 				detail := app.hubThreadDetailLocked(thread)
 				app.mu.Unlock()
 				app.hubSendThreadOpened(client, detail)
 				go app.reattachWorkspaceTurnIfActive(threadId)
+				go app.playgroundRefreshThreadProcesses(rootId)
 				return
 			}
+			tasks := app.playgroundTasksForThreadLocked(rootId)
+			tasksFrame := playgroundWireEncodeFrame(playgroundOpTasksUpdate, 0, 0, func(out *util.UBuffer) {
+				out.WriteStringVarint(rootId)
+				out.WriteUvarint(uint64(len(tasks)))
+				for _, t := range tasks {
+					playgroundWireWriteTask(out, t)
+				}
+			})
 			app.mu.Unlock()
+			client.enqueue(tasksFrame)
 			go app.reattachWorkspaceTurnIfActive(threadId)
+			go app.playgroundRefreshThreadProcesses(rootId)
 			return
 		}
 		app.mu.Unlock()
@@ -756,6 +794,10 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 			return
 		}
 		app.mu.Lock()
+		if _, isSub := app.Subagents[strings.TrimSpace(req.ThreadId)]; isSub {
+			app.mu.Unlock()
+			return
+		}
 		app.runChatFromWireLocked(client, req)
 		app.mu.Unlock()
 		return
@@ -770,8 +812,38 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if threadId == "" {
 			threadId = client.activeThreadId
 		}
-		app.stopChat(threadId)
+		_, isSub := app.Subagents[threadId]
+		if !isSub {
+			app.stopChat(threadId)
+		}
 		app.mu.Unlock()
+		if isSub {
+			app.playgroundStopSubagent(threadId)
+		}
+		return
+
+	case playgroundOpTaskStop:
+		b := util.NewBufferBytes(frame.Payload)
+		parentThreadId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		kind := strings.TrimSpace(b.ReadStringVarintLimited(64))
+		taskId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		if b.Error != nil {
+			return
+		}
+		app.playgroundStopTask(parentThreadId, kind, taskId)
+		return
+
+	case playgroundOpTasksRefresh:
+		b := util.NewBufferBytes(frame.Payload)
+		parentThreadId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		if b.Error != nil || parentThreadId == "" {
+			return
+		}
+		app.mu.Lock()
+		rootId := app.rootThreadIdLocked(parentThreadId)
+		app.hubBroadcastTasksLocked(rootId)
+		app.mu.Unlock()
+		go app.playgroundRefreshThreadProcesses(rootId)
 		return
 
 	case playgroundOpThreadRegenerate:
@@ -890,6 +962,11 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		}
 		if threadId != "" {
 			app.hubBroadcastWorkspaceStatusLocked(threadId)
+		}
+		for _, wb := range app.Workbenches {
+			if strings.TrimSpace(wb.JobId) != "" {
+				app.hubBroadcastWorkbenchUpsertLocked(wb)
+			}
 		}
 		app.mu.Unlock()
 		return
@@ -1077,7 +1154,11 @@ func (app *InferencePlaygroundApp) prepareMessagePartsForWire(src []playgroundCh
 		if parts[j].Kind == "workspace_file" {
 			parts[j].Url = ""
 			if parts[j].Status != "missing" && parts[j].ImagePath != "" {
-				parts[j].Url = ctrl.InferencePlaygroundImageURL(app.Owner, parts[j].ImagePath)
+				if playgroundVideoPathValid(parts[j].ImagePath) {
+					parts[j].Url = ctrl.InferencePlaygroundVideoURL(app.Owner, parts[j].ImagePath)
+				} else {
+					parts[j].Url = ctrl.InferencePlaygroundImageURL(app.Owner, parts[j].ImagePath)
+				}
 			}
 		} else if parts[j].Kind == "image" && parts[j].ImagePath != "" {
 			parts[j].Url = ""
@@ -1100,14 +1181,14 @@ func (app *InferencePlaygroundApp) prepareMessagePartsForWire(src []playgroundCh
 
 func (app *InferencePlaygroundApp) prepareMessagesForWire(src []playgroundChatMessage) []playgroundChatMessage {
 	out := make([]playgroundChatMessage, len(src))
-	knownImages := map[string]playgroundChatMessagePart{}
+	knownMedia := map[string]playgroundChatMessagePart{}
 	for i := range src {
 		msg := src[i]
 		msg.MessageIndex = int64(i)
 		parts := app.prepareMessagePartsForWire(msg.Parts)
 		for j := range parts {
 			if (parts[j].Kind == "workspace_file" || parts[j].Kind == "image") && parts[j].ImagePath != "" && parts[j].Url != "" {
-				knownImages[parts[j].ImagePath] = parts[j]
+				knownMedia[parts[j].ImagePath] = parts[j]
 			}
 		}
 		msg.Parts = parts
@@ -1116,7 +1197,8 @@ func (app *InferencePlaygroundApp) prepareMessagesForWire(src []playgroundChatMe
 	for i := range out {
 		parts := out[i].Parts
 		present := map[string]bool{}
-		var referenced []string
+		var referencedImages []string
+		var referencedVideos []string
 		hasTextPart := false
 		for _, part := range parts {
 			if part.ImagePath != "" && (part.Kind == "workspace_file" || part.Kind == "image") {
@@ -1124,51 +1206,69 @@ func (app *InferencePlaygroundApp) prepareMessagesForWire(src []playgroundChatMe
 			}
 			if part.Kind == "text" {
 				hasTextPart = true
-				referenced = append(referenced, playgroundMarkdownImagePaths(part.Text)...)
+				referencedImages = append(referencedImages, playgroundMarkdownImagePaths(part.Text)...)
+				referencedVideos = append(referencedVideos, playgroundMarkdownVideoPaths(part.Text)...)
 			}
 		}
 		if !hasTextPart && out[i].Content != "" {
-			referenced = append(referenced, playgroundMarkdownImagePaths(out[i].Content)...)
+			referencedImages = append(referencedImages, playgroundMarkdownImagePaths(out[i].Content)...)
+			referencedVideos = append(referencedVideos, playgroundMarkdownVideoPaths(out[i].Content)...)
 		}
-		if len(referenced) == 0 {
+		if len(referencedImages) == 0 && len(referencedVideos) == 0 {
 			continue
 		}
 		var hydrated []playgroundChatMessagePart
-		for _, imgPath := range referenced {
-			if present[imgPath] {
-				continue
-			}
-			if known, ok := knownImages[imgPath]; ok {
-				fileName := known.FileName
-				if fileName == "" {
-					fileName = filepath.Base(imgPath)
+		hydrateMedia := func(mediaPaths []string, video bool) {
+			for _, mediaPath := range mediaPaths {
+				if present[mediaPath] {
+					continue
 				}
-				hydrated = append(hydrated, playgroundChatMessagePart{
-					Kind:                   "workspace_file",
-					FileName:               fileName,
-					ImagePath:              imgPath,
-					Url:                    known.Url,
-					Status:                 "completed",
-					WorkspacePath:          known.WorkspacePath,
-					WorkspaceContainerPath: known.WorkspaceContainerPath,
-					WorkspaceMimeType:      known.WorkspaceMimeType,
-				})
-				present[imgPath] = true
-				continue
-			}
-			if playgroundImagePathValid(imgPath) {
-				part := playgroundChatMessagePart{
-					Kind:      "workspace_file",
-					FileName:  filepath.Base(imgPath),
-					ImagePath: imgPath,
-					Url:       ctrl.InferencePlaygroundImageURL(app.Owner, imgPath),
-					Status:    "completed",
+				if known, ok := knownMedia[mediaPath]; ok {
+					fileName := known.FileName
+					if fileName == "" {
+						fileName = filepath.Base(mediaPath)
+					}
+					hydrated = append(hydrated, playgroundChatMessagePart{
+						Kind:                   "workspace_file",
+						FileName:               fileName,
+						ImagePath:              mediaPath,
+						Url:                    known.Url,
+						Status:                 "completed",
+						WorkspacePath:          known.WorkspacePath,
+						WorkspaceContainerPath: known.WorkspaceContainerPath,
+						WorkspaceMimeType:      known.WorkspaceMimeType,
+					})
+					present[mediaPath] = true
+					continue
 				}
-				hydrated = append(hydrated, part)
-				knownImages[imgPath] = part
-				present[imgPath] = true
+				if video && playgroundVideoPathValid(mediaPath) {
+					part := playgroundChatMessagePart{
+						Kind:              "workspace_file",
+						FileName:          filepath.Base(mediaPath),
+						ImagePath:         mediaPath,
+						Url:               ctrl.InferencePlaygroundVideoURL(app.Owner, mediaPath),
+						WorkspaceMimeType: playgroundVideoMimeByExtension(filepath.Ext(mediaPath)),
+						Status:            "completed",
+					}
+					hydrated = append(hydrated, part)
+					knownMedia[mediaPath] = part
+					present[mediaPath] = true
+				} else if !video && playgroundImagePathValid(mediaPath) {
+					part := playgroundChatMessagePart{
+						Kind:      "workspace_file",
+						FileName:  filepath.Base(mediaPath),
+						ImagePath: mediaPath,
+						Url:       ctrl.InferencePlaygroundImageURL(app.Owner, mediaPath),
+						Status:    "completed",
+					}
+					hydrated = append(hydrated, part)
+					knownMedia[mediaPath] = part
+					present[mediaPath] = true
+				}
 			}
 		}
+		hydrateMedia(referencedImages, false)
+		hydrateMedia(referencedVideos, true)
 		if len(hydrated) == 0 {
 			continue
 		}

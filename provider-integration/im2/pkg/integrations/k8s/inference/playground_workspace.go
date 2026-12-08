@@ -601,7 +601,12 @@ func (app *InferencePlaygroundApp) handleWorkspaceAttachLocked(threadId string, 
 		app.hubBroadcastNoticeLocked(threadId, 1, "Could not save the workbench record")
 	}
 
-	if job.Status.State != orcapi.JobStateRunning && !job.Status.State.IsFinal() {
+	if job.Status.State == orcapi.JobStateRunning {
+		wbEnabled := playgroundWorkbenchNormalizeInternetAccess(workbench.InternetAccess) == playgroundWorkbenchInternetEnabled
+		go func(jId string, enabled bool) {
+			_ = shared.JobApplyInternetAccess(jId, enabled)
+		}(job.Id, wbEnabled)
+	} else if !job.Status.State.IsFinal() {
 		go app.watchWorkspaceJobStartup(threadId, job.Id)
 	}
 	if createdNew {
@@ -802,9 +807,9 @@ func (app *InferencePlaygroundApp) runWorkspaceTurn(
 	hasTranscription := app.TranscriptionModel != ""
 	hasImageGen := app.ImageGenerationModel != ""
 	hasImageEdit := app.ImageEditModel != ""
-	internetAccess := app.internetAccessState(threadId)
-	if internetAccess == "" {
-		internetAccess = threadCopy.InternetAccess
+	internetAccess := playgroundWorkbenchInternetDisabled
+	if wb, hasWb := app.workbenchByIdLocked(threadCopy.WorkbenchId); hasWb {
+		internetAccess = playgroundWorkbenchNormalizeInternetAccess(wb.InternetAccess)
 	}
 	extraToolsInf := playgroundImageToolDefinitions(hasImageGen, hasImageEdit)
 	if hasTranscription {
@@ -1131,21 +1136,33 @@ func (app *InferencePlaygroundApp) applyAgentSnapshot(threadId string, persisted
 	}
 
 	app.mu.Lock()
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			loaded.StoragePath = app.Threads[i].StoragePath
-			loaded.Workspace = app.Threads[i].Workspace
-			loaded.WorkspaceJobId = app.Threads[i].WorkspaceJobId
-			loaded.WorkspaceFolder = app.Threads[i].WorkspaceFolder
-			loaded.WorkbenchId = app.Threads[i].WorkbenchId
-			loaded.MachineOptions = app.Threads[i].MachineOptions
-			loaded.CompactionTestRemaining = app.Threads[i].CompactionTestRemaining
-			if len(loaded.Compactions) == 0 && len(app.Threads[i].Compactions) > 0 {
-				loaded.Compactions = app.Threads[i].Compactions
-			}
-			app.Threads[i] = loaded
-			break
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		loaded.StoragePath = thread.StoragePath
+		loaded.Workspace = thread.Workspace
+		loaded.WorkspaceJobId = thread.WorkspaceJobId
+		loaded.WorkspaceFolder = thread.WorkspaceFolder
+		loaded.WorkbenchId = thread.WorkbenchId
+		loaded.MachineOptions = thread.MachineOptions
+		loaded.CompactionTestRemaining = thread.CompactionTestRemaining
+		if loaded.ParentThreadId == "" {
+			loaded.ParentThreadId = thread.ParentThreadId
 		}
+		if loaded.SubagentMode == "" {
+			loaded.SubagentMode = thread.SubagentMode
+		}
+		if loaded.SubagentStatus == "" {
+			loaded.SubagentStatus = thread.SubagentStatus
+		}
+		if loaded.StartedAt == 0 {
+			loaded.StartedAt = thread.StartedAt
+		}
+		if loaded.FinishedAt == 0 {
+			loaded.FinishedAt = thread.FinishedAt
+		}
+		if len(loaded.Compactions) == 0 && len(thread.Compactions) > 0 {
+			loaded.Compactions = thread.Compactions
+		}
+		*thread = loaded
 	}
 	isActive := runState == agentloop.AgentRunStateRunning || runState == agentloop.AgentRunStateAwaitingApproval
 	app.setThreadLoading(threadId, isActive)
@@ -1156,8 +1173,12 @@ func (app *InferencePlaygroundApp) applyAgentSnapshot(threadId string, persisted
 				app.hubSendThreadOpened(conn, detail)
 			}
 		}
+		if thread.ParentThreadId != "" {
+			app.hubBroadcastTasksLocked(thread.ParentThreadId)
+		} else {
+			app.hubBroadcastThreadSummaryLocked(threadId)
+		}
 	}
-	app.hubBroadcastThreadSummaryLocked(threadId)
 	app.mu.Unlock()
 }
 
@@ -1190,24 +1211,59 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 		}
 		return false
 
+	case "usage":
+		app.broadcastLiveUsage(threadId, InferenceChatUsage{
+			PromptTokens:        int(ev.Usage.PromptTokens),
+			CompletionTokens:    int(ev.Usage.CompletionTokens),
+			TotalTokens:         int(ev.Usage.TotalTokens),
+			PromptTokensDetails: util.OptValue(InferenceChatTokenDetails{CachedTokens: int(ev.Usage.CachedTokens)}),
+		}, InferenceChatUsage{
+			PromptTokens:        int(ev.LastUsage.PromptTokens),
+			CompletionTokens:    int(ev.LastUsage.CompletionTokens),
+			TotalTokens:         int(ev.LastUsage.TotalTokens),
+			PromptTokensDetails: util.OptValue(InferenceChatTokenDetails{CachedTokens: int(ev.LastUsage.CachedTokens)}),
+		})
+		return false
+
+	case "processes":
+		app.mu.Lock()
+		rootId := app.rootThreadIdLocked(threadId)
+		if app.ThreadProcesses == nil {
+			app.ThreadProcesses = map[string][]agentloop.AgentProcessInfo{}
+		}
+		app.ThreadProcesses[rootId] = ev.Processes
+		app.hubBroadcastTasksLocked(rootId)
+		app.mu.Unlock()
+		return false
+
 	case "approval":
 		app.mu.Lock()
 		var activeApproval *agentloop.AgentPendingApproval
-		for i := range app.Threads {
-			if app.Threads[i].Id == threadId {
-				app.Threads[i].RunState = ev.RunState
-				if ev.Approval != nil && ev.Approval.Active {
-					copyApproval := *ev.Approval
-					app.Threads[i].PendingApproval = &copyApproval
-					activeApproval = &copyApproval
-				} else {
-					app.Threads[i].PendingApproval = nil
+		parentId := ""
+		if thread, ok := app.threadByIdLocked(threadId); ok {
+			thread.RunState = ev.RunState
+			if ev.Approval != nil && ev.Approval.Active {
+				copyApproval := *ev.Approval
+				thread.PendingApproval = &copyApproval
+				activeApproval = &copyApproval
+			} else {
+				thread.PendingApproval = nil
+			}
+			if thread.ParentThreadId != "" {
+				parentId = thread.ParentThreadId
+				if activeApproval != nil {
+					thread.SubagentStatus = "awaiting_approval"
+				} else if thread.SubagentStatus == "awaiting_approval" {
+					thread.SubagentStatus = "running"
 				}
-				break
 			}
 		}
 		app.hubBroadcastApprovalLocked(threadId, activeApproval)
 		app.hubBroadcastWorkspaceStatusLocked(threadId)
+		if parentId != "" {
+			app.hubBroadcastTasksLocked(parentId)
+			app.playgroundSubagentNotifyWaitersLocked(parentId)
+		}
 		app.mu.Unlock()
 		return false
 
@@ -1226,12 +1282,24 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 			ev.OutputTokens,
 			ev.GenerationMs,
 		)
-		for i := range app.Threads {
-			if app.Threads[i].Id == threadId {
-				app.Threads[i].RunState = agentloop.AgentRunStateIdle
-				app.Threads[i].PendingApproval = nil
-				app.Threads[i].Revision++
-				break
+		parentId := ""
+		if thread, ok := app.threadByIdLocked(threadId); ok {
+			thread.RunState = agentloop.AgentRunStateIdle
+			thread.PendingApproval = nil
+			thread.Revision++
+			if thread.ParentThreadId != "" {
+				parentId = thread.ParentThreadId
+				thread.FinishedAt = ev.FinishedAt
+				if thread.FinishedAt == 0 {
+					thread.FinishedAt = time.Now().UnixMilli()
+				}
+				if thread.SubagentStatus != "stopped" {
+					if strings.TrimSpace(ev.Error) != "" {
+						thread.SubagentStatus = "failed"
+					} else {
+						thread.SubagentStatus = "completed"
+					}
+				}
 			}
 		}
 		app.applyChatUsage(threadId, InferenceChatUsage{
@@ -1250,12 +1318,20 @@ func (app *InferencePlaygroundApp) applyAgentEvent(threadId string, ev agentloop
 		app.hubBroadcastWorkspaceStatusLocked(threadId)
 		if thread, ok := app.threadByIdLocked(threadId); ok && ev.AssistantIndex >= 0 && ev.AssistantIndex < len(thread.Messages) {
 			app.hubBroadcastMessageFinishLocked(threadId, thread.Revision, ev.AssistantIndex, thread.Messages[ev.AssistantIndex])
-			app.hubBroadcastThreadSummaryLocked(threadId)
+			if parentId == "" {
+				app.hubBroadcastThreadSummaryLocked(threadId)
+			}
 		}
 		app.flushThreadImmediateLocked(threadId)
+		if parentId != "" {
+			app.hubBroadcastTasksLocked(parentId)
+			app.playgroundSubagentNotifyWaitersLocked(parentId)
+		}
 		app.hubScheduleIdleLocked()
 		app.mu.Unlock()
-		go app.playgroundMaybeTriggerBackgroundCompaction(threadId, ev.ModelName)
+		if parentId == "" {
+			go app.playgroundMaybeTriggerBackgroundCompaction(threadId, ev.ModelName)
+		}
 		return true
 	}
 	return false
@@ -1407,22 +1483,23 @@ func (app *InferencePlaygroundApp) requestWorkspaceProposal(ctx context.Context,
 }
 
 func (app *InferencePlaygroundApp) clearPendingApprovalLocked(threadId string) {
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			app.Threads[i].PendingApproval = nil
-			app.Threads[i].Dirty = true
-			break
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		thread.PendingApproval = nil
+		thread.Dirty = true
+		if thread.ParentThreadId != "" {
+			if thread.SubagentStatus == "awaiting_approval" {
+				thread.SubagentStatus = "running"
+			}
+			app.hubBroadcastTasksLocked(thread.ParentThreadId)
+			app.playgroundSubagentNotifyWaitersLocked(thread.ParentThreadId)
 		}
 	}
 	app.hubBroadcastApprovalLocked(threadId, nil)
 }
 
 func (app *InferencePlaygroundApp) setThreadRunStateLocked(threadId string, state string) {
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			app.Threads[i].RunState = state
-			break
-		}
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		thread.RunState = state
 	}
 }
 
@@ -1463,6 +1540,53 @@ func (app *InferencePlaygroundApp) handleApprovalResponseWireLocked(req playgrou
 
 	if app.agentMuxClients != nil {
 		if client, ok := app.agentMuxClients[threadId]; ok {
+			if kind == agentloop.AgentApprovalInternet {
+				workbenchId := strings.TrimSpace(decision.WorkbenchId)
+				jobId := ""
+				if thread, hasThread := app.threadByIdLocked(threadId); hasThread {
+					if workbenchId == "" {
+						workbenchId = strings.TrimSpace(thread.WorkbenchId)
+					}
+					if workbenchId == "" && thread.PendingApproval != nil {
+						workbenchId = strings.TrimSpace(thread.PendingApproval.WorkbenchId)
+					}
+					if thread.Workspace != nil {
+						jobId = strings.TrimSpace(thread.Workspace.JobId)
+					}
+				}
+				if wb, hasWb := app.workbenchByIdLocked(workbenchId); hasWb {
+					wb.InternetAccessRequested = true
+					if decision.Approved {
+						wb.InternetAccess = playgroundWorkbenchInternetEnabled
+					} else {
+						wb.InternetAccess = playgroundWorkbenchInternetDisabled
+					}
+					wb.UpdatedAt = time.Now().UnixMilli()
+					_ = inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, wb)
+					app.hubBroadcastWorkbenchUpsertLocked(*wb)
+					if jobId == "" {
+						jobId = strings.TrimSpace(wb.JobId)
+					}
+				}
+				app.clearPendingApprovalLocked(threadId)
+				app.hubBroadcastWorkspaceStatusLocked(threadId)
+				decisionCopy := decision
+				go func() {
+					if decisionCopy.Approved && jobId != "" {
+						if applyErr := shared.JobApplyInternetAccess(jobId, true); applyErr != nil {
+							decisionCopy.Approved = false
+							decisionCopy.Error = applyErr.Why
+						}
+					}
+					_ = client.send(agentloop.AgentMuxMessage{
+						Op:               agentloop.AgentMuxOpApprovalResponse,
+						ThreadId:         threadId,
+						ToolCallId:       toolCallId,
+						ApprovalDecision: &decisionCopy,
+					})
+				}()
+				return
+			}
 			_ = client.send(agentloop.AgentMuxMessage{
 				Op:               agentloop.AgentMuxOpApprovalResponse,
 				ThreadId:         threadId,

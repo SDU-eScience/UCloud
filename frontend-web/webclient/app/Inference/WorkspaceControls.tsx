@@ -27,12 +27,14 @@ import {IconButton} from "@/ui-components/IconButton";
 import {Selection} from "@/ui-components/ResourceBrowser";
 import {ProductSelector} from "@/Products/Selector";
 import ClickableDropdown from "@/ui-components/ClickableDropdown";
+import {CardClass} from "@/ui-components/Card";
 import {SwitcherClass, SwitcherDivider, SwitcherItem, SwitcherMenu, SwitcherRoot, SwitcherSection} from "@/ui-components/Switcher";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import {FIELD_NAVIGATION_SELECTOR, focusFirstNavigationTarget, KeyboardNavigation, ShortcutHint, SubmitShortcut} from "@/Applications/KeyboardNavigation";
 import {injectStyle} from "@/Unstyled";
 import {defaultModalStyle, fileSelectorModalStyle} from "@/Utilities/ModalUtilities";
 import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
+import {MandatoryField} from "@/UtilityComponents";
 
 export interface WorkspaceMountInfo {
     path: string;
@@ -73,6 +75,10 @@ export interface Workbench {
     jobId: string;
     createdAt: number;
     updatedAt: number;
+    jobState?: string;
+    jobExpiresAtMs?: number;
+    internetAccess?: "enabled" | "disabled";
+    internetAccessRequested?: boolean;
 }
 
 export interface PendingApprovalState {
@@ -138,6 +144,7 @@ function WorkspaceFolderPickerDialog({
         isOpen={open}
         onRequestClose={onClose}
         ariaHideApp={false}
+        className={CardClass}
         style={style}
         contentLabel="Select folder"
     >
@@ -204,16 +211,6 @@ const WorkspaceSwitcherClass = injectStyle("playground-workspace-switcher", k =>
     ${k} .ws-header-trigger:disabled {
         opacity: 0.5;
         cursor: not-allowed;
-    }
-    ${k} .ws-menu-note {
-        padding: 6px 8px 2px;
-        font-size: 11.5px;
-        line-height: 1.35;
-        color: var(--textSecondary);
-        overflow-wrap: anywhere;
-    }
-    ${k} .ws-menu-note.danger {
-        color: var(--errorMain);
     }
     ${k} .ws-extend-row {
         display: flex;
@@ -359,6 +356,7 @@ export function openWorkbenchDialog({
                     dialogStore.success();
                     client?.attachWorkspace(threadId, jobId, selectedFolderPath, workbenchId, createNewThread);
                 }}
+                onSaved={() => dialogStore.success()}
                 onCancel={() => dialogStore.success()}
                 cancelLabel="Cancel"
             />
@@ -417,28 +415,30 @@ function DeleteWorkbenchDialog({workbench, client}: {
     </div>;
 }
 
-export function NewWorkbenchButton({workspace, client, threadId, disabled = false}: {
+export function NewWorkbenchButton({workspace, client, threadId, disabled = false, className}: {
     workspace: PlaygroundWorkspaceStatus;
     client: PlaygroundClient | null;
     threadId: string;
     disabled?: boolean;
+    className?: string;
 }): React.ReactNode {
-    return <Button
-        type="button"
-        color="secondaryMain"
-        width="100%"
-        disabled={disabled || !client}
-        onClick={() => openWorkbenchDialog({
-            client,
-            threadId,
-            providerId: workspace.providerId,
-            folderPath: workspace.folderPath,
-            mode: "new",
-        })}
-    >
-        <Icon name="heroPlus" size={16} mr={8}/>
-        New workbench
-    </Button>;
+    return <TooltipV2 tooltip="New workbench" disabled={disabled || !client}>
+        <button
+            type="button"
+            className={className}
+            aria-label="New workbench"
+            disabled={disabled || !client}
+            onClick={() => openWorkbenchDialog({
+                client,
+                threadId,
+                providerId: workspace.providerId,
+                folderPath: workspace.folderPath,
+                mode: "new",
+            })}
+        >
+            <Icon name="heroFolderPlus" size={15}/>
+        </button>
+    </TooltipV2>;
 }
 
 export function WorkspaceSwitcher({
@@ -465,19 +465,23 @@ export function WorkspaceSwitcher({
     const liveMatchesGroup = liveWorkspace.workbenchId === (workbench?.id ?? "");
     const scopedWorkbench = (isActive && liveMatchesGroup ? liveWorkbench : undefined) ?? workbench;
     const useLiveWorkspace = isActive && liveMatchesGroup;
+    const scopedJobRunning = scopedWorkbench?.jobState === "RUNNING" && (scopedWorkbench?.jobExpiresAtMs ?? 0) > Date.now();
+    const scopedRemainingSeconds = scopedJobRunning
+        ? Math.max(0, Math.ceil(((scopedWorkbench?.jobExpiresAtMs ?? 0) - Date.now()) / 1000))
+        : 0;
     const workspace: PlaygroundWorkspaceStatus = useLiveWorkspace ? liveWorkspace : {
-        attached: false,
+        attached: Boolean(scopedWorkbench?.jobId && (scopedWorkbench?.jobState === "RUNNING" || scopedWorkbench?.jobState === "IN_QUEUE")),
         workbenchId: scopedWorkbench?.id ?? "",
         workbenchName: scopedWorkbench?.name ?? "",
         jobId: scopedWorkbench?.jobId ?? "",
         jobName: "",
         appName: scopedWorkbench?.appName ?? "",
         providerId: scopedWorkbench?.providerId ?? liveWorkspace.providerId,
-        state: "",
+        state: scopedWorkbench?.jobState ?? "",
         cpu: 0,
         memoryGb: 0,
         gpu: 0,
-        timeRemainingSeconds: 0,
+        timeRemainingSeconds: scopedRemainingSeconds,
         dynamicFolderMounts: false,
         folderPath: scopedWorkbench?.folderPath ?? "",
         mounts: [],
@@ -651,10 +655,6 @@ export function WorkspaceSwitcher({
                         overscrollBehavior: "contain",
                     }}
                 >
-            {workspace.error ? <div className={`ws-menu-note${workspace.state === "FAILURE" ? " danger" : ""}`}>
-                {workspace.error}
-            </div> : null}
-
             {workspace.folderPath ? <>
                 <SwitcherSection>
                     <SwitcherItem
@@ -677,7 +677,7 @@ export function WorkspaceSwitcher({
             </SwitcherSection> : null}
 
             {workspace.workbenchId !== "" && !active ? <>
-                <SwitcherDivider/>
+                {!workspace.folderPath ? <SwitcherDivider/> : null}
                 <SwitcherSection>
                     <SwitcherItem
                         icon="heroPencilSquare"
@@ -1144,6 +1144,9 @@ export async function launchWorkbenchJob(
     }
 
     const parameters: Record<string, compute.AppParameterValue> = {};
+    if (workbench.internetAccess !== "enabled") {
+        parameters.ucBlockInternet = {type: "boolean", value: true};
+    }
     const includeInitScript = options?.forceInitScript ?? !!workbench.jobId;
     if (includeInitScript && workbench.initScriptPath) {
         parameters.initScript = {type: "file", path: workbench.initScriptPath, readOnly: true};
@@ -1210,6 +1213,7 @@ function WorkspaceSelectorPanel({
     suggestedInitScript = "",
     workbench,
     onAttach,
+    onSaved,
     onCancel,
     cancelLabel = "Decline",
 }: {
@@ -1228,6 +1232,7 @@ function WorkspaceSelectorPanel({
     suggestedInitScript?: string;
     workbench?: PlaygroundWorkbench;
     onAttach: (jobId: string, folderPath: string, workbenchId: string) => void;
+    onSaved?: () => void;
     onCancel?: () => void;
     cancelLabel?: string;
 }): React.ReactNode {
@@ -1238,6 +1243,7 @@ function WorkspaceSelectorPanel({
     const [terminalVersion, setTerminalVersion] = React.useState("");
     const [workbenchName, setWorkbenchName] = React.useState(workbench?.name ?? initialName);
     const [workspaceFolder, setWorkspaceFolder] = React.useState(workbench?.folderPath ?? initialFolder);
+    const [internetAccess, setInternetAccess] = React.useState<"" | "enabled" | "disabled">(workbench ? workbench.internetAccess : "");
     const [initScript, setInitScript] = React.useState(suggestedInitScript);
     const [initScriptLoading, setInitScriptLoading] = React.useState(!!workbench && !!client && !suggestedInitScript);
     const [minCpu] = React.useState(Math.max(1, workbench?.minCpu || suggestedMinCpu));
@@ -1423,6 +1429,10 @@ function WorkspaceSelectorPanel({
             setError("Workbenches are only available while connected to the inference service.");
             return null;
         }
+        if (internetAccess !== "enabled" && internetAccess !== "disabled") {
+            setError("Choose whether internet access should be enabled or disabled.");
+            return null;
+        }
         const folderName = workspaceFolder.split("/").filter(Boolean).pop() || "workbench";
         const saved = await client.rpcSaveWorkbench({
             id: workbench?.id ?? "",
@@ -1436,14 +1446,55 @@ function WorkspaceSelectorPanel({
             minMemoryGb,
             timeAllocationHours: hours,
             initScript,
+            internetAccess,
         });
         if (!saved.id) throw new Error("The workbench was not saved.");
         return {id: saved.id, initScriptPath: saved.initScriptPath, jobId: saved.jobId};
     };
 
+    const editingRunningJob = Boolean(
+        workbench &&
+        workbench.jobId &&
+        workbench.jobState === "RUNNING" &&
+        workspaceFolder === workbench.folderPath &&
+        selectedJobId === ""
+    );
+
+    const handleSaveOnly = async () => {
+        if (!workspaceFolder) {
+            setError("Choose the folder the agent should work in.");
+            return;
+        }
+        if (internetAccess !== "enabled" && internetAccess !== "disabled") {
+            setError("Choose whether internet access should be enabled or disabled.");
+            return;
+        }
+        setSubmitting(true);
+        setError("");
+        try {
+            const savedWorkbench = await saveWorkbench();
+            if (!savedWorkbench) {
+                setSubmitting(false);
+                return;
+            }
+            if (onSaved) {
+                onSaved();
+            } else if (onCancel) {
+                onCancel();
+            }
+        } catch (err) {
+            setError(errorMessageOrDefault(err, "Failed to save the workbench."));
+            setSubmitting(false);
+        }
+    };
+
     const handleLaunch = async () => {
         if (!workspaceFolder) {
             setError("Choose the folder the agent should work in.");
+            return;
+        }
+        if (internetAccess !== "enabled" && internetAccess !== "disabled") {
+            setError("Choose whether internet access should be enabled or disabled.");
             return;
         }
         if (!selectedMachine) {
@@ -1469,6 +1520,9 @@ function WorkspaceSelectorPanel({
                 readOnly: false,
             }];
             const parameters: Record<string, compute.AppParameterValue> = {};
+            if (internetAccess !== "enabled") {
+                parameters.ucBlockInternet = {type: "boolean", value: true};
+            }
             const includeInitScript = savedWorkbench.jobId !== "";
             if (includeInitScript && savedWorkbench.initScriptPath) {
                 parameters.initScript = {type: "file", path: savedWorkbench.initScriptPath, readOnly: true};
@@ -1553,6 +1607,11 @@ function WorkspaceSelectorPanel({
     confirmRef.current = () => {
         if (submitting || loading || initScriptLoading) return;
         if (!workspaceFolder) return;
+        if (internetAccess !== "enabled" && internetAccess !== "disabled") return;
+        if (editingRunningJob) {
+            void handleSaveOnly();
+            return;
+        }
         if (selectedJobId === "") {
             if (!selectedMachine) return;
             void handleLaunch();
@@ -1584,9 +1643,10 @@ function WorkspaceSelectorPanel({
         onCancel();
     };
 
-    const canConfirm = !submitting && !loading && !initScriptLoading && (
-        selectedJobId !== "" || (selectedMachine !== null && workspaceFolder !== "")
-    );
+    const canConfirm = !submitting && !loading && !initScriptLoading &&
+        (internetAccess === "enabled" || internetAccess === "disabled") && (
+            editingRunningJob || selectedJobId !== "" || (selectedMachine !== null && workspaceFolder !== "")
+        );
     const jobChoices = React.useMemo<JobChoice[]>(() => {
         const choices: JobChoice[] = [{
             id: "",
@@ -1634,7 +1694,7 @@ function WorkspaceSelectorPanel({
             style={{display: "flex", flexDirection: "column", gap: 20}}
         >
             <div style={{display: "flex", flexDirection: "column", gap: 8}}>
-                <div style={{fontSize: 13, fontWeight: 600}}>Workbench name</div>
+                <div style={{fontSize: 13, fontWeight: 600}}>Workbench name <MandatoryField /></div>
                 <Input
                     value={workbenchName}
                     placeholder="e.g. React todo app"
@@ -1644,12 +1704,30 @@ function WorkspaceSelectorPanel({
             </div>
 
             <div style={{display: "flex", flexDirection: "column", gap: 8}}>
-                <div style={{fontSize: 13, fontWeight: 600}}>Working folder</div>
+                <div style={{fontSize: 13, fontWeight: 600}}>Working folder <MandatoryField /></div>
                 {suggestedFoldersHint ? <Text fontSize={12} color="textSecondary">{suggestedFoldersHint}</Text> : null}
                 <WorkspaceFolderInput
                     path={workspaceFolder}
                     onBrowse={folderPicker.open}
                 />
+            </div>
+
+            <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+                <div style={{fontSize: 13, fontWeight: 600}}>Internet access <MandatoryField /></div>
+                <Select
+                    value={internetAccess}
+                    data-job-info-field="internet-access"
+                    onChange={e => {
+                        const value = e.target.value;
+                        if (value === "enabled" || value === "disabled") {
+                            setInternetAccess(value);
+                        }
+                    }}
+                >
+                    {internetAccess === "" ? <option value="" disabled>Select internet access...</option> : null}
+                    <option value="disabled">Disabled: block outbound internet</option>
+                    <option value="enabled">Enabled: allow outbound internet</option>
+                </Select>
             </div>
 
             {workbench ? (
@@ -1760,6 +1838,16 @@ function WorkspaceSelectorPanel({
                         <ShortcutHint shortcut="Esc" modifiers={[]}/>
                     </Button>
                 ) : null}
+                {workbench && !editingRunningJob && selectedJobId === "" ? (
+                    <Button
+                        type="button"
+                        color="secondaryMain"
+                        disabled={submitting || loading || initScriptLoading || !workspaceFolder || (internetAccess !== "enabled" && internetAccess !== "disabled")}
+                        onClick={() => void handleSaveOnly()}
+                    >
+                        Save
+                    </Button>
+                ) : null}
                 <Button
                     type="button"
                     disabled={!canConfirm}
@@ -1767,10 +1855,14 @@ function WorkspaceSelectorPanel({
                 >
                     {submitting ? <UcxSpinner size={16} color="white" margin="0 8px 0 0"/> : null}
                     {submitting
-                        ? selectedJobId === ""
+                        ? editingRunningJob
+                            ? "Saving…"
+                            : selectedJobId === ""
                             ? "Starting…"
                             : "Connecting…"
-                        : selectedJobId === ""
+                        : editingRunningJob
+                            ? "Save changes"
+                            : selectedJobId === ""
                             ? (workbench ? "Save and start" : "New workbench")
                             : "Connect job"}
                     {submitting ? null : <SubmitShortcut />}
@@ -2154,18 +2246,26 @@ export function PendingApprovalCard({
         </div>;
     }
 
+    const internetWorkbenchId = approval.workbenchId || workspace.workbenchId;
     return <div style={cardStyle}>
         <Icon name="heroGlobeEuropeAfrica" size={22} color="textSecondary" mt={2}/>
         <div style={{flex: 1, display: "flex", flexDirection: "column", gap: 14, minWidth: 0}}>
             <div>
-                <div style={{fontSize: 15, fontWeight: 600, marginBottom: 6}}>{approval.title || "Allow internet access?"}</div>
+                <div style={{fontSize: 15, fontWeight: 600, marginBottom: 6}}>
+                    {approval.title || (internetWorkbenchId ? "Enable internet access for this workbench?" : "Allow internet access?")}
+                </div>
                 <Text color="textSecondary">
                     {approval.reason || (approval.url ? `The assistant wants to access ${approval.url}.` : "The assistant wants to access the internet.")}
                 </Text>
+                {internetWorkbenchId ? (
+                    <Text fontSize={12} color="textSecondary" mt={6}>
+                        Enabling this opens outbound internet access on the running workbench job without restarting it. If declined, the assistant will not ask again for this workbench, and you can enable it later in workbench settings.
+                    </Text>
+                ) : null}
             </div>
             <Flex gap="8px" justifyContent="flex-end" pt="14px" style={{borderTop: "1px solid var(--playground-border, var(--borderColor))"}}>
-                <Button type="button" color="secondaryMain" onClick={() => sendDecision({approved: false})}>Don't allow</Button>
-                <Button type="button" onClick={() => sendDecision({approved: true})}>Allow</Button>
+                <Button type="button" color="secondaryMain" onClick={() => sendDecision({approved: false, workbenchId: internetWorkbenchId})}>Don't allow</Button>
+                <Button type="button" onClick={() => sendDecision({approved: true, workbenchId: internetWorkbenchId})}>Allow</Button>
             </Flex>
         </div>
     </div>;

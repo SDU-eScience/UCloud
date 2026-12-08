@@ -10,6 +10,7 @@ import {
     PlaygroundInternetPermission,
     PlaygroundMessagePart,
     PlaygroundPendingApproval,
+    PlaygroundTask,
     PlaygroundThreadDetail,
     PlaygroundThreadSummary,
     PlaygroundTokenUsage,
@@ -41,6 +42,8 @@ export interface PlaygroundStoreState {
     selectedModelId: string;
     selectedReasoningEffort: string;
     activeThread: PlaygroundThreadDetail | null;
+    tasksByThread: Record<string, PlaygroundTask[]>;
+    composerFocusSeq: number;
 }
 
 const EMPTY_USAGE: PlaygroundTokenUsage = {input: 0, cachedInput: 0, output: 0, reported: 0};
@@ -76,10 +79,11 @@ export interface PlaygroundStore {
     setSelectedReasoningEffort(effort: string): void;
     setActiveThreadLocal(threadId: string, draftWorkbenchId?: string): void;
     setDraftWorkbenchId(workbenchId: string): void;
+    createThread(workbenchId: string): void;
     resetForProjectChange(): void;
     getDraft(threadId: string): string;
     setDraft(threadId: string, text: string): void;
-    buildCallbacks(onAuthExpired: () => void, onActiveThreadChange: (threadId: string) => void): PlaygroundClientCallbacks;
+    buildCallbacks(onAuthError: (statusCode: number, reason: string) => void, onActiveThreadChange: (threadId: string) => void): PlaygroundClientCallbacks;
     dispose(): void;
 }
 
@@ -136,7 +140,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         selectedModelId: initialModelId,
         selectedReasoningEffort: "",
         activeThread: null,
+        tasksByThread: {},
+        composerFocusSeq: 0,
     };
+
+    let pendingThreadCreation = false;
 
     const emit = () => {
         listeners.forEach(fn => fn());
@@ -206,6 +214,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             state = {...state, draftWorkbenchId: workbenchId};
             emit();
         },
+        createThread(workbenchId) {
+            if (!client) return;
+            pendingThreadCreation = true;
+            client.createThread(workbenchId);
+        },
         setActiveThreadLocal(threadId, draftWorkbenchId) {
             if (threadId === "") {
                 state = {
@@ -232,6 +245,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         resetForProjectChange() {
             hubEpoch = 0n;
             lastSeq = 0;
+            pendingThreadCreation = false;
             threadCache.clear();
             drafts.clear();
             state = {
@@ -256,6 +270,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 activeThreadId: "",
                 draftWorkbenchId: "",
                 activeThread: null,
+                tasksByThread: {},
             };
             emit();
         },
@@ -270,7 +285,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 drafts.set(key, text);
             }
         },
-        buildCallbacks(onAuthExpired, onActiveThreadChange): PlaygroundClientCallbacks {
+        buildCallbacks(onAuthError, onActiveThreadChange): PlaygroundClientCallbacks {
             return {
                 getSyncState: () => {
                     const active = state.activeThread;
@@ -324,8 +339,8 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         }, 1200);
                     }
                 },
-                onAuthError() {
-                    onAuthExpired();
+                onAuthError(statusCode, reason) {
+                    onAuthError(statusCode, reason);
                 },
                 onSeq(seq) {
                     if (seq > lastSeq) lastSeq = seq;
@@ -358,6 +373,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     }
                     const preferredModel = activeThread?.modelId || undefined;
                     const {modelId, effort} = resolveSelectedModel(catalog, state.selectedModelId, preferredModel);
+                    let tasksByThread = state.tasksByThread;
+                    if (activeThread) {
+                        const rootId = activeThread.parentThreadId || activeThread.id;
+                        tasksByThread = {...tasksByThread, [rootId]: activeThread.tasks};
+                    }
                     state = {
                         ...state,
                         catalog,
@@ -366,6 +386,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         loadingThreadIds: ack.loadingThreadIds,
                         activeThreadId,
                         activeThread,
+                        tasksByThread,
                         draftWorkbenchId: activeThread?.workbenchId ?? state.draftWorkbenchId,
                         selectedModelId: modelId,
                         selectedReasoningEffort: effort,
@@ -375,17 +396,24 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 },
                 onThreadOpened(detail) {
                     threadCache.set(detail.id, detail);
-                    const {modelId, effort} = resolveSelectedModel(state.catalog, state.selectedModelId, detail.modelId);
-                    const changed = state.activeThreadId !== detail.id;
+                    const createdThread = pendingThreadCreation;
+                    pendingThreadCreation = false;
+                    const preferred = createdThread ? undefined : detail.modelId;
+                    const {modelId, effort} = resolveSelectedModel(state.catalog, state.selectedModelId, preferred);
+                    const rootId = detail.parentThreadId || detail.id;
+                    const prevRootId = state.activeThread?.parentThreadId || state.activeThreadId;
+                    const changedRoot = prevRootId !== rootId;
                     state = {
                         ...state,
                         activeThreadId: detail.id,
                         activeThread: detail,
+                        tasksByThread: {...state.tasksByThread, [rootId]: detail.tasks},
                         draftWorkbenchId: detail.workbenchId,
                         selectedModelId: modelId,
                         selectedReasoningEffort: effort,
+                        composerFocusSeq: createdThread ? state.composerFocusSeq + 1 : state.composerFocusSeq,
                     };
-                    if (changed) onActiveThreadChange(detail.id);
+                    if (changedRoot) onActiveThreadChange(rootId);
                     emit();
                 },
                 onThreadSummary(summary) {
@@ -641,6 +669,21 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         workbenchId: status.workbenchId,
                         workspace: status,
                     }));
+                    if (status.workbenchId) {
+                        const expiresAtMs = status.state === "RUNNING" && status.timeRemainingSeconds > 0
+                            ? Date.now() + status.timeRemainingSeconds * 1000
+                            : 0;
+                        const nextJobState = status.attached ? status.state : "";
+                        state = {
+                            ...state,
+                            workbenches: state.workbenches.map(wb => wb.id === status.workbenchId ? {
+                                ...wb,
+                                jobId: status.jobId || wb.jobId,
+                                jobState: nextJobState,
+                                jobExpiresAtMs: expiresAtMs,
+                            } : wb),
+                        };
+                    }
                     emit();
                 },
                 onApprovalUpdate(threadId, approval) {
@@ -677,6 +720,32 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     if (severity >= 1 && message) {
                         sendFailureNotification(message);
                     }
+                },
+                onTasksUpdate(parentThreadId, tasks) {
+                    const nextTasksByThread = {...state.tasksByThread, [parentThreadId]: tasks};
+                    let nextActive = state.activeThread;
+                    if (nextActive) {
+                        const activeRootId = nextActive.parentThreadId || nextActive.id;
+                        if (activeRootId === parentThreadId) {
+                            let subagentStatus = nextActive.subagentStatus;
+                            if (nextActive.parentThreadId) {
+                                const matching = tasks.find(t => t.kind === "subagent" && t.id === nextActive!.id);
+                                if (matching) subagentStatus = matching.status;
+                            }
+                            nextActive = {
+                                ...nextActive,
+                                tasks,
+                                subagentStatus,
+                            };
+                            threadCache.set(nextActive.id, nextActive);
+                        }
+                    }
+                    state = {
+                        ...state,
+                        activeThread: nextActive,
+                        tasksByThread: nextTasksByThread,
+                    };
+                    emit();
                 },
             };
         },

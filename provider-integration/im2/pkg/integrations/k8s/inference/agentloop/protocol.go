@@ -20,9 +20,12 @@ const (
 	AgentMuxOpStopTurn         = "stop_turn"
 	AgentMuxOpApprovalResponse = "approval_response"
 	AgentMuxOpStatus           = "status"
+	AgentMuxOpListProcesses    = "list_processes"
+	AgentMuxOpKillProcess      = "kill_process"
 	AgentMuxOpEvent            = "event"
 	AgentMuxOpSnapshot         = "snapshot"
 	AgentMuxOpStatusReply      = "status_reply"
+	AgentMuxOpProcessesReply   = "processes_reply"
 	AgentMuxOpError            = "error"
 )
 
@@ -70,10 +73,15 @@ type AgentPersistedThread struct {
 	RunState        string                  `json:"runState,omitempty"`
 	PendingApproval *AgentPendingApproval   `json:"pendingApproval,omitempty"`
 	Compactions     []AgentCompactionRecord `json:"compactions,omitempty"`
+	ParentThreadId  string                  `json:"parentThreadId,omitempty"`
+	SubagentMode    string                  `json:"subagentMode,omitempty"`
+	SubagentStatus  string                  `json:"subagentStatus,omitempty"`
 }
 
 type AgentStartTurnPayload struct {
 	ThreadId         string               `json:"threadId"`
+	ParentThreadId   string               `json:"parentThreadId,omitempty"`
+	SubagentMode     string               `json:"subagentMode,omitempty"`
 	JobId            string               `json:"jobId"`
 	AgentToken       string               `json:"agentToken"`
 	ProviderHost     string               `json:"providerHost"`
@@ -107,6 +115,8 @@ type AgentMuxMessage struct {
 	BinaryHash       string                 `json:"binaryHash,omitempty"`
 	RunState         string                 `json:"runState,omitempty"`
 	Error            string                 `json:"error,omitempty"`
+	ProcessId        string                 `json:"processId,omitempty"`
+	Processes        []AgentProcessInfo     `json:"processes,omitempty"`
 }
 
 type AgentInternalChatStreamRequest struct {

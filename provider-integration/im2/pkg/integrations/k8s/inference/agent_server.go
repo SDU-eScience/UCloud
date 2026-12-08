@@ -1,12 +1,14 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
@@ -539,7 +542,13 @@ func inferenceAgentHandleThreadCheckpoint(w http.ResponseWriter, r *http.Request
 	defer lock.Unlock()
 
 	owner := inferenceAgentOwnerFromLease(lease)
-	current, exists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, req.ThreadId)
+	var current playgroundChatThread
+	var exists bool
+	if strings.TrimSpace(req.Thread.ParentThreadId) != "" {
+		current, exists = inferencePlaygroundSubagentLoadById(owner.CreatedBy, owner.Project, strings.TrimSpace(req.Thread.ParentThreadId), req.ThreadId)
+	} else {
+		current, exists = inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, req.ThreadId)
+	}
 	currentRev := lease.Revision
 	if exists && current.Revision > currentRev {
 		currentRev = current.Revision
@@ -641,6 +650,12 @@ func inferenceAgentHandleToolProxy(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
+	if toolName == agentloop.AgentToolNameSpawnSubagent || toolName == agentloop.AgentToolNameSubagent {
+		hub := playgroundHubAcquire(owner)
+		resp := hub.playgroundHandleSubagentToolProxy(r.Context(), req.ThreadId, req.ModelName, req.Call)
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
 
 	thread, exists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, req.ThreadId)
 	if !exists {
@@ -738,7 +753,17 @@ func inferenceAgentAttachWorkspaceFile(owner orcapi.ResourceOwner, job *orcapi.J
 		WorkspaceMimeType:      mimeType,
 		Status:                 "completed",
 	}
+	assetThreadId := threadId
+	if strings.HasPrefix(threadId, "sub-") {
+		hub := playgroundHubAcquire(owner)
+		hub.mu.Lock()
+		if rootId := hub.rootThreadIdLocked(threadId); rootId != "" {
+			assetThreadId = rootId
+		}
+		hub.mu.Unlock()
+	}
 	previewErr := ""
+	previewKind := ""
 	if slices.Contains([]string{".png", ".jpg", ".jpeg", ".webp", ".gif"}, ext) {
 		if info.Size() > playgroundImageMaxBytes {
 			previewErr = fmt.Sprintf("image exceeds %d byte inline preview limit", playgroundImageMaxBytes)
@@ -764,7 +789,7 @@ func inferenceAgentAttachWorkspaceFile(owner orcapi.ResourceOwner, job *orcapi.J
 				basePath, _, initErr := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project)
 				if initErr != nil {
 					previewErr = "unable to access chat image storage"
-				} else if thread, exists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, threadId); !exists {
+				} else if thread, exists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, assetThreadId); !exists {
 					previewErr = "thread record not found on disk"
 				} else {
 					dir := playgroundImagesDirectory(playgroundChatsRoot(basePath), thread)
@@ -781,12 +806,60 @@ func inferenceAgentAttachWorkspaceFile(owner orcapi.ResourceOwner, job *orcapi.J
 							previewErr = "unable to write inline image preview"
 						} else if rel, relErr := filepath.Rel(playgroundChatsRoot(basePath), targetInternal); relErr == nil {
 							part.ImagePath = filepath.ToSlash(rel)
+							previewKind = "image"
 						} else {
 							previewErr = "unable to resolve inline image path"
 						}
 					}
 				}
 			}
+		}
+	} else if slices.Contains([]string{".mp4", ".webm", ".mov", ".ogv"}, ext) {
+		if info.Size() > playgroundVideoMaxBytes {
+			previewErr = fmt.Sprintf("video exceeds %d byte inline preview limit", playgroundVideoMaxBytes)
+		} else if srcFile, opened := filesystem.OpenFile(internalPath, unix.O_RDONLY, 0); !opened {
+			previewErr = "unable to read video file for inline playback"
+		} else {
+			var header [512]byte
+			n, readErr := io.ReadFull(srcFile, header[:])
+			if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+				previewErr = "unable to read video file for inline playback"
+			} else {
+				normalizedExt, detectedMime := playgroundVideoDetectContentType(ext, header[:n])
+				if normalizedExt == "" {
+					previewErr = fmt.Sprintf("file is not a supported video format (%s)", http.DetectContentType(header[:n]))
+				} else {
+					part.WorkspaceMimeType = detectedMime
+					basePath, _, initErr := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project)
+					if initErr != nil {
+						previewErr = "unable to access chat media storage"
+					} else if thread, exists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, assetThreadId); !exists {
+						previewErr = "thread record not found on disk"
+					} else {
+						dir := playgroundImagesDirectory(playgroundChatsRoot(basePath), thread)
+						if filesystem.DoCreateFolder(dir) != nil {
+							previewErr = "unable to create chat media directory"
+						} else {
+							token := util.SecureToken()
+							if len(token) > 16 {
+								token = token[:16]
+							}
+							fileName := "job-video-" + token + normalizedExt
+							targetInternal := filepath.Join(dir, fileName)
+							reader := io.MultiReader(bytes.NewReader(header[:n]), srcFile)
+							if filesystem.WriteFileAtomicFromReader(targetInternal, reader, playgroundVideoMaxBytes, 0660) != nil {
+								previewErr = "unable to write inline video snapshot"
+							} else if rel, relErr := filepath.Rel(playgroundChatsRoot(basePath), targetInternal); relErr == nil {
+								part.ImagePath = filepath.ToSlash(rel)
+								previewKind = "video"
+							} else {
+								previewErr = "unable to resolve inline video path"
+							}
+						}
+					}
+				}
+			}
+			util.SilentClose(srcFile)
 		}
 	}
 
@@ -798,7 +871,11 @@ func inferenceAgentAttachWorkspaceFile(owner orcapi.ResourceOwner, job *orcapi.J
 		"size_bytes":     info.Size(),
 	}
 	if part.ImagePath != "" {
-		outputFields["markdown"] = playgroundImageMarkdown(label, part.ImagePath)
+		if previewKind == "video" {
+			outputFields["markdown"] = playgroundVideoMarkdown(label, part.ImagePath)
+		} else {
+			outputFields["markdown"] = playgroundImageMarkdown(label, part.ImagePath)
+		}
 	} else if previewErr != "" {
 		outputFields["preview_error"] = previewErr
 	}
@@ -957,11 +1034,14 @@ func inferenceAgentHandleWorkspaceContext(w http.ResponseWriter, r *http.Request
 	}
 	wsCtx := inferenceAgentBuildWorkspaceContext(job, req.ThreadId, ws)
 	wsCtx.InitScriptCacheEnabled = shared.ServiceConfig.Registry.Enabled
+	wsCtx.InternetAccess = playgroundWorkbenchInternetDisabled
 	if workbench, ok := inferenceAgentResolveWorkbench(owner, thread, threadExists, job); ok {
 		wsCtx.WorkbenchId = workbench.Id
 		wsCtx.WorkbenchName = workbench.Name
 		wsCtx.InitScriptPath = workbench.InitScriptPath
 		wsCtx.InitScript = inferencePlaygroundWorkbenchReadInitScriptFor(owner.CreatedBy, owner.Project, workbench)
+		wsCtx.InternetAccess = playgroundWorkbenchNormalizeInternetAccess(workbench.InternetAccess)
+		wsCtx.InternetAccessRequested = workbench.InternetAccessRequested
 		hasInit := playgroundJobHasInitScript(job)
 		wsCtx.InitScriptApplied = hasInit
 		wsCtx.InitScriptPending = workbench.InitScriptPath != "" && !hasInit

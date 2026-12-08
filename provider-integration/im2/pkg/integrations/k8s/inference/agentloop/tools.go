@@ -285,12 +285,54 @@ func AgentToolDefRequestExtendTime() AgentChatTool {
 func AgentToolDefAttachJobFile() AgentChatTool {
 	return AgentToolDefinitionOptional(
 		AgentToolNameAttachJobFile,
-		"Expose a file created or located inside the job working folder or another mounted folder directly to the user in the chat UI (with inline image preview for images or a downloadable file card). For images, the result includes a `markdown` field to place in your reply where the image should appear. Always call attach_job_file whenever you want to display an image in the current reply (even if its bytes are identical or similar to an earlier file); never guess, construct, or copy `#ucloud-image:` paths from memory or other threads.",
+		"Attach a file from the job working folder or another mounted UCloud folder to the current chat reply (ephemeral container paths such as /tmp are not supported). Supported images (PNG, JPEG, WebP, GIF up to 64 MiB) and videos (MP4, WebM, MOV, OGV up to 256 MiB; prefer H.264/AAC MP4 or WebM for browser playback) are snapshotted into the chat thread and return a `markdown` embed (`#ucloud-image:...` or `#ucloud-video:...`). Place that `markdown` in your reply where the media should appear inline; if omitted, it appears in the attachment strip at the bottom of the message. Other files (or oversized media) appear as a bottom attachment tile linking to the file's folder in the UCloud file manager. Always call attach_job_file whenever you want to display an image or video in the current reply; never guess, construct, or copy `#ucloud-image:` or `#ucloud-video:` paths from memory or other threads.",
 		map[string]any{
-			"path":  map[string]any{"type": "string", "description": "Absolute path inside the job (for example inside the working folder)."},
-			"label": map[string]any{"type": "string", "description": "Optional display label for the file."},
+			"path":  map[string]any{"type": "string", "description": "Absolute path inside the job, located in the working folder or another mounted UCloud folder."},
+			"label": map[string]any{"type": "string", "description": "Optional display label for the file or media."},
 		},
 		[]string{"path"},
+	)
+}
+
+func AgentToolDefSpawnSubagent() AgentChatTool {
+	return AgentToolDefinitionOptional(
+		AgentToolNameSpawnSubagent,
+		"Spawn an asynchronous background sub-agent with its own isolated context window to handle noisy exploration, independent analysis, or parallel work. Returns a `subagent_id` immediately so you can launch multiple sub-agents in parallel or continue other work. Use the `subagent` tool (`wait`, `status`, `list`, `stop`) to check progress or collect results. The sub-agent does not see this conversation, so include all necessary context and explicit deliverable instructions in `prompt`.",
+		map[string]any{
+			"title":  map[string]any{"type": "string", "description": "Short 3-6 word title describing the sub-agent's task, shown in the UI."},
+			"prompt": map[string]any{"type": "string", "description": "Complete, self-contained task instructions and any needed context for the sub-agent."},
+			"mode": map[string]any{
+				"type":        "string",
+				"enum":        []string{"general", "explore"},
+				"description": "Execution mode: 'explore' restricts the sub-agent to read-only tools; 'general' grants full workspace tools (default: 'general').",
+				"default":     "general",
+			},
+		},
+		[]string{"title", "prompt"},
+	)
+}
+
+func AgentToolDefSubagent() AgentChatTool {
+	return AgentToolDefinitionOptional(
+		AgentToolNameSubagent,
+		"Inspect, wait for, or stop background sub-agents started with `spawn_subagent`. Use `list` to see all sub-agents for this thread, `status` to read the current state and final result of one sub-agent, `wait` to block until a sub-agent (or any running sub-agent if `subagent_id` is omitted) completes or needs user approval, and `stop` to interrupt a running sub-agent.",
+		map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"list", "status", "wait", "stop"},
+				"description": "Operation to perform on background sub-agents.",
+			},
+			"subagent_id": map[string]any{
+				"type":        "string",
+				"description": "ID returned by spawn_subagent. Required for status and stop; optional for wait (waits for any running sub-agent when omitted).",
+			},
+			"timeout_seconds": map[string]any{
+				"type":        "integer",
+				"description": "Maximum seconds to wait when action is 'wait' (default 30, max 120).",
+				"default":     30,
+			},
+		},
+		[]string{"action"},
 	)
 }
 

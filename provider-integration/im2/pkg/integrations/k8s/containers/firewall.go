@@ -3,17 +3,111 @@ package containers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"time"
 
+	"ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 
 	core "k8s.io/api/core/v1"
 	networking "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"ucloud.dk/shared/pkg/log"
 	orc "ucloud.dk/shared/pkg/orchestrators"
+	"ucloud.dk/shared/pkg/util"
 )
+
+func jobBlockInternetParameterEnabled(job *orc.Job) bool {
+	if job == nil {
+		return false
+	}
+	param, ok := job.Specification.Parameters[shared.JobBlockInternetParam]
+	if !ok || param.Type != orc.AppParameterValueTypeBoolean {
+		return false
+	}
+	enabled, _ := param.Value.(bool)
+	return enabled
+}
+
+func appendEgressRuleUnique(policy *networking.NetworkPolicy, rule networking.NetworkPolicyEgressRule) {
+	for _, existing := range policy.Spec.Egress {
+		if reflect.DeepEqual(existing, rule) {
+			return
+		}
+	}
+	policy.Spec.Egress = append(policy.Spec.Egress, rule)
+}
+
+func jobApplyInternetAccess(jobId string, enabled bool) *util.HttpError {
+	if enabled {
+		if job, ok := controller.JobRetrieveActive(jobId); ok && job != nil && shared.IsSensitiveProject(job.Owner.Project.Value) {
+			return util.UserHttpError("Internet access cannot be enabled in a sensitive project")
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if !enabled {
+		policies := K8sClient.NetworkingV1().NetworkPolicies(ServiceConfig.Compute.Namespace)
+		dnsRule := shared.ClusterDNSEgressRule()
+		im2Rule := shared.IM2EgressRule()
+		for {
+			if ctx.Err() != nil {
+				return util.UserHttpError("timed out updating job network policy")
+			}
+			policy, err := policies.Get(ctx, shared.FirewallName(jobId), v1.GetOptions{})
+			if err == nil {
+				before := len(policy.Spec.Egress)
+				appendEgressRuleUnique(policy, dnsRule)
+				appendEgressRuleUnique(policy, im2Rule)
+				if len(policy.Spec.Egress) != before {
+					_, err = policies.Update(ctx, policy, v1.UpdateOptions{})
+				}
+			}
+			if err == nil || apierrors.IsNotFound(err) {
+				break
+			}
+			if !apierrors.IsConflict(err) {
+				return util.HttpErrorFromErr(err)
+			}
+			select {
+			case <-ctx.Done():
+				return util.UserHttpError("timed out updating job network policy")
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+
+	var labelPatch []byte
+	if enabled {
+		labelPatch = []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null}}}`, shared.JobFirewallSensitiveLabel))
+	} else {
+		labelPatch = []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"true"}}}`, shared.JobFirewallSensitiveLabel))
+	}
+	idLabel := shared.JobIdLabel(jobId)
+	selector := fmt.Sprintf("%s=%s", idLabel.First, idLabel.Second)
+	pods, err := K8sClient.CoreV1().Pods(ServiceConfig.Compute.Namespace).List(ctx, v1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return util.HttpErrorFromErr(err)
+	}
+	for i := range pods.Items {
+		podName := pods.Items[i].Name
+		if _, patchErr := K8sClient.CoreV1().Pods(ServiceConfig.Compute.Namespace).Patch(
+			ctx,
+			podName,
+			types.MergePatchType,
+			labelPatch,
+			v1.PatchOptions{},
+		); patchErr != nil && !apierrors.IsNotFound(patchErr) {
+			return util.HttpErrorFromErr(patchErr)
+		}
+	}
+	return nil
+}
 
 func prepareFirewallOnJobCreate(
 	job *orc.Job,
@@ -28,7 +122,12 @@ func prepareFirewallOnJobCreate(
 
 	isSensitiveProject := shared.IsSensitiveProject(job.Owner.Project.Value)
 	if isSensitiveProject {
-		pod.ObjectMeta.Labels["ucloud.dk/firewallSensitive"] = "true"
+		pod.ObjectMeta.Labels[shared.JobFirewallSensitiveLabel] = "true"
+	}
+	if jobBlockInternetParameterEnabled(job) {
+		pod.ObjectMeta.Labels[shared.JobFirewallSensitiveLabel] = "true"
+		appendEgressRuleUnique(firewall, shared.ClusterDNSEgressRule())
+		appendEgressRuleUnique(firewall, shared.IM2EgressRule())
 	}
 
 	var peers []orc.AppParameterValue
