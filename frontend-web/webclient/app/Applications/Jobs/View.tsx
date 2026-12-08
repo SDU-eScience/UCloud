@@ -64,6 +64,7 @@ import {PublicLinkBrowse} from "../PublicLinks/PublicLinkBrowse";
 import {PrivateNetworkBrowse} from "../PrivateNetwork/PrivateNetworkBrowse";
 import {NetworkIPBrowse} from "../NetworkIP/NetworkIPBrowse";
 import Warning from "@/ui-components/Warning";
+import {TooltipV2} from "@/ui-components/Tooltip";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -1919,15 +1920,25 @@ function accessResourceLabel(
     if (isVmNetworkValue(resource)) {
         const network = privateNetworksById[resource.id];
         const name = network?.specification.name || network?.status.subdomain || resource.id;
-        return resource.ips?.length ? `${name} (${resource.ips.join(", ")})` : name;
+        return resource.ips?.length ? <Flex>{name} ({resource.ips.map((ip, idx, arr)  => <>
+            <IpAddressWithCopy ipAddress={ip} /> {idx === arr.length - 1 ? null : ","}
+        </>)})</Flex> : name;
     }
 
     if (resource.type === "network") {
         const ip = publicIpsById[resource.id];
-        return ip?.status.ipAddress ?? resource.id;
+        const ipAddress = ip.status.ipAddress;
+        if (ipAddress) {
+            return <IpAddressWithCopy ipAddress={ipAddress} />
+        }
+        return resource.id;
     }
 
     return resource.type;
+}
+
+function IpAddressWithCopy({ipAddress}: {ipAddress: string}) {
+    return <Box width="fit-content" cursor="pointer" onClick={() => copyToClipboard(ipAddress)}><TooltipV2 tooltip="Click to copy IP address">{ipAddress}</TooltipV2></Box>
 }
 
 export interface ParsedSshAccess {
