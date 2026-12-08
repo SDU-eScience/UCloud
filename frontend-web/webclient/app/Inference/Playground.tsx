@@ -365,7 +365,7 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
     }
 
     ${k} .inference-workbench-empty {
-        padding: 2px 8px 4px 24px;
+        padding: 2px 8px 4px 30px;
         font-size: 12px;
         color: var(--textSecondary);
         opacity: 0.72;
@@ -3335,6 +3335,24 @@ function isEscaped(text: string, idx: number): boolean {
     return slashCount % 2 === 1;
 }
 
+function ThreadRowGutter({thread, loading, unreadThreadIds}: {
+    thread: ThreadListItem;
+    loading: boolean;
+    unreadThreadIds: string[];
+}): React.ReactNode {
+    const working = loading || thread.loading || thread.runState === "running";
+    const awaiting = thread.runState === "awaiting_approval" || thread.hasPendingApproval;
+    const unread = !working && (awaiting || unreadThreadIds.includes(thread.id));
+    return <span style={{width: 20, flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center"}}>
+        {working ? <UcxSpinner size={14}/> : unread ? (
+            <span
+                title={awaiting ? "Waiting for approval" : "New activity"}
+                style={{width: 8, height: 8, borderRadius: "50%", background: awaiting ? "var(--warningMain)" : "var(--primaryMain)", flexShrink: 0}}
+            />
+        ) : null}
+    </span>;
+}
+
 function ThreadListNode({
     connected,
     connectionStatus,
@@ -3588,11 +3606,11 @@ function ThreadListNode({
                                                 style={{
                                                     display: "flex",
                                                     alignItems: "center",
-                                                    gap: 8,
+                                                    gap: 6,
                                                     flex: 1,
                                                     minWidth: 0,
                                                     border: 0,
-                                                    padding: "0 6px 0 24px",
+                                                    padding: "0 6px 0 4px",
                                                     textAlign: "left",
                                                     cursor: "pointer",
                                                     background: "transparent",
@@ -3602,7 +3620,7 @@ function ThreadListNode({
                                                     textOverflow: "ellipsis",
                                                 }}
                                             >
-                                                {loadingThreadIds.includes(thread.id) || thread.loading || thread.runState === "running" ? <UcxSpinner size={14}/> : thread.runState === "awaiting_approval" || thread.hasPendingApproval ? <span title="Waiting for approval" style={{width: 8, height: 8, borderRadius: "50%", background: "var(--warningMain)", flexShrink: 0}}/> : null}
+                                                <ThreadRowGutter thread={thread} loading={loadingThreadIds.includes(thread.id)} unreadThreadIds={state.unreadThreadIds}/>
                                                 <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis"}}>{thread.title || "New thread"}</span>
                                             </button>
                                             {threadActive ? (

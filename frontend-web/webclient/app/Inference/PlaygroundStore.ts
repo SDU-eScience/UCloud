@@ -44,6 +44,7 @@ export interface PlaygroundStoreState {
     activeThread: PlaygroundThreadDetail | null;
     tasksByThread: Record<string, PlaygroundTask[]>;
     composerFocusSeq: number;
+    unreadThreadIds: string[];
 }
 
 const EMPTY_USAGE: PlaygroundTokenUsage = {input: 0, cachedInput: 0, output: 0, reported: 0};
@@ -142,6 +143,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         activeThread: null,
         tasksByThread: {},
         composerFocusSeq: 0,
+        unreadThreadIds: [],
     };
 
     let pendingThreadCreation = false;
@@ -239,6 +241,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 draftWorkbenchId: cached?.workbenchId ?? state.draftWorkbenchId,
                 selectedModelId: resolved ? resolved.modelId : state.selectedModelId,
                 selectedReasoningEffort: resolved ? resolved.effort : state.selectedReasoningEffort,
+                unreadThreadIds: state.unreadThreadIds.filter(id => id !== threadId),
             };
             emit();
         },
@@ -271,6 +274,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 draftWorkbenchId: "",
                 activeThread: null,
                 tasksByThread: {},
+                unreadThreadIds: [],
             };
             emit();
         },
@@ -412,6 +416,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         selectedModelId: modelId,
                         selectedReasoningEffort: effort,
                         composerFocusSeq: createdThread ? state.composerFocusSeq + 1 : state.composerFocusSeq,
+                        unreadThreadIds: state.unreadThreadIds.filter(id => id !== detail.id),
                     };
                     if (changedRoot) onActiveThreadChange(rootId);
                     emit();
@@ -434,7 +439,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         };
                         threadCache.set(summary.id, nextActive);
                     }
-                    state = {...state, threads: sorted, activeThread: nextActive};
+                    let unreadThreadIds = state.unreadThreadIds;
+                    if (summary.id !== state.activeThreadId && !unreadThreadIds.includes(summary.id)) {
+                        unreadThreadIds = [...unreadThreadIds, summary.id];
+                    }
+                    state = {...state, threads: sorted, activeThread: nextActive, unreadThreadIds};
                     syncGlobalThreadStore(sorted);
                     emit();
                 },
@@ -450,6 +459,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         loadingThreadIds: nextLoading,
                         activeThreadId: wasActive ? "" : state.activeThreadId,
                         activeThread: wasActive ? null : state.activeThread,
+                        unreadThreadIds: state.unreadThreadIds.filter(id => id !== threadId),
                     };
                     if (wasActive) onActiveThreadChange("");
                     syncGlobalThreadStore(nextThreads);
