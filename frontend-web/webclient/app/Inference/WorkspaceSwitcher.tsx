@@ -12,7 +12,7 @@ import {injectStyle} from "@/Unstyled";
 import {defaultModalStyle} from "@/Utilities/ModalUtilities";
 import {bulkRequestOf, errorMessageOrDefault, shortUUID} from "@/UtilityFunctions";
 import {Button, Icon, Input, Text} from "@/ui-components";
-import {SwitcherClass, SwitcherDivider, SwitcherItem, SwitcherMenu, SwitcherRoot, SwitcherSection, useMenuDismissal} from "@/ui-components/Switcher";
+import {SwitcherClass, SwitcherConfirm, SwitcherDivider, SwitcherItem, SwitcherMenu, SwitcherRoot, SwitcherSection, useMenuDismissal} from "@/ui-components/Switcher";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import {PlaygroundClient, PlaygroundWorkbench, PlaygroundWorkspaceInterface, PlaygroundWorkspaceStatus} from "./PlaygroundProtocol";
 import {emptyWorkspaceStatus, selectActiveWorkspace, selectConnectionStatus, selectIsConnected, usePlaygroundSelector, usePlaygroundStore} from "./PlaygroundStore";
@@ -513,7 +513,7 @@ export function WorkspaceSwitcher({
                                         <button
                                             key={h}
                                             type="button"
-                                            className="quick-extend-btn"
+                                            className="menu-pill-btn"
                                             disabled={busyAction !== null}
                                             onClick={() => void handleExtend(h)}
                                         >
@@ -596,17 +596,13 @@ export function WorkspaceSwitcher({
                                 onClick={() => setOpen(false)}
                             />
                             {active ? (
-                                confirmStop ? <div className="menu-confirm">
-                                    <div className="shutdown-text">
-                                        Stop job #{shortUUID(workspace.jobId)}? Any running agent turn in this job will stop.
-                                    </div>
-                                    <div className="confirm-buttons">
-                                        <Button type="button" height="26px" color="secondaryMain" onClick={() => setConfirmStop(false)}>Cancel</Button>
-                                        <Button type="button" height="26px" color="errorMain" textColor="fixedWhite" disabled={busyAction !== null} onClick={() => void handleStop()}>
-                                            Stop job
-                                        </Button>
-                                    </div>
-                                </div> : <SwitcherItem danger icon="heroTrash" label="Stop job" disabled={busyAction !== null} onClick={() => setConfirmStop(true)}/>
+                                confirmStop ? <SwitcherConfirm
+                                    message={`Stop job #${shortUUID(workspace.jobId)}? Any running agent turn in this job will stop.`}
+                                    confirmLabel="Stop job"
+                                    disabled={busyAction !== null}
+                                    onCancel={() => setConfirmStop(false)}
+                                    onConfirm={() => void handleStop()}
+                                /> : <SwitcherItem danger icon="heroTrash" label="Stop job" disabled={busyAction !== null} onClick={() => setConfirmStop(true)}/>
                             ) : null}
                         </SwitcherSection>
                     </> : null}

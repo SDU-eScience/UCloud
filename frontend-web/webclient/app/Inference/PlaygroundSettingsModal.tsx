@@ -3,7 +3,7 @@ import {useCallback, useEffect, useMemo, useState} from "react";
 import {CodeEditor} from "@/Editor/CodeEditor";
 import {sendFailureNotification} from "@/Notifications";
 import Routes from "@/Routes";
-import {SettingsModalShell} from "@/Terminal/Shared";
+import {SettingsModalShell} from "@/ui-components/SettingsShell";
 import {injectStyle} from "@/Unstyled";
 import {errorMessageOrDefault} from "@/UtilityFunctions";
 import Button from "@/ui-components/Button";

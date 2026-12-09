@@ -1,10 +1,20 @@
 import * as React from "react";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {injectStyle} from "@/Unstyled";
 import Icon from "@/ui-components/Icon";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import Warning from "@/ui-components/Warning";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
-import {SwitcherMenu, SwitcherRoot, SwitcherTrigger, useMenuDismissal} from "@/ui-components/Switcher";
+import {
+    SwitcherConfirm,
+    SwitcherDivider,
+    SwitcherItem,
+    SwitcherMenu,
+    SwitcherRoot,
+    SwitcherSection,
+    SwitcherTrigger,
+    useMenuDismissal,
+} from "@/ui-components/Switcher";
 import Button from "@/ui-components/Button";
 import {TerminalSessionDetail, TerminalSessionSummary} from "@/UCloud/TerminalSessionsApi";
 import JobsApi, {ComputeSupport, Job} from "@/UCloud/JobsApi";
@@ -585,18 +595,21 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
         else subItemRefs.current.delete(idx);
     };
 
-    return <SwitcherRoot rootRef={rootRef}>
+    return <SwitcherRoot rootRef={rootRef} className={SessionSwitcherClass}>
         <SwitcherTrigger
             open={open}
             onClick={() => onOpenChange(!open)}
             tooltip={switcherShortcutHint ? `Switch or manage terminal sessions (${switcherShortcutHint})` : "Switch or manage terminal sessions"}
             title={activeSession ? activeSession.title : "Terminals"}
-            jobId={activeSession?.jobId}
-            time={activeTimeLeftMs !== undefined ? formatTimeLeft(activeTimeLeftMs) : undefined}
-            timeExpiring={activeIsExpiringSoon}
+            subtitle={activeSession ? `#${shortUUID(activeSession.jobId)}` : undefined}
+            trailing={activeTimeLeftMs !== undefined ? <>
+                {activeIsExpiringSoon ? <Icon name="heroExclamationTriangle" size={12} /> : null}
+                <span>{formatTimeLeft(activeTimeLeftMs)}</span>
+            </> : undefined}
+            warning={activeIsExpiringSoon}
         />
 
-        {!open ? null : <SwitcherMenu menuRef={menuRef} label="Terminal sessions menu" onKeyDown={handleMenuKeyDown}>
+        {!open ? null : <SwitcherMenu menuRef={menuRef} label="Terminal sessions menu" managedActive onKeyDown={handleMenuKeyDown}>
             <MenuFilterInput
                 inputRef={searchRef}
                 value={filter}
@@ -634,14 +647,14 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                                 {activeTimeLeftMs <= 0 ? "Job has expired" : `Job expires in ${formatTimeLeft(activeTimeLeftMs, true)}`}
                             </div>
                             {activeCanExtend ? <div className="warning-extend-row">
-                                {EXTEND_PRESETS.map(p => <button key={p.hours} type="button" className="quick-extend-btn" disabled={extending} onClick={() => void handleExtendJob(p.hours)}>
+                                {EXTEND_PRESETS.map(p => <button key={p.hours} type="button" className="menu-pill-btn" disabled={extending} onClick={() => void handleExtendJob(p.hours)}>
                                     {p.short}
                                 </button>)}
                             </div> : null}
                         </div>
                     </Warning>
                 </div>
-                <div className="menu-divider" role="separator" />
+                <SwitcherDivider />
             </> : null}
 
             <div className="menu-scroll">
@@ -692,64 +705,54 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                 })}
             </div>
 
-            <div className="menu-divider" role="separator" />
-            <div className="menu-section">
-                <button
-                    ref={el => { newSessionTriggerRef.current = el; registerMainRef("new-session")(el); }}
-                    type="button"
-                    role="menuitem"
-                    aria-haspopup="menu"
-                    aria-expanded={openSubmenu === "new-session"}
-                    className="menu-item"
-                    data-active={(activeEntryId === "new-session" && !submenuKeyboardFocused) || openSubmenu === "new-session"}
+            <SwitcherDivider />
+            <SwitcherSection>
+                <SwitcherItem
+                    itemRef={el => { newSessionTriggerRef.current = el as HTMLButtonElement | null; registerMainRef("new-session")(el); }}
+                    icon="heroPlus"
+                    label="New session"
+                    chevron={<Icon name="heroChevronRight" size={13} />}
+                    ariaHaspopup="menu"
+                    ariaExpanded={openSubmenu === "new-session"}
+                    active={(activeEntryId === "new-session" && !submenuKeyboardFocused) || openSubmenu === "new-session"}
                     onMouseEnter={hoverMain("new-session", "new-session")}
                     onClick={() => positionAndOpenSubmenu("new-session", true)}
-                >
-                    <span className="menu-item-icon"><Icon name="heroPlus" size={14} /></span>
-                    <span className="menu-item-label">New session</span>
-                    <span className="menu-item-chevron"><Icon name="heroChevronRight" size={13} /></span>
-                </button>
-            </div>
+                />
+            </SwitcherSection>
 
             {!activeSession ? null : <>
-                <div className="menu-divider" role="separator" />
-                <div className="menu-section">
-                    {activeCanExtend ? <button
-                        ref={el => { extendTriggerRef.current = el; registerMainRef("extend-time")(el); }}
-                        type="button"
-                        role="menuitem"
-                        aria-haspopup="menu"
-                        aria-expanded={openSubmenu === "extend-time"}
-                        className="menu-item"
-                        data-active={(activeEntryId === "extend-time" && !submenuKeyboardFocused) || openSubmenu === "extend-time"}
+                <SwitcherDivider />
+                <SwitcherSection>
+                    {activeCanExtend ? <SwitcherItem
+                        itemRef={el => { extendTriggerRef.current = el as HTMLButtonElement | null; registerMainRef("extend-time")(el); }}
+                        icon="heroClock"
+                        label="Extend time"
+                        meta={activeTimeLeftMs !== undefined ? formatTimeLeft(activeTimeLeftMs) : undefined}
+                        metaWarning={activeIsExpiringSoon}
+                        chevron={<Icon name="heroChevronRight" size={13} />}
+                        ariaHaspopup="menu"
+                        ariaExpanded={openSubmenu === "extend-time"}
+                        active={(activeEntryId === "extend-time" && !submenuKeyboardFocused) || openSubmenu === "extend-time"}
                         onMouseEnter={hoverMain("extend-time", "extend-time")}
                         onClick={() => positionAndOpenSubmenu("extend-time", true)}
-                    >
-                        <span className="menu-item-icon"><Icon name="heroClock" size={14} /></span>
-                        <span className="menu-item-label">Extend time</span>
-                        {activeTimeLeftMs !== undefined ? <span className={`menu-item-meta ${activeIsExpiringSoon ? "expiring" : ""}`}>{formatTimeLeft(activeTimeLeftMs)}</span> : null}
-                        <span className="menu-item-chevron"><Icon name="heroChevronRight" size={13} /></span>
-                    </button> : null}
+                    /> : null}
 
-                    <a
-                        ref={registerMainRef("view-job")}
-                        role="menuitem"
-                        className="menu-item"
-                        data-active={activeEntryId === "view-job" && !submenuKeyboardFocused}
+                    <SwitcherItem
+                        itemRef={registerMainRef("view-job")}
+                        icon="heroServer"
+                        label="View job details"
+                        chevron={<Icon name="heroArrowTopRightOnSquare" size={12} />}
                         href={`${AppRoutes.prefix}${AppRoutes.jobs.view(activeSession.jobId)}`}
                         target="_blank"
                         rel="noopener noreferrer"
+                        active={activeEntryId === "view-job" && !submenuKeyboardFocused}
                         onMouseEnter={hoverMain("view-job")}
                         onClick={() => onOpenChange(false)}
-                    >
-                        <span className="menu-item-icon"><Icon name="heroServer" size={14} /></span>
-                        <span className="menu-item-label">View job details</span>
-                        <span className="menu-item-chevron"><Icon name="heroArrowTopRightOnSquare" size={12} /></span>
-                    </a>
-                </div>
+                    />
+                </SwitcherSection>
 
-                <div className="menu-divider" role="separator" />
-                <div className="menu-section">
+                <SwitcherDivider />
+                <SwitcherSection>
                     {renaming ? <form
                         className="inline-rename-form"
                         onSubmit={e => {
@@ -769,65 +772,43 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                             onChange={e => setRenameValue(e.target.value)}
                         />
                         <Button type="submit" color="primaryMain" textColor="fixedWhite" height="26px">Save</Button>
-                    </form> : <button
-                        ref={registerMainRef("rename-session")}
-                        type="button"
-                        role="menuitem"
-                        className="menu-item"
-                        data-active={activeEntryId === "rename-session" && !submenuKeyboardFocused}
+                    </form> : <SwitcherItem
+                        itemRef={registerMainRef("rename-session")}
+                        icon="heroPencil"
+                        label="Rename session"
+                        active={activeEntryId === "rename-session" && !submenuKeyboardFocused}
                         onMouseEnter={hoverMain("rename-session")}
                         onClick={startRenaming}
-                    >
-                        <span className="menu-item-icon"><Icon name="heroPencil" size={14} /></span>
-                        <span className="menu-item-label">Rename session</span>
-                    </button>}
-                </div>
+                    />}
+                </SwitcherSection>
 
-                <div className="menu-divider" role="separator" />
-                <div className="menu-section">
-                    {confirmShutdown ? <div className="menu-confirm">
-                        <div className="shutdown-text">Shut down &ldquo;{activeSession.title}&rdquo; and terminate all shells?</div>
-                        <div className="confirm-buttons">
-                            <Button
-                                btnRef={cancelShutdownRef}
-                                type="button"
-                                color="ghost"
-                                height="26px"
-                                onClick={() => {
-                                    setConfirmShutdown(false);
-                                    window.requestAnimationFrame(() => searchRef.current?.focus());
-                                }}
-                            >
-                                Cancel
-                            </Button>
-                            <Button
-                                btnRef={confirmShutdownRef}
-                                type="button"
-                                color="errorMain"
-                                textColor="fixedWhite"
-                                height="26px"
-                                onClick={() => {
-                                    setConfirmShutdown(false);
-                                    onOpenChange(false);
-                                    onShutdownSession(activeSession.id);
-                                }}
-                            >
-                                Shut down
-                            </Button>
-                        </div>
-                    </div> : <button
-                        ref={registerMainRef("shutdown-session")}
-                        type="button"
-                        role="menuitem"
-                        className="menu-item danger"
-                        data-active={activeEntryId === "shutdown-session" && !submenuKeyboardFocused}
+                <SwitcherDivider />
+                <SwitcherSection>
+                    {confirmShutdown ? <SwitcherConfirm
+                        message={<>Shut down &ldquo;{activeSession.title}&rdquo; and terminate all shells?</>}
+                        confirmLabel="Shut down"
+                        cancelColor="ghost"
+                        cancelRef={cancelShutdownRef}
+                        confirmRef={confirmShutdownRef}
+                        onCancel={() => {
+                            setConfirmShutdown(false);
+                            window.requestAnimationFrame(() => searchRef.current?.focus());
+                        }}
+                        onConfirm={() => {
+                            setConfirmShutdown(false);
+                            onOpenChange(false);
+                            onShutdownSession(activeSession.id);
+                        }}
+                    /> : <SwitcherItem
+                        itemRef={registerMainRef("shutdown-session")}
+                        danger
+                        icon="heroTrash"
+                        label="Shut down session"
+                        active={activeEntryId === "shutdown-session" && !submenuKeyboardFocused}
                         onMouseEnter={hoverMain("shutdown-session")}
                         onClick={startConfirmShutdown}
-                    >
-                        <span className="menu-item-icon"><Icon name="heroTrash" size={14} /></span>
-                        <span className="menu-item-label">Shut down session</span>
-                    </button>}
-                </div>
+                    />}
+                </SwitcherSection>
             </>}
 
             {openSubmenu === "new-session" ? <div
@@ -875,7 +856,7 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                                 <span className="job-pick-title">{label}</span>
                                 <span className="job-pick-sub">{appName} #{shortUUID(job.id)}</span>
                             </span>
-                            {timeLeft !== undefined ? <span className={`menu-item-meta ${timeLeft < ONE_HOUR_MS ? "expiring" : ""}`}>{formatTimeLeft(timeLeft)}</span> : null}
+                            {timeLeft !== undefined ? <span className={`menu-item-meta ${timeLeft < ONE_HOUR_MS ? "warning" : ""}`}>{formatTimeLeft(timeLeft)}</span> : null}
                         </button>;
                     })}
                 </div>
@@ -887,23 +868,267 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                 role="menu"
                 aria-label="Extend job time"
             >
-                <div className="menu-section">
-                    {EXTEND_PRESETS.map((preset, idx) => <button
+                <SwitcherSection>
+                    {EXTEND_PRESETS.map((preset, idx) => <SwitcherItem
                         key={preset.hours}
-                        ref={registerSubRef(idx)}
-                        type="button"
-                        role="menuitem"
+                        itemRef={registerSubRef(idx)}
+                        icon="heroClock"
+                        label={preset.label}
                         disabled={extending}
-                        className="menu-item"
-                        data-active={subActiveIndex === idx}
+                        active={subActiveIndex === idx}
                         onMouseEnter={() => { setSubActiveIndex(idx); setSubmenuKeyboardFocused(true); }}
                         onClick={() => { void handleExtendJob(preset.hours); closeSubmenu(false); }}
-                    >
-                        <span className="menu-item-icon"><Icon name="heroClock" size={14} /></span>
-                        <span className="menu-item-label">{preset.label}</span>
-                    </button>)}
-                </div>
+                    />)}
+                </SwitcherSection>
             </div> : null}
         </SwitcherMenu>}
     </SwitcherRoot>;
 });
+
+const SessionSwitcherClass = injectStyle("terminal-session-switcher", k => `
+    .vsidebar-switcher-wrap ${k} .switcher-trigger,
+    html.dark .vsidebar-switcher-wrap ${k} .switcher-trigger {
+        min-width: 0;
+        width: 100%;
+        max-width: none;
+        height: 36px;
+        border: 0;
+        border-radius: 7px 7px 0 0;
+        background: transparent;
+    }
+    .vsidebar-switcher-wrap ${k} .switcher-trigger:hover,
+    .vsidebar-switcher-wrap ${k} .switcher-trigger[data-open="true"] {
+        background: var(--ws-hover, var(--menu-hover));
+    }
+    .vsidebar-switcher-wrap ${k} .switcher-trigger[data-warning="true"] {
+        box-shadow: inset 0 -2px 0 var(--menu-warning-border);
+    }
+    [data-tab-placement="bottom"] ${k} .switcher-menu {
+        top: auto;
+        bottom: calc(100% + 6px);
+    }
+    [data-tab-placement="right"] ${k} .switcher-menu,
+    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-menu {
+        left: auto;
+        right: 0;
+    }
+    [data-tab-placement="bottom"] ${k} .switcher-submenu {
+        top: auto !important;
+        bottom: 0;
+    }
+    [data-tab-placement="right"] ${k} .switcher-submenu,
+    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-submenu {
+        left: auto;
+        right: calc(100% + 4px);
+    }
+    [data-tab-placement="right"] ${k} .switcher-submenu::before,
+    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-submenu::before {
+        left: auto;
+        right: -8px;
+    }
+    ${k} .new-session-submenu {
+        width: 310px;
+    }
+    ${k} .extend-submenu {
+        width: 170px;
+    }
+
+    ${k} .menu-filter {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 10px;
+        border-bottom: 1px solid var(--menu-border);
+        box-sizing: border-box;
+    }
+    ${k} .filter-icon {
+        color: var(--textSecondary);
+        flex: none;
+        opacity: 0.8;
+    }
+    ${k} .filter-input {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--textPrimary);
+        font: inherit;
+        font-size: 13px;
+        outline: none;
+    }
+    ${k} .filter-input::placeholder {
+        color: var(--textSecondary);
+        opacity: 0.75;
+    }
+    ${k} .icon-btn-sm {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--textSecondary);
+        cursor: pointer;
+        flex: none;
+    }
+    ${k} .icon-btn-sm:hover {
+        background: var(--menu-hover);
+        color: var(--textPrimary);
+    }
+
+    ${k} .menu-warning-wrap {
+        padding: 6px;
+    }
+    ${k} .warning-body {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    ${k} .warning-headline {
+        font-weight: 600;
+        font-size: 12px;
+        color: var(--textPrimary);
+        font-variant-numeric: tabular-nums;
+    }
+    ${k} .warning-extend-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+    }
+
+    ${k} .job-group {
+        margin-bottom: 4px;
+    }
+    ${k} .job-group:last-child {
+        margin-bottom: 0;
+    }
+    ${k} .job-group-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 8px 3px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--textSecondary);
+    }
+    ${k} .job-group-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    ${k} .job-group-id {
+        font-weight: 400;
+        opacity: 0.8;
+    }
+    ${k} .job-group-right {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+    }
+    ${k} .job-group-time {
+        font-size: 11px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+    }
+    ${k} .job-group-time.expiring {
+        color: var(--menu-warning);
+        font-weight: 600;
+    }
+
+    ${k} .menu-item.session-item {
+        min-height: 27px;
+        padding: 3px 8px;
+    }
+    ${k} .menu-item.session-item[data-current="true"] {
+        font-weight: 500;
+    }
+    ${k} .session-trailing {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+    }
+    ${k} .session-check,
+    ${k} .job-pick-logo {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+    ${k} .session-check {
+        color: var(--menu-accent);
+    }
+    ${k} .session-keycap {
+        font-family: var(--sansSerif);
+        mix-blend-mode: normal;
+        font-size: 11px;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        opacity: 0.78;
+    }
+
+    ${k} .inline-rename-form {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 4px;
+    }
+    ${k} .inline-rename-input {
+        flex: 1;
+        min-width: 0;
+        height: 28px;
+        padding: 0 8px;
+        border: 1px solid var(--menu-border);
+        border-radius: 5px;
+        background: transparent;
+        color: var(--textPrimary);
+        font: inherit;
+        font-size: 13px;
+        outline: none;
+    }
+    ${k} .inline-rename-input:focus {
+        border-color: var(--menu-accent);
+    }
+
+    ${k} .job-pick-item {
+        padding: 5px 8px;
+    }
+    ${k} .job-pick-logo {
+        width: 16px;
+        height: 16px;
+    }
+    ${k} .job-pick-logo > * {
+        display: block;
+    }
+    ${k} .job-pick-text {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+    ${k} .job-pick-title {
+        font-size: 13px;
+        font-weight: 500;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    ${k} .job-pick-sub {
+        font-size: 11px;
+        color: var(--textSecondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+`);

@@ -12,7 +12,7 @@ import {IconName} from "@/ui-components/Icon";
 import {IconButton} from "@/ui-components/IconButton";
 import {Operation, Operations} from "@/ui-components/Operation";
 import {ResizableSidebar} from "@/ui-components/ResizableSidebar";
-import {SwitcherClass, useMenuDismissal} from "@/ui-components/Switcher";
+import {useMenuDismissal} from "@/ui-components/Switcher";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import {
     PlaygroundShortcutHint,
@@ -112,6 +112,12 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
     ${k} .inference-thread-row:hover { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
     ${k} .inference-thread-row[data-active="true"] { background: var(--ws-active, var(--rowActive)); color: var(--textPrimary); }
     ${k}[data-list-focused="true"] .inference-thread-row[data-cursor="true"]:not([data-active="true"]) { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
+    ${k} .workbench-time-warning {
+        flex: none; display: inline-flex; align-items: center; gap: 4px;
+        font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+        color: var(--warningMain); white-space: nowrap;
+    }
+    html.dark ${k} .workbench-time-warning { color: #fbbf24; }
 `);
 
 function ThreadRowGutter({thread, loading, unread}: {thread: PlaygroundThreadSummary; loading: boolean; unread: boolean}): React.ReactNode {
@@ -388,7 +394,7 @@ function ThreadListNode({
         <div
             ref={listRef}
             tabIndex={-1}
-            className={`${ThreadListClass} ${SwitcherClass}`}
+            className={ThreadListClass}
             data-list-focused={keyboard.activeZone === "sidebar" ? "true" : undefined}
             onKeyDown={handleListKeyDown}
         >
@@ -429,7 +435,7 @@ function ThreadListNode({
                             title={title}
                         >
                             <span className="inference-workbench-title">{title}</span>
-                            {showTimeWarning ? <span className="trigger-time expiring" title="Less than an hour remaining">
+                            {showTimeWarning ? <span className="workbench-time-warning" title="Less than an hour remaining">
                                 <Icon name="heroExclamationTriangle" size={11}/>
                                 {formatRemainingTime(remainingSecs)}
                             </span> : null}
@@ -896,9 +902,9 @@ export function PlaygroundThreadSidebar({
         defaultWidth={PLAYGROUND_SIDEBAR_DEFAULT_WIDTH}
         onResizeWidth={onResizeWidth}
         className="playground-sidebar"
-        dataOpen={showThreads}
-        dataZone="sidebar"
-        dataPaneActive={keyboard.activeZone === "sidebar"}
+        data-open={showThreads}
+        data-playground-zone="sidebar"
+        data-pane-active={keyboard.activeZone === "sidebar" ? "true" : undefined}
         tabIndex={-1}
         onClick={stopPropagation}
         header={header}

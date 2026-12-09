@@ -4,7 +4,7 @@ import {callAPI} from "@/Authentication/DataHook";
 import {dialogStore} from "@/Dialog/DialogStore";
 import FileBrowse, {FakeFileName} from "@/Files/FileBrowse";
 import {usePrettyFilePath} from "@/Files/FilePath";
-import {TerminalModal} from "@/Terminal/Shared";
+import {Modal} from "@/ui-components/Modal";
 import {
     buildTerminalWorkspaceThemeStyle,
     isHexColorLight,
@@ -625,7 +625,7 @@ export function TerminalFoldersModal({
     );
     const attachRowActive = activeRow?.kind === "attach";
 
-    return <TerminalModal
+    return <Modal
         open={open && Boolean(session)}
         onClose={onClose}
         contentLabel="Folders"
@@ -777,7 +777,7 @@ export function TerminalFoldersModal({
                 </div>
             </div> : null}
         </div>
-    </TerminalModal>;
+    </Modal>;
 }
 
 const FolderSheetClass = injectStyle("terminal-folder-sheet", k => `

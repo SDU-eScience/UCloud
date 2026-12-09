@@ -155,6 +155,15 @@ export function VerticalTabSidebar({
 }
 
 const VerticalSidebarClass = injectStyle("terminal-vertical-sidebar", k => `
+    ${k} .vsidebar-switcher-wrap {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+    }
+    ${k} .vsidebar-switcher-wrap > * {
+        width: 100%;
+        min-width: 0;
+    }
     ${k} .vsidebar-empty {
         padding: 16px 8px;
         font-size: 12px;

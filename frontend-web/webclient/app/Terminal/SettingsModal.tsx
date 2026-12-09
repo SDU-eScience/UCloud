@@ -46,8 +46,8 @@ import {
     updateTerminalSettings,
     useTerminalSettings,
 } from "@/Terminal/Settings";
-import {KeyComboChips, SettingsModalShell, TerminalModal} from "@/Terminal/Shared";
-import {SettingsRangeRow, SettingsRow, SettingsShell, SettingsToggleRow} from "@/ui-components/SettingsShell";
+import {KeyComboChips} from "@/Terminal/Shared";
+import {SettingsModalShell, SettingsRangeRow, SettingsRow, SettingsToggleRow} from "@/ui-components/SettingsShell";
 
 export type SettingsTabId = "themes" | "fonts" | "cursor" | "controls" | "layout";
 

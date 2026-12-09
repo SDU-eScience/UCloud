@@ -1,5 +1,6 @@
 import * as React from "react";
 import {injectStyle} from "@/Unstyled";
+import {Modal} from "@/ui-components/Modal";
 import RangeInput from "@/ui-components/RangeInput";
 import {Toggle} from "@/ui-components/Toggle";
 
@@ -181,6 +182,54 @@ export const SettingsShellClass = injectStyle("settings-shell", k => `
         }
     }
 `);
+
+export function SettingsModalShell({
+    open,
+    onClose,
+    contentLabel,
+    disableEscape = false,
+    tabs,
+    activeTab,
+    onTabChange,
+    title,
+    headerActions,
+    editor = false,
+    children,
+}: {
+    open: boolean;
+    onClose: () => void;
+    contentLabel: string;
+    disableEscape?: boolean;
+    tabs: SettingsShellTab[];
+    activeTab: string;
+    onTabChange: (id: string) => void;
+    title: React.ReactNode;
+    headerActions?: React.ReactNode;
+    editor?: boolean;
+    children: React.ReactNode;
+}): React.ReactNode {
+    return <Modal
+        open={open}
+        onClose={onClose}
+        contentLabel={contentLabel}
+        width="min(980px, calc(100vw - 24px))"
+        height="min(740px, calc(100vh - 36px))"
+        maxHeight="calc(100vh - 36px)"
+        disableEscape={disableEscape}
+        zIndex={102}
+    >
+        <SettingsShell
+            tabs={tabs}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            title={title}
+            headerActions={headerActions}
+            editor={editor}
+        >
+            {children}
+        </SettingsShell>
+    </Modal>;
+}
 
 export function SettingsShell({
     tabs,

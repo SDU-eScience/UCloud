@@ -243,14 +243,21 @@ function ClickableDropdown<T>({
         }
     }
 
+    const parsePixelWidth = (value: string | number | undefined): number => {
+        if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+        if (typeof value === "string" && /^\d+(?:\.\d+)?(?:px)?$/.test(value.trim())) {
+            return parseFloat(value);
+        }
+        return NaN;
+    };
+
     let left = !props.useMousePositioning ? props.left : location[0];
+    let rightAlignedClamped = false;
     if (props.rightAligned) {
         const triggerRect = dropdownRef.current?.getBoundingClientRect();
         const screenWidth = window.innerWidth;
         const maxAvailableWidth = Math.max(138, screenWidth - 16);
-        const parsedWidth = width !== undefined && width !== "100%"
-            ? (typeof width === "number" ? width : parseInt(width.replace("px", "")))
-            : NaN;
+        const parsedWidth = parsePixelWidth(width);
 
         if (triggerRect && !isNaN(parsedWidth)) {
             const effectiveWidth = Math.min(parsedWidth, maxAvailableWidth);
@@ -267,6 +274,7 @@ function ClickableDropdown<T>({
                 const preferred = spaceRight > spaceLeft ? leftAlignedLeft : rightAlignedLeft;
                 left = `${Math.max(8, Math.min(screenWidth - effectiveWidth - 8, preferred))}px`;
             }
+            rightAlignedClamped = true;
         } else {
             left = extractLeftAlignedPosition(dropdownRef.current, width) ?? left;
         }
@@ -299,13 +307,13 @@ function ClickableDropdown<T>({
         let y = parseInt((top ?? dropdownRef.current?.getBoundingClientRect().y ?? "0")?.toString().replace("px", ""));
         if (isNaN(y)) y = 0;
 
-        const widthAsNumber = parseInt((width ?? 300).toString().replace("px", ""));
+        const widthAsNumber = parsePixelWidth(width ?? 300);
         let heightAsNumber = 38 * children.length;
         if (props.height) {
             heightAsNumber = Math.max(props.height, heightAsNumber);
         }
 
-        if (hasNumericX && !isNaN(widthAsNumber)) {
+        if (!rightAlignedClamped && hasNumericX && !isNaN(widthAsNumber)) {
             if (x + widthAsNumber > screenWidth - 8) {
                 left = `${Math.max(8, screenWidth - widthAsNumber - 8)}px`;
             } else if (x < 8) {

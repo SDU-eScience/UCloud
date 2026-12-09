@@ -1,8 +1,9 @@
 import * as React from "react";
 import {injectStyle} from "@/Unstyled";
+import Button from "@/ui-components/Button";
 import Icon, {IconName} from "@/ui-components/Icon";
+import {ThemeColor} from "@/ui-components/theme";
 import {TooltipV2} from "@/ui-components/Tooltip";
-import {shortUUID} from "@/UtilityFunctions";
 
 export function SwitcherRoot({
     rootRef,
@@ -26,19 +27,24 @@ export function useMenuDismissal({open, rootRef, menuRef, onClose, onEscape, esc
     onEscape?: () => void;
     escape?: "any" | "outside-root";
 }): void {
+    const onCloseRef = React.useRef(onClose);
+    const onEscapeRef = React.useRef(onEscape);
+    onCloseRef.current = onClose;
+    onEscapeRef.current = onEscape;
+
     React.useEffect(() => {
         if (!open) return;
         const onPointerDown = (e: MouseEvent) => {
             const target = e.target as Node;
             if (rootRef.current?.contains(target) || menuRef?.current?.contains(target)) return;
-            onClose();
+            onCloseRef.current();
         };
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key !== "Escape") return;
             if (escape === "outside-root" && rootRef.current?.contains(e.target as Node)) return;
             e.preventDefault();
             e.stopPropagation();
-            (onEscape ?? onClose)();
+            (onEscapeRef.current ?? onCloseRef.current)();
         };
         window.addEventListener("mousedown", onPointerDown);
         window.addEventListener("keydown", onKeyDown, true);
@@ -46,7 +52,7 @@ export function useMenuDismissal({open, rootRef, menuRef, onClose, onEscape, esc
             window.removeEventListener("mousedown", onPointerDown);
             window.removeEventListener("keydown", onKeyDown, true);
         };
-    }, [escape, menuRef, onClose, onEscape, open, rootRef]);
+    }, [escape, menuRef, open, rootRef]);
 }
 
 export function SwitcherTrigger({
@@ -54,24 +60,27 @@ export function SwitcherTrigger({
     onClick,
     tooltip,
     title,
-    jobId,
-    time,
-    timeExpiring = false,
+    subtitle,
+    trailing,
+    warning = false,
+    triggerRef,
 }: {
     open: boolean;
     onClick: () => void;
     tooltip?: string;
     title: React.ReactNode;
-    jobId?: string;
-    time?: React.ReactNode;
-    timeExpiring?: boolean;
+    subtitle?: React.ReactNode;
+    trailing?: React.ReactNode;
+    warning?: boolean;
+    triggerRef?: React.Ref<HTMLButtonElement>;
 }): React.ReactNode {
     return <TooltipV2 tooltip={tooltip} disabled={open}>
         <button
+            ref={triggerRef}
             type="button"
             className="switcher-trigger"
             data-open={open}
-            data-expiring={timeExpiring || undefined}
+            data-warning={warning || undefined}
             onClick={onClick}
             onKeyDown={event => {
                 if (!open && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
@@ -84,11 +93,10 @@ export function SwitcherTrigger({
         >
             <div className="switcher-title">
                 <span>{title}</span>
-                {jobId ? <span className="switcher-job-id"> #{shortUUID(jobId)}</span> : null}
+                {subtitle ? <span className="switcher-subtitle"> {subtitle}</span> : null}
             </div>
-            {time !== undefined ? <span className={`trigger-time ${timeExpiring ? "expiring" : ""}`}>
-                {timeExpiring ? <Icon name="heroExclamationTriangle" size={12}/> : null}
-                <span>{time}</span>
+            {trailing !== undefined ? <span className={`switcher-trailing${warning ? " warning" : ""}`}>
+                {trailing}
             </span> : null}
             <span className="switcher-chevron">
                 <Icon name={open ? "heroChevronUp" : "heroChevronDown"} size={14}/>
@@ -100,17 +108,27 @@ export function SwitcherTrigger({
 export function SwitcherMenu({
     menuRef,
     label,
+    managedActive = false,
     onKeyDown,
     style,
     children,
 }: {
     menuRef?: React.Ref<HTMLDivElement>;
     label: string;
+    managedActive?: boolean;
     onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
     style?: React.CSSProperties;
     children: React.ReactNode;
 }): React.ReactNode {
-    return <div ref={menuRef} className="switcher-menu" role="menu" aria-label={label} onKeyDown={onKeyDown} style={style}>
+    return <div
+        ref={menuRef}
+        className="switcher-menu"
+        role="menu"
+        aria-label={label}
+        data-managed-active={managedActive ? "true" : undefined}
+        onKeyDown={onKeyDown}
+        style={style}
+    >
         {children}
     </div>;
 }
@@ -124,63 +142,139 @@ export function SwitcherDivider(): React.ReactNode {
 }
 
 export function SwitcherItem({
+    itemRef,
     icon,
     label,
     meta,
+    metaWarning = false,
+    trailing,
     chevron,
     danger = false,
     disabled = false,
+    active,
+    className: extraClassName,
+    role = "menuitem",
+    ariaChecked,
+    ariaHaspopup,
+    ariaExpanded,
     title,
     href,
     target,
     rel,
-    ariaExpanded,
+    onMouseEnter,
     onClick,
 }: {
+    itemRef?: React.Ref<HTMLElement>;
     icon?: IconName;
     label: React.ReactNode;
     meta?: React.ReactNode;
+    metaWarning?: boolean;
+    trailing?: React.ReactNode;
     chevron?: React.ReactNode;
     danger?: boolean;
     disabled?: boolean;
+    active?: boolean;
+    className?: string;
+    role?: "menuitem" | "menuitemradio";
+    ariaChecked?: boolean;
+    ariaHaspopup?: "menu";
+    ariaExpanded?: boolean;
     title?: string;
     href?: string;
     target?: string;
     rel?: string;
-    ariaExpanded?: boolean;
+    onMouseEnter?: React.MouseEventHandler<HTMLElement>;
     onClick?: () => void;
 }): React.ReactNode {
-    const className = `menu-item${danger ? " danger" : ""}`;
+    const className = `menu-item${danger ? " danger" : ""}${extraClassName ? ` ${extraClassName}` : ""}`;
     const content = <>
         {icon ? <span className="menu-item-icon"><Icon name={icon} size={14}/></span> : null}
         <span className="menu-item-label">{label}</span>
-        {meta !== undefined ? <span className="menu-item-meta">{meta}</span> : null}
+        {meta !== undefined ? <span className={`menu-item-meta${metaWarning ? " warning" : ""}`}>{meta}</span> : null}
+        {trailing}
         {chevron ? <span className="menu-item-chevron">{chevron}</span> : null}
     </>;
     if (href !== undefined) {
         return <a
+            ref={itemRef as React.Ref<HTMLAnchorElement>}
+            role={role}
             className={className}
-            href={href}
-            target={target}
-            rel={rel}
+            href={disabled ? undefined : href}
+            target={disabled ? undefined : target}
+            rel={disabled ? undefined : rel}
             title={title}
+            tabIndex={disabled ? -1 : undefined}
+            aria-checked={ariaChecked}
+            aria-disabled={disabled || undefined}
+            aria-haspopup={ariaHaspopup}
             aria-expanded={ariaExpanded}
-            onClick={onClick}
+            data-active={active}
+            onMouseEnter={onMouseEnter}
+            onClick={disabled ? e => e.preventDefault() : onClick}
         >
             {content}
         </a>;
     }
     return <button
+        ref={itemRef as React.Ref<HTMLButtonElement>}
         type="button"
-        role="menuitem"
+        role={role}
         className={className}
         disabled={disabled}
         title={title}
+        aria-checked={ariaChecked}
+        aria-haspopup={ariaHaspopup}
         aria-expanded={ariaExpanded}
+        data-active={active}
+        onMouseEnter={onMouseEnter}
         onClick={onClick}
     >
         {content}
     </button>;
+}
+
+export function SwitcherConfirm({
+    message,
+    cancelLabel = "Cancel",
+    confirmLabel,
+    cancelColor = "secondaryMain",
+    confirmColor = "errorMain",
+    disabled = false,
+    cancelRef,
+    confirmRef,
+    onCancel,
+    onConfirm,
+}: {
+    message: React.ReactNode;
+    cancelLabel?: string;
+    confirmLabel: string;
+    cancelColor?: ThemeColor;
+    confirmColor?: ThemeColor;
+    disabled?: boolean;
+    cancelRef?: React.RefObject<HTMLButtonElement | null>;
+    confirmRef?: React.RefObject<HTMLButtonElement | null>;
+    onCancel: () => void;
+    onConfirm: () => void;
+}): React.ReactNode {
+    return <div className="menu-confirm">
+        <div className="menu-confirm-text">{message}</div>
+        <div className="confirm-buttons">
+            <Button btnRef={cancelRef} type="button" height="26px" color={cancelColor} onClick={onCancel}>
+                {cancelLabel}
+            </Button>
+            <Button
+                btnRef={confirmRef}
+                type="button"
+                height="26px"
+                color={confirmColor}
+                textColor="fixedWhite"
+                disabled={disabled}
+                onClick={onConfirm}
+            >
+                {confirmLabel}
+            </Button>
+        </div>
+    </div>;
 }
 
 export const SwitcherClass = injectStyle("switcher", k => `
@@ -233,7 +327,7 @@ export const SwitcherClass = injectStyle("switcher", k => `
         border-color: var(--ws-border-hover, var(--borderColorHover));
         background: var(--ws-hover, var(--menu-hover));
     }
-    ${k} .switcher-trigger[data-expiring="true"] {
+    ${k} .switcher-trigger[data-warning="true"] {
         border-color: var(--menu-warning-border);
     }
     html.dark ${k} .switcher-trigger {
@@ -242,23 +336,6 @@ export const SwitcherClass = injectStyle("switcher", k => `
     html.dark ${k} .switcher-trigger:hover,
     html.dark ${k} .switcher-trigger[data-open="true"] {
         background: var(--ws-hover, #15181c);
-    }
-    .vsidebar-switcher-wrap ${k} .switcher-trigger,
-    html.dark .vsidebar-switcher-wrap ${k} .switcher-trigger {
-        min-width: 0;
-        width: 100%;
-        max-width: none;
-        height: 36px;
-        border: 0;
-        border-radius: 7px 7px 0 0;
-        background: transparent;
-    }
-    .vsidebar-switcher-wrap ${k} .switcher-trigger:hover,
-    .vsidebar-switcher-wrap ${k} .switcher-trigger[data-open="true"] {
-        background: var(--ws-hover, var(--menu-hover));
-    }
-    .vsidebar-switcher-wrap ${k} .switcher-trigger[data-expiring="true"] {
-        box-shadow: inset 0 -2px 0 var(--menu-warning-border);
     }
     ${k} .switcher-title {
         min-width: 0;
@@ -270,11 +347,11 @@ export const SwitcherClass = injectStyle("switcher", k => `
         overflow: hidden;
         text-overflow: ellipsis;
     }
-    ${k} .switcher-job-id {
+    ${k} .switcher-subtitle {
         font-weight: 400;
         color: var(--ws-fg-secondary, var(--textSecondary));
     }
-    ${k} .trigger-time {
+    ${k} .switcher-trailing {
         flex: none;
         display: inline-flex;
         align-items: center;
@@ -284,17 +361,14 @@ export const SwitcherClass = injectStyle("switcher", k => `
         color: var(--ws-fg-secondary, var(--textSecondary));
         white-space: nowrap;
     }
-    ${k} .trigger-time.expiring,
-    ${k} .job-group-time.expiring,
-    ${k} .menu-item-meta.expiring {
+    ${k} .switcher-trailing.warning,
+    ${k} .menu-item-meta.warning {
         color: var(--menu-warning);
         font-weight: 600;
     }
     ${k} .switcher-chevron,
     ${k} .menu-item-icon,
-    ${k} .menu-item-chevron,
-    ${k} .session-check,
-    ${k} .job-pick-logo {
+    ${k} .menu-item-chevron {
         flex: none;
         display: inline-flex;
         align-items: center;
@@ -322,15 +396,6 @@ export const SwitcherClass = injectStyle("switcher", k => `
         width: 316px;
         z-index: 45;
     }
-    [data-tab-placement="bottom"] ${k} .switcher-menu {
-        top: auto;
-        bottom: calc(100% + 6px);
-    }
-    [data-tab-placement="right"] ${k} .switcher-menu,
-    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-menu {
-        left: auto;
-        right: 0;
-    }
     ${k} .switcher-submenu {
         left: calc(100% + 4px);
         z-index: 46;
@@ -342,115 +407,6 @@ export const SwitcherClass = injectStyle("switcher", k => `
         bottom: 0;
         left: -8px;
         width: 8px;
-    }
-    [data-tab-placement="bottom"] ${k} .switcher-submenu {
-        top: auto !important;
-        bottom: 0;
-    }
-    [data-tab-placement="right"] ${k} .switcher-submenu,
-    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-submenu {
-        left: auto;
-        right: calc(100% + 4px);
-    }
-    [data-tab-placement="right"] ${k} .switcher-submenu::before,
-    [data-placement="right"] .vsidebar-switcher-wrap ${k} .switcher-submenu::before {
-        left: auto;
-        right: -8px;
-    }
-    ${k} .new-session-submenu {
-        width: 310px;
-    }
-    ${k} .extend-submenu {
-        width: 170px;
-    }
-
-    ${k} .menu-filter {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        height: 36px;
-        padding: 0 10px;
-        border-bottom: 1px solid var(--menu-border);
-        box-sizing: border-box;
-    }
-    ${k} .filter-icon {
-        color: var(--textSecondary);
-        flex: none;
-        opacity: 0.8;
-    }
-    ${k} .filter-input {
-        flex: 1;
-        min-width: 0;
-        height: 100%;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: var(--textPrimary);
-        font: inherit;
-        font-size: 13px;
-        outline: none;
-    }
-    ${k} .filter-input::placeholder {
-        color: var(--textSecondary);
-        opacity: 0.75;
-    }
-    ${k} .icon-btn-sm {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 20px;
-        height: 20px;
-        padding: 0;
-        border: 0;
-        border-radius: 4px;
-        background: transparent;
-        color: var(--textSecondary);
-        cursor: pointer;
-        flex: none;
-    }
-    ${k} .icon-btn-sm:hover {
-        background: var(--menu-hover);
-        color: var(--textPrimary);
-    }
-
-    ${k} .menu-warning-wrap {
-        padding: 6px;
-    }
-    ${k} .warning-body {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-    ${k} .warning-headline {
-        font-weight: 600;
-        font-size: 12px;
-        color: var(--textPrimary);
-        font-variant-numeric: tabular-nums;
-    }
-    ${k} .warning-extend-row {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-    }
-    ${k} .quick-extend-btn {
-        padding: 2px 8px;
-        border-radius: 4px;
-        border: 1px solid var(--menu-border);
-        background: var(--menu-bg);
-        color: var(--textPrimary);
-        font: inherit;
-        font-size: 11.5px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 100ms ease, border-color 100ms ease;
-    }
-    ${k} .quick-extend-btn:hover:not(:disabled) {
-        background: var(--menu-hover);
-        border-color: var(--menu-warning-border);
-    }
-    ${k} .quick-extend-btn:disabled {
-        opacity: 0.55;
-        cursor: wait;
     }
 
     ${k} .menu-scroll {
@@ -472,43 +428,6 @@ export const SwitcherClass = injectStyle("switcher", k => `
     ${k} .menu-divider {
         height: 1px;
         background: var(--menu-border);
-    }
-    ${k} .job-group {
-        margin-bottom: 4px;
-    }
-    ${k} .job-group:last-child {
-        margin-bottom: 0;
-    }
-    ${k} .job-group-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        padding: 4px 8px 3px;
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--textSecondary);
-    }
-    ${k} .job-group-title {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    ${k} .job-group-id {
-        font-weight: 400;
-        opacity: 0.8;
-    }
-    ${k} .job-group-right {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-    }
-    ${k} .job-group-time {
-        font-size: 11px;
-        font-weight: 500;
-        font-variant-numeric: tabular-nums;
     }
 
     ${k} .menu-item {
@@ -534,20 +453,22 @@ export const SwitcherClass = injectStyle("switcher", k => `
     ${k} .menu-item[data-active="true"] {
         background: var(--menu-hover);
     }
-    ${k} .menu-item.session-item {
-        min-height: 27px;
-        padding: 3px 8px;
-    }
-    ${k} .menu-item.session-item[data-current="true"] {
-        font-weight: 500;
-    }
     ${k} .menu-item.danger {
         color: var(--menu-danger);
     }
     ${k} .menu-item.danger[data-active="true"] {
         background: var(--menu-danger-hover);
     }
-    ${k} .menu-item:disabled {
+    ${k} .switcher-menu:not([data-managed-active="true"]) .menu-item:hover:not(:disabled):not([aria-disabled="true"]),
+    ${k} .switcher-menu:not([data-managed-active="true"]) .menu-item:focus-visible:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--menu-hover);
+    }
+    ${k} .switcher-menu:not([data-managed-active="true"]) .menu-item.danger:hover:not(:disabled):not([aria-disabled="true"]),
+    ${k} .switcher-menu:not([data-managed-active="true"]) .menu-item.danger:focus-visible:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--menu-danger-hover);
+    }
+    ${k} .menu-item:disabled,
+    ${k} .menu-item[aria-disabled="true"] {
         opacity: 0.55;
         cursor: wait;
     }
@@ -575,54 +496,35 @@ export const SwitcherClass = injectStyle("switcher", k => `
         color: var(--textSecondary);
         white-space: nowrap;
     }
-    ${k} .session-trailing {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-    }
-    ${k} .session-check {
-        color: var(--menu-accent);
-    }
-    ${k} .session-keycap {
-        font-family: var(--sansSerif);
-        mix-blend-mode: normal;
-        font-size: 11px;
-        min-width: 16px;
-        height: 16px;
-        padding: 0 4px;
-        opacity: 0.78;
-    }
 
-    ${k} .inline-rename-form {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 2px 4px;
-    }
-    ${k} .inline-rename-input {
-        flex: 1;
-        min-width: 0;
-        height: 28px;
-        padding: 0 8px;
+    ${k} .menu-pill-btn {
+        padding: 2px 8px;
+        border-radius: 4px;
         border: 1px solid var(--menu-border);
-        border-radius: 5px;
-        background: transparent;
+        background: var(--menu-bg);
         color: var(--textPrimary);
         font: inherit;
-        font-size: 13px;
-        outline: none;
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 100ms ease, border-color 100ms ease;
     }
-    ${k} .inline-rename-input:focus {
-        border-color: var(--menu-accent);
+    ${k} .menu-pill-btn:hover:not(:disabled) {
+        background: var(--menu-hover);
+        border-color: var(--menu-warning-border);
     }
+    ${k} .menu-pill-btn:disabled {
+        opacity: 0.55;
+        cursor: wait;
+    }
+
     ${k} .menu-confirm {
         padding: 6px 8px;
         display: flex;
         flex-direction: column;
         gap: 8px;
     }
-    ${k} .shutdown-text {
+    ${k} .menu-confirm-text {
         font-size: 12px;
         line-height: 1.4;
         color: var(--textSecondary);
@@ -631,38 +533,6 @@ export const SwitcherClass = injectStyle("switcher", k => `
         display: flex;
         justify-content: flex-end;
         gap: 6px;
-    }
-
-    ${k} .job-pick-item {
-        padding: 5px 8px;
-    }
-    ${k} .job-pick-logo {
-        width: 16px;
-        height: 16px;
-    }
-    ${k} .job-pick-logo > * {
-        display: block;
-    }
-    ${k} .job-pick-text {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-    ${k} .job-pick-title {
-        font-size: 13px;
-        font-weight: 500;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    ${k} .job-pick-sub {
-        font-size: 11px;
-        color: var(--textSecondary);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
     }
     ${k} .empty-hint {
         padding: 14px 8px;
@@ -680,11 +550,5 @@ export const SwitcherClass = injectStyle("switcher", k => `
         ${k} .switcher-submenu::before {
             display: none;
         }
-    }
-    ${k} .menu-item:hover:not(:disabled) {
-        background: var(--menu-hover);
-    }
-    ${k} .menu-item:focus-visible {
-        background: var(--menu-hover);
     }
 `);

@@ -1,5 +1,5 @@
 import * as React from "react";
-import {injectStyle} from "@/Unstyled";
+import {DataAttributes, injectStyle, unboxDataTags} from "@/Unstyled";
 import {startPointerDrag} from "@/Utilities/PointerDrag";
 
 export function ResizableSidebar({
@@ -13,13 +13,11 @@ export function ResizableSidebar({
     beforeFooter,
     footer,
     className = "",
-    dataOpen,
-    dataPaneActive,
-    dataZone,
     asideRef,
     tabIndex,
     onClick,
     children,
+    ...dataAttributes
 }: {
     placement: "left" | "right";
     width: number;
@@ -31,14 +29,11 @@ export function ResizableSidebar({
     beforeFooter?: React.ReactNode;
     footer?: React.ReactNode;
     className?: string;
-    dataOpen?: boolean;
-    dataPaneActive?: boolean;
-    dataZone?: string;
     asideRef?: React.Ref<HTMLElement>;
     tabIndex?: number;
     onClick?: React.MouseEventHandler<HTMLElement>;
     children: React.ReactNode;
-}): React.ReactNode {
+} & DataAttributes): React.ReactNode {
     const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
         const startX = event.clientX;
         const startWidth = width;
@@ -51,13 +46,11 @@ export function ResizableSidebar({
     const classes = className ? `${ResizableSidebarClass} ${className}` : ResizableSidebarClass;
 
     return <aside
+        {...unboxDataTags(dataAttributes)}
         ref={asideRef}
         tabIndex={tabIndex}
         className={classes}
         data-placement={placement}
-        data-open={dataOpen}
-        data-pane-active={dataPaneActive ? "true" : undefined}
-        data-playground-zone={dataZone}
         style={{width: `${width}px`}}
         onClick={onClick}
     >
@@ -96,15 +89,6 @@ export const ResizableSidebarClass = injectStyle("resizable-sidebar", k => `
         align-items: center;
         border-bottom: 1px solid var(--ws-border, var(--borderColor));
         flex: none;
-        min-width: 0;
-    }
-    ${k} .vsidebar-switcher-wrap {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-    }
-    ${k} .vsidebar-switcher-wrap > * {
-        width: 100%;
         min-width: 0;
     }
     ${k} .vsidebar-scroll {

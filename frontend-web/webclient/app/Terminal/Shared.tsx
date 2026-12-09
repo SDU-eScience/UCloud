@@ -1,138 +1,17 @@
 import * as React from "react";
 import {useEffect} from "react";
-import ReactModal from "react-modal";
 import {injectStyle} from "@/Unstyled";
-import {CardClass} from "@/ui-components/Card";
 import Icon from "@/ui-components/Icon";
 import {Operation} from "@/ui-components/Operation";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {TabStripItem} from "@/ui-components/TabStrip";
 import {createKeyboardShortcut, isLikelyMac} from "@/UtilityFunctions";
-import {SettingsShell, SettingsShellTab} from "@/ui-components/SettingsShell";
 import {formatKeyComboParts, TerminalKeyCombo} from "@/Terminal/Settings";
 import {PaneProcMeta, resolvePaneDisplayTitle} from "@/Terminal/Layout";
 import {TabProcessIconCluster} from "@/Terminal/ProcessIcons";
 import {TerminalSessionTab} from "@/UCloud/TerminalSessionsApi";
 
 export {startPointerDrag} from "@/Utilities/PointerDrag";
-
-export function SettingsModalShell({
-    open,
-    onClose,
-    contentLabel,
-    disableEscape = false,
-    tabs,
-    activeTab,
-    onTabChange,
-    title,
-    headerActions,
-    editor = false,
-    children,
-}: {
-    open: boolean;
-    onClose: () => void;
-    contentLabel: string;
-    disableEscape?: boolean;
-    tabs: SettingsShellTab[];
-    activeTab: string;
-    onTabChange: (id: string) => void;
-    title: React.ReactNode;
-    headerActions?: React.ReactNode;
-    editor?: boolean;
-    children: React.ReactNode;
-}): React.ReactNode {
-    return <TerminalModal
-        open={open}
-        onClose={onClose}
-        contentLabel={contentLabel}
-        width="min(980px, calc(100vw - 24px))"
-        height="min(740px, calc(100vh - 36px))"
-        maxHeight="calc(100vh - 36px)"
-        disableEscape={disableEscape}
-        zIndex={102}
-    >
-        <SettingsShell
-            tabs={tabs}
-            activeTab={activeTab}
-            onTabChange={onTabChange}
-            title={title}
-            headerActions={headerActions}
-            editor={editor}
-        >
-            {children}
-        </SettingsShell>
-    </TerminalModal>;
-}
-
-export function TerminalModal({
-    open,
-    onClose,
-    contentLabel,
-    width,
-    height,
-    maxHeight = "calc(100vh - 48px)",
-    disableEscape = false,
-    zIndex = 101,
-    contentStyle,
-    children,
-}: {
-    open: boolean;
-    onClose: () => void;
-    contentLabel: string;
-    width: string;
-    height?: string;
-    maxHeight?: string;
-    disableEscape?: boolean;
-    zIndex?: number;
-    contentStyle?: React.CSSProperties;
-    children: React.ReactNode;
-}): React.ReactNode {
-    useEffect(() => {
-        if (!open || disableEscape) return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onClose();
-            }
-        };
-        window.addEventListener("keydown", onKeyDown, true);
-        return () => window.removeEventListener("keydown", onKeyDown, true);
-    }, [open, disableEscape, onClose]);
-
-    const modalStyle: ReactModal.Styles = {
-        content: {
-            borderRadius: "6px",
-            width,
-            height,
-            maxHeight,
-            position: "fixed",
-            top: "50%",
-            left: "50%",
-            transform: "translate(-50%, -50%)",
-            outline: "none",
-            padding: 0,
-            overflow: "hidden",
-            display: "flex",
-            flexDirection: "column",
-            ...contentStyle,
-        },
-        overlay: {backgroundColor: "var(--modalShadow)", zIndex},
-    };
-
-    return <ReactModal
-        isOpen={open}
-        onRequestClose={onClose}
-        shouldCloseOnEsc={false}
-        shouldCloseOnOverlayClick
-        ariaHideApp={false}
-        contentLabel={contentLabel}
-        className={CardClass}
-        style={modalStyle}
-    >
-        {children}
-    </ReactModal>;
-}
 
 export function KeyComboChips({
     combo,
