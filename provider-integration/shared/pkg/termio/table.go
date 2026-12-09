@@ -123,7 +123,7 @@ func (t *Table) preferredWidths() []int {
 }
 
 func (t *Table) columnWidth(header TableHeader, value string) int {
-	width := utf8.RuneCountInString(value)
+	width := PrintableWidth(value)
 	if header.MaxWidth > 0 && width > header.MaxWidth {
 		width = header.MaxWidth
 	}
@@ -200,7 +200,7 @@ func (t *Table) stringWithWidths(
 				line = headerLines[col][row]
 			}
 
-			paddingRequired := max(0, spaceAssignment[col]-utf8.RuneCountInString(line))
+			paddingRequired := max(0, spaceAssignment[col]-PrintableWidth(line))
 			colFlags := t.header[col].Flags
 
 			builder.WriteString(" ")
@@ -269,7 +269,7 @@ func (t *Table) stringWithWidths(
 					}
 
 					colFlags := t.header[col].Flags
-					paddingRequired := max(0, spaceAssignment[col]-utf8.RuneCountInString(value.Text))
+					paddingRequired := max(0, spaceAssignment[col]-PrintableWidth(value.Text))
 
 					if colFlags&TableHeaderAlignRight != 0 {
 						builder.WriteString(" ")
@@ -474,28 +474,23 @@ func wrapStyledText(value StyledString, width int) []StyledString {
 	return result
 }
 
+// wrapText word-wraps to a printable width without breaking escape sequences.
 func wrapText(value string, width int) []string {
 	if width <= 0 {
 		return []string{""}
 	}
 
-	lines := strings.Split(value, "\n")
 	var result []string
-
-	for _, line := range lines {
+	for _, line := range strings.Split(value, "\n") {
 		if line == "" {
 			result = append(result, "")
 			continue
 		}
-
-		rest := line
-		for utf8.RuneCountInString(rest) > width {
-			chunk, tail := takeWrapChunk(rest, width)
-			result = append(result, chunk)
-			rest = strings.TrimLeftFunc(tail, unicode.IsSpace)
+		if PrintableWidth(line) <= width {
+			result = append(result, line)
+			continue
 		}
-
-		result = append(result, rest)
+		result = append(result, wrapAnsiLine(line, width)...)
 	}
 
 	if len(result) == 0 {
@@ -505,34 +500,113 @@ func wrapText(value string, width int) []string {
 	return result
 }
 
-func takeWrapChunk(value string, width int) (string, string) {
-	count := 0
-	cutoff := len(value)
-	lastSpaceEnd := -1
+type ansiBreak struct {
+	contentEnd int // end of the wrapped line, stripped offset
+	nextStart  int // start of the next line, stripped offset
+}
 
-	for idx, r := range value {
-		if unicode.IsSpace(r) {
-			lastSpaceEnd = idx + utf8.RuneLen(r)
+// ansiBreaks finds the break points of a stripped line: last whitespace within width, else hard break.
+func ansiBreaks(stripped string, width int) []ansiBreak {
+	var breaks []ansiBreak
+	offset := 0
+	for utf8.RuneCountInString(stripped[offset:]) > width {
+		count := 0
+		cutoff := len(stripped) - offset
+		lastSpaceEnd := -1
+		for idx, r := range stripped[offset:] {
+			if unicode.IsSpace(r) {
+				lastSpaceEnd = idx + utf8.RuneLen(r)
+			}
+			count++
+			if count > width {
+				cutoff = idx
+				break
+			}
 		}
 
-		count++
-		if count > width {
-			cutoff = idx
-			break
+		if lastSpaceEnd > 0 && lastSpaceEnd < cutoff {
+			contentEnd := offset + len(strings.TrimRightFunc(stripped[offset:offset+lastSpaceEnd], unicode.IsSpace))
+			nextStart := offset + lastSpaceEnd + len(strings.TrimLeftFunc(stripped[offset+lastSpaceEnd:], unicode.IsSpace))
+			breaks = append(breaks, ansiBreak{contentEnd: contentEnd, nextStart: nextStart})
+			offset = nextStart
+		} else {
+			breaks = append(breaks, ansiBreak{contentEnd: offset + cutoff, nextStart: offset + cutoff})
+			offset += cutoff
 		}
 	}
+	return breaks
+}
 
-	if cutoff <= 0 {
-		r, size := utf8.DecodeRuneInString(value)
-		if r == utf8.RuneError && size == 0 {
-			return "", ""
+// printableByteOffsets maps stripped byte offsets to byte offsets in line.
+func printableByteOffsets(line string) []int {
+	offsets := make([]int, 0, len(line)+1)
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			if n := ansiSequenceLength(line[i+1:]); n > 0 {
+				i += 1 + n
+				continue
+			}
 		}
-		return value[:size], value[size:]
+		offsets = append(offsets, i)
+		i++
 	}
+	return append(offsets, len(line))
+}
 
-	if lastSpaceEnd > 0 && lastSpaceEnd < cutoff {
-		return strings.TrimRightFunc(value[:lastSpaceEnd], unicode.IsSpace), value[lastSpaceEnd:]
+func isSgrReset(sequence string) bool {
+	return sequence == "\x1b[0m" || sequence == "\x1b[m"
+}
+
+func isSgr(sequence string) bool {
+	return len(sequence) >= 3 && sequence[0] == 0x1b && sequence[1] == '[' && sequence[len(sequence)-1] == 'm'
+}
+
+// wrapAnsiLine maps break points from the stripped text back onto the original, keeping escapes intact and
+// re-opening active styles on continuation lines.
+func wrapAnsiLine(line string, width int) []string {
+	stripped := stripAnsi(line)
+	orig := printableByteOffsets(line)
+	breaks := ansiBreaks(stripped, width)
+
+	var lines []string
+	var open []string
+	prev := 0
+	for i := 0; i <= len(breaks); i++ {
+		end := len(line)
+		if i < len(breaks) {
+			end = orig[breaks[i].contentEnd]
+		}
+		segment := line[prev:end]
+
+		var builder strings.Builder
+		for _, sequence := range open {
+			builder.WriteString(sequence)
+		}
+		for j := 0; j < len(segment); {
+			if segment[j] == 0x1b {
+				if n := ansiSequenceLength(segment[j+1:]); n > 0 {
+					sequence := segment[j : j+1+n]
+					if isSgrReset(sequence) {
+						open = open[:0]
+					} else if isSgr(sequence) {
+						open = append(open, sequence)
+					}
+					builder.WriteString(sequence)
+					j += 1 + n
+					continue
+				}
+			}
+			builder.WriteByte(segment[j])
+			j++
+		}
+		if i < len(breaks) && len(open) > 0 {
+			builder.WriteString(Sgr(0))
+		}
+		lines = append(lines, builder.String())
+
+		if i < len(breaks) {
+			prev = orig[breaks[i].nextStart]
+		}
 	}
-
-	return value[:cutoff], value[cutoff:]
+	return lines
 }

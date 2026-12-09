@@ -190,7 +190,7 @@ func printCategories(categories map[string]orcapi.ApplicationCategory) {
 			t.Cell("%v", group.Specification.DefaultFlavor)
 			t.Cell("%v", cat)
 			t.Cell("%v", group.Specification.Title)
-			t.Cell("%v", group.Specification.Description)
+			t.Cell("%v", renderMarkdown(group.Specification.Description))
 		}
 	}
 	t.Print()
@@ -228,7 +228,7 @@ func (c AppSearchCommand) Execute() error {
 	for _, app := range apps {
 		t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(app.Metadata.NameAndVersion.Name))
 		t.Cell("%v", app.Metadata.Title)
-		t.Cell("%v", app.Metadata.Description)
+		t.Cell("%v", renderMarkdown(app.Metadata.Description))
 		t.Cell("%v", app.Metadata.Version)
 	}
 	t.Print()
@@ -277,7 +277,7 @@ func printApp(flavor string, versionHeader string, found *orcapi.Application, ha
 	}
 	t.Cell("%v", found.Metadata.FlavorName.GetOrDefault(flavor))
 	t.Cell("%v", found.Metadata.Title)
-	t.Cell("%v", found.Metadata.Description)
+	t.Cell("%v", renderMarkdown(found.Metadata.Description))
 	if hasVersion {
 		t.Cell("%v", nameVersion[1])
 	} else {
@@ -316,7 +316,7 @@ func printApp(flavor string, versionHeader string, found *orcapi.Application, ha
 		pt.Cell("%v", param.Type)
 		pt.Cell("%v", required)
 		pt.Cell("%v", defaultValue)
-		pt.Cell("%v", param.Description)
+		pt.Cell("%v", renderMarkdown(param.Description))
 	}
 	pt.Print()
 	return nil, false
