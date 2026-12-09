@@ -668,8 +668,8 @@ export class ResourceBrowser<T> {
                     <div class="stat4"></div>
                 </div>
             </div>
-            <div style="overflow-y: auto; position: relative;">
-                <div class="scrolling" data-scroller="true">
+            <div style="overflow-y: auto; position: relative;" data-scroller-wrapper="true">
+                <div class="scrolling">
                     <input class="rename-field">
                 </div>
             </div>

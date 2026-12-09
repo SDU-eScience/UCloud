@@ -1984,9 +1984,9 @@ function FileDropZone({ children }: React.PropsWithChildren): React.ReactNode {
         e.preventDefault();
         e.stopPropagation();
         setHasValidDragTarget(0);
-        if (findDomAttributeFromAncestors(e.target, "data-scroller")) {
+        if (findDomAttributeFromAncestors(e.target, "data-scroller-wrapper")) {
             setUploaderVisible(true);
-            queueMicrotask(() => { window.dispatchEvent(new CustomEvent<TriggerUploads>(EventKeys.TriggerUploads, { detail: { files: e } })); });
+            window.dispatchEvent(new CustomEvent<TriggerUploads>(EventKeys.TriggerUploads, {detail: {files: e}}));
         }
     }, []);
 
@@ -2016,7 +2016,7 @@ function FileDropZone({ children }: React.PropsWithChildren): React.ReactNode {
 }
 
 const ScrollerHighlight = injectStyle("color-list", k => `
-    ${k} div:has(> div[data-scroller]) {
+    ${k} div[data-scroller-wrapper] {
         background-color: var(--primaryLight);
         border: 4px solid var(--primaryMain);
         border-radius: 8px;
@@ -2025,7 +2025,7 @@ const ScrollerHighlight = injectStyle("color-list", k => `
         margin-top: -4px;
     }
 
-    .dark ${k} div:has(> div[data-scroller]) {
+    .dark ${k} div[data-scroller-wrapper] {
         background-color: var(--primaryMain);
         border: 4px solid var(--primaryLight);
     }
