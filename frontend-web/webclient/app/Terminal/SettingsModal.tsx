@@ -49,6 +49,7 @@ import {
     useTerminalSettings,
 } from "@/Terminal/Settings";
 import {KeyComboChips, TerminalModal} from "@/Terminal/Shared";
+import {SettingsShell} from "@/ui-components/SettingsShell";
 
 export type SettingsTabId = "themes" | "fonts" | "cursor" | "controls" | "layout";
 
@@ -380,27 +381,14 @@ export function TerminalSettingsModal({
         disableEscape={Boolean(recordingSlot)}
         zIndex={102}
     >
-        <div className={SettingsModalClass}>
-            <div className="settings-layout">
-                <nav className="settings-nav" aria-label="Settings categories">
-                    {SETTINGS_TABS.map(tab => <button
-                        key={tab.id}
-                        type="button"
-                        className="settings-nav-item"
-                        data-active={activeTab === tab.id}
-                        onClick={() => { setActiveTab(tab.id); setRecordingSlot(null); }}
-                    >
-                        <SettingsTabIcon tabId={tab.id} />
-                        <span>{tab.label}</span>
-                    </button>)}
-                </nav>
-
-                <div className="settings-content">
-                    <div className="settings-content-header">
-                        <Heading.h3>{activeTabLabel}</Heading.h3>
-                        <IconButton icon="heroXMark" tooltip="Close" onClick={onClose} />
-                    </div>
-
+        <SettingsShell
+            tabs={SETTINGS_TABS.map(tab => ({id: tab.id, label: tab.label, icon: <SettingsTabIcon tabId={tab.id}/>}))}
+            activeTab={activeTab}
+            onTabChange={id => { setActiveTab(id as SettingsTabId); setRecordingSlot(null); }}
+            title={<Heading.h3>{activeTabLabel}</Heading.h3>}
+            headerActions={<IconButton icon="heroXMark" tooltip="Close" onClick={onClose}/>}
+        >
+            <div className={SettingsModalClass}>
                     {activeTab === "themes" ? <div className="tab-panel">
                         {editingTheme ? <div className="subpanel-card">
                             <div className="subpanel-header">
@@ -441,7 +429,7 @@ export function TerminalSettingsModal({
                                 {importError ? <div className="error-text">{importError}</div> : null}
                                 <div className="subpanel-footer">
                                     <Button type="button" color="ghost" height="25px" onClick={() => { setShowImportPanel(false); setImportError(""); }}>Cancel</Button>
-                                    <Button type="button" color="linkColor" textColor="fixedWhite" height="25px" onClick={() => handleApplyImportToEditor(importText)}>Apply import</Button>
+                                    <Button type="button" color="primaryMain" textColor="fixedWhite" height="25px" onClick={() => handleApplyImportToEditor(importText)}>Apply import</Button>
                                 </div>
                             </div> : null}
 
@@ -474,7 +462,7 @@ export function TerminalSettingsModal({
 
                             <div className="subpanel-footer">
                                 <Button type="button" color="ghost" onClick={() => { setEditingTheme(null); resetImportState(); }}>Cancel</Button>
-                                <Button type="button" color="linkColor" textColor="fixedWhite" onClick={handleSaveEditedTheme}>Save theme</Button>
+                                <Button type="button" color="primaryMain" textColor="fixedWhite" onClick={handleSaveEditedTheme}>Save theme</Button>
                             </div>
                         </div> : <div className="theme-sections">
                             {orderedThemeModes.map(mode => {
@@ -758,9 +746,8 @@ export function TerminalSettingsModal({
                             </Button>
                         </div>
                     </div> : null}
-                </div>
             </div>
-        </div>
+        </SettingsShell>
     </TerminalModal>;
 }
 
@@ -808,64 +795,12 @@ const SettingsModalClass = injectStyle("terminal-settings-modal", k => `
     ${k} {
         display: flex;
         flex-direction: column;
-        height: 100%;
+        flex: 1 1 auto;
         min-height: 0;
         font-family: var(--sansSerif);
         color: var(--textPrimary);
     }
-    ${k} .settings-layout {
-        display: flex;
-        flex: 1 1 auto;
-        min-height: 0;
-    }
-    ${k} .settings-nav {
-        width: 180px;
-        flex: none;
-        padding: 16px 8px 16px 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        box-sizing: border-box;
-    }
-    ${k} .settings-nav-item {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        width: 100%;
-        padding: 9px 12px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--textSecondary);
-        font: inherit;
-        font-size: 13.5px;
-        font-weight: 500;
-        text-align: left;
-        cursor: pointer;
-    }
-    ${k} .settings-nav-item:hover,
-    ${k} .settings-nav-item[data-active="true"] {
-        background: color-mix(in srgb, var(--textPrimary) 8%, transparent);
-        color: var(--textPrimary);
-    }
-    ${k} .settings-nav-item[data-active="true"] {
-        font-weight: 600;
-    }
-    ${k} .settings-nav-item[data-active="true"] svg {
-        color: var(--linkColor);
-    }
 
-    ${k} .settings-content {
-        flex: 1 1 auto;
-        min-width: 0;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 18px 22px 24px 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-    }
-    ${k} .settings-content-header,
     ${k} .section-header,
     ${k} .subpanel-header {
         display: flex;

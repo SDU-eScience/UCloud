@@ -79,6 +79,7 @@ const apps = {
     search: (q?: string) => "/applications/search" + (q ? `?q=${q}` : ""),
     shell: (jobId: string, rank: string) => `/applications/shell/${jobId}/${rank}`,
     web: (jobId: string, rank: string) => `/applications/web/${jobId}/${rank}`,
+    webAuth: () => "/applications/web-auth",
     vnc: (jobId: string, rank: string) => `/applications/vnc/${jobId}/${rank}`,
     creator: (context?: ApplicationCreatorRoute) => buildQueryString(`/applications/creator`, context ?? {}),
 };
