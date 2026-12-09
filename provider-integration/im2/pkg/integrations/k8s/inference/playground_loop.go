@@ -155,7 +155,7 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 	var doom playgroundDoomLoopState
 	compactionsThisTurn := 0
 	contextWindow := app.playgroundModelContextWindow(modelId)
-	compactionThreshold := playgroundCompactionThreshold(contextWindow, 0)
+	compactionThreshold := playgroundCompactionThreshold(contextWindow, playgroundCompactionMaxOutputTokens)
 
 	checkWorkspace := func() (*playgroundWorkspaceContext, *orcapi.Job) {
 		wsCtx, job := app.buildWorkspaceContext(threadId)

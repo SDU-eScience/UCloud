@@ -105,13 +105,29 @@ func WriteFileAtomicFromReader(path string, src io.Reader, maxBytes int64, perm 
 		return err
 	}
 
-	_, statErr := os.Stat(path)
-	created := errors.Is(statErr, os.ErrNotExist)
-
-	tmpPath := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.tmp-%s", filepath.Base(path), util.RandomToken(16)))
-	tmpFile, ok := OpenFile(tmpPath, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, perm)
+	parent, ok := OpenFile(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if !ok {
+		return util.UserHttpError("Could not write file")
+	}
+	defer util.SilentClose(parent)
+
+	base := filepath.Base(path)
+	if base == "" || base == "." || base == ".." {
+		return util.UserHttpError("Could not write file")
+	}
+	var existing unix.Stat_t
+	statErr := unix.Fstatat(int(parent.Fd()), base, &existing, unix.AT_SYMLINK_NOFOLLOW)
+	created := errors.Is(statErr, unix.ENOENT)
+
+	tmpName := fmt.Sprintf(".%s.tmp-%s", base, util.RandomToken(16))
+	tmpFd, err := unix.Openat(int(parent.Fd()), tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, perm)
+	if err != nil {
 		return util.UserHttpError("Could not create temporary file")
+	}
+	_ = unix.Fchown(tmpFd, DefaultUid, DefaultUid)
+	tmpFile := os.NewFile(uintptr(tmpFd), tmpName)
+	cleanupTemporary := func() {
+		_ = unix.Unlinkat(int(parent.Fd()), tmpName, 0)
 	}
 
 	reader := src
@@ -125,36 +141,20 @@ func WriteFileAtomicFromReader(path string, src io.Reader, maxBytes int64, perm 
 	}
 	closeErr := tmpFile.Close()
 	if tooLarge {
-		deleteTemporaryFile(tmpPath)
+		cleanupTemporary()
 		return util.UserHttpError("File is too large")
 	}
 	if writeErr != nil || closeErr != nil {
-		deleteTemporaryFile(tmpPath)
+		cleanupTemporary()
 		return util.UserHttpError("Could not write file")
 	}
 
-	parent, ok := OpenFile(filepath.Dir(path), unix.O_RDONLY, 0)
-	if !ok {
-		deleteTemporaryFile(tmpPath)
-		return util.UserHttpError("Could not write file")
-	}
-	defer util.SilentClose(parent)
-
-	if err := unix.Renameat(int(parent.Fd()), filepath.Base(tmpPath), int(parent.Fd()), filepath.Base(path)); err != nil {
-		deleteTemporaryFile(tmpPath)
+	if err := unix.Renameat(int(parent.Fd()), tmpName, int(parent.Fd()), base); err != nil {
+		cleanupTemporary()
 		return util.UserHttpError("Could not write file")
 	}
 	if created {
 		activityRecordCreatedPath(path)
 	}
 	return nil
-}
-
-func deleteTemporaryFile(path string) {
-	parent, ok := OpenFile(filepath.Dir(path), unix.O_RDONLY, 0)
-	if !ok {
-		return
-	}
-	defer util.SilentClose(parent)
-	_ = unix.Unlinkat(int(parent.Fd()), filepath.Base(path), 0)
 }

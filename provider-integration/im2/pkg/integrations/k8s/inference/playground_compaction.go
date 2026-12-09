@@ -6,23 +6,35 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	inferencetools "ucloud.dk/pkg/integrations/k8s/inference/tools"
 	"ucloud.dk/shared/pkg/util"
 )
 
 const (
-	playgroundCompactionPrePercent        = 70
-	playgroundCompactionPercent           = 80
-	playgroundCompactionDefaultKeepRecent = 20000
-	playgroundCompactionKeepRecentPercent = 15
-	playgroundCompactionMaxOutputTokens   = 4096
-	playgroundCompactionMaxPerTurn        = 3
-	playgroundCompactionPrefixTag         = "[Conversation compacted — prior context summary]"
-	playgroundCompactionAckText           = "Understood. I will continue seamlessly using this compacted context."
-	playgroundCompactionMaxMessageChars   = 16000
-	playgroundCompactionMaxToolChars      = 8000
-	playgroundCompactionMinReserveTokens  = 4096
+	playgroundCompactionPrePercent              = 70
+	playgroundCompactionPercent                 = 80
+	playgroundCompactionDefaultKeepRecent       = 20000
+	playgroundCompactionMinKeepRecentTokens     = 2048
+	playgroundCompactionKeepRecentPercent       = 15
+	playgroundCompactionMaxOutputTokens         = playgroundDefaultCompletionTokens
+	playgroundCompactionMaxPerTurn              = 3
+	playgroundCompactionPrefixTag               = "[Conversation compacted — prior context summary]"
+	playgroundCompactionContinuationText        = "Continue the conversation seamlessly using the context above."
+	playgroundCompactionAckText                 = "Understood. I will continue seamlessly using this compacted context."
+	playgroundCompactionMaxMessageChars         = 16000
+	playgroundCompactionMinTranscriptChars      = playgroundCompactionMaxMessageChars
+	playgroundCompactionMaxTranscriptChars      = 200000
+	playgroundCompactionTranscriptCharsPerToken = 3
+	playgroundCompactionMaxToolChars            = 8000
+	playgroundCompactionMaxToolArgumentChars    = 2000
+	playgroundCompactionMinReserveTokens        = playgroundDefaultCompletionTokens
+	playgroundCompactionMessageOverheadTokens   = 16
+	playgroundCompactionToolCallOverheadTokens  = 24
+	playgroundCompactionImageTokens             = 1024
+	playgroundCompactionOtherPartTokens         = 256
+	playgroundCompactionTimeout                 = 2 * time.Minute
 )
 
 type playgroundPendingCompaction struct {
@@ -37,18 +49,39 @@ type playgroundPendingCompaction struct {
 	errText    string
 }
 
-func playgroundCompactionUsableWindow(contextWindow int, maxCompletion int64) int {
+func playgroundCompactionPendingRunning(pending *playgroundPendingCompaction) bool {
+	if pending == nil {
+		return false
+	}
+	select {
+	case <-pending.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (app *InferencePlaygroundApp) playgroundHasRunningCompactionLocked() bool {
+	for _, pending := range app.pendingCompactions {
+		if playgroundCompactionPendingRunning(pending) {
+			return true
+		}
+	}
+	return false
+}
+
+func playgroundCompactionUsableWindow(contextWindow int, maxCompletion int) int {
 	if contextWindow <= 0 {
 		return 0
 	}
-	reserve := int(max(int64(playgroundCompactionMinReserveTokens), maxCompletion))
-	if maxReserve := contextWindow / 4; maxReserve > 0 && reserve > maxReserve {
+	reserve := max(playgroundCompactionMinReserveTokens, maxCompletion)
+	if maxReserve := contextWindow * playgroundContextReservePercent / 100; maxReserve > 0 && reserve > maxReserve && maxReserve >= maxCompletion {
 		reserve = maxReserve
 	}
 	return max(0, contextWindow-reserve)
 }
 
-func playgroundCompactionPreThreshold(contextWindow int, maxCompletion int64) int {
+func playgroundCompactionPreThreshold(contextWindow int, maxCompletion int) int {
 	usable := playgroundCompactionUsableWindow(contextWindow, maxCompletion)
 	if usable <= 0 {
 		return 0
@@ -56,7 +89,7 @@ func playgroundCompactionPreThreshold(contextWindow int, maxCompletion int64) in
 	return usable * playgroundCompactionPrePercent / 100
 }
 
-func playgroundCompactionThreshold(contextWindow int, maxCompletion int64) int {
+func playgroundCompactionThreshold(contextWindow int, maxCompletion int) int {
 	usable := playgroundCompactionUsableWindow(contextWindow, maxCompletion)
 	if usable <= 0 {
 		return 0
@@ -68,33 +101,35 @@ func playgroundCompactionKeepRecentTokens(contextWindow int) int {
 	if contextWindow <= 0 {
 		return playgroundCompactionDefaultKeepRecent
 	}
-	return min(playgroundCompactionDefaultKeepRecent, max(2048, contextWindow*playgroundCompactionKeepRecentPercent/100))
+	return min(playgroundCompactionDefaultKeepRecent, max(playgroundCompactionMinKeepRecentTokens, contextWindow*playgroundCompactionKeepRecentPercent/100))
 }
 
 func playgroundCompactionEstimateMessageTokens(messages []InferenceChatMessage) int {
-	totalChars := 0
+	tokens := 0
 	for _, m := range messages {
+		tokens += playgroundCompactionMessageOverheadTokens
 		if len(m.Content.Parts) == 0 {
-			totalChars += len(m.Content.Text)
+			tokens += playgroundCompactionEstimateTextTokens(m.Content.Text)
 		} else {
 			for _, part := range m.Content.Parts {
 				switch part.Type {
 				case "", "text":
-					totalChars += len(part.Text)
+					tokens += playgroundCompactionEstimateTextTokens(part.Text)
 				case "image_url":
-					totalChars += 1024
+					tokens += playgroundCompactionImageTokens
 				default:
-					totalChars += 256
+					tokens += playgroundCompactionOtherPartTokens
 				}
 			}
 		}
-		totalChars += len(m.Reasoning.String())
+		tokens += playgroundCompactionEstimateTextTokens(m.Reasoning.String())
 		for _, tc := range m.ToolCalls {
-			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments) + 24
+			tokens += playgroundCompactionToolCallOverheadTokens
+			tokens += playgroundCompactionEstimateTextTokens(tc.Function.Name)
+			tokens += playgroundCompactionEstimateTextTokens(tc.Function.Arguments)
 		}
-		totalChars += 16
 	}
-	return inferencetools.WebFetchEstimateTokens(strings.Repeat("x", totalChars))
+	return tokens
 }
 
 func playgroundCompactionEstimateTextTokens(text string) int {
@@ -125,7 +160,7 @@ func playgroundCompactionIsOverflowError(err error) bool {
 }
 
 func playgroundCompactionContinuationMessages(summary string, nextRole string) []InferenceChatMessage {
-	content := playgroundCompactionPrefixTag + "\n\n" + strings.TrimSpace(summary) + "\n\nContinue the conversation seamlessly using the context above."
+	content := playgroundCompactionPrefixTag + "\n\n" + strings.Trim(summary, "\r\n") + "\n\n" + playgroundCompactionContinuationText
 	msgs := []InferenceChatMessage{{
 		Role:    "user",
 		Content: inferenceChatTextContent(content),
@@ -147,9 +182,10 @@ func playgroundCompactionExtractPreviousSummary(messages []InferenceChatMessage,
 	if !strings.HasPrefix(text, playgroundCompactionPrefixTag) {
 		return "", startIdx
 	}
-	body := strings.TrimPrefix(text, playgroundCompactionPrefixTag)
-	body = strings.TrimSuffix(strings.TrimSpace(body), "Continue the conversation seamlessly using the context above.")
-	body = strings.TrimSpace(body)
+	body := strings.Trim(strings.TrimPrefix(text, playgroundCompactionPrefixTag), "\r\n")
+	if trimmed, ok := strings.CutSuffix(body, playgroundCompactionContinuationText); ok {
+		body = strings.TrimRight(trimmed, "\r\n")
+	}
 	nextIdx := startIdx + 1
 	if nextIdx < len(messages) && messages[nextIdx].Role == "assistant" && strings.TrimSpace(messages[nextIdx].Content.String()) == playgroundCompactionAckText {
 		nextIdx++
@@ -200,6 +236,9 @@ func playgroundCompactionFindThreadCutIndex(messages []playgroundChatMessage, st
 	}
 	groups := make([]int, 0, len(messages)-startIdx)
 	for i := startIdx; i < len(messages); i++ {
+		if messages[i].Role == "tool" && len(groups) > 0 {
+			continue
+		}
 		if messages[i].Role == "assistant" && len(groups) > 0 && messages[groups[len(groups)-1]].Role == "user" {
 			continue
 		}
@@ -220,7 +259,7 @@ func playgroundCompactionFindThreadCutIndex(messages []playgroundChatMessage, st
 			gEnd = groups[g+1]
 		}
 		for i := gStart; i < gEnd; i++ {
-			kept += playgroundCompactionEstimateTextTokens(messages[i].Content) + 16
+			kept += playgroundCompactionEstimateTextTokens(messages[i].Content) + playgroundCompactionMessageOverheadTokens
 		}
 		cutGroup = g
 		if kept >= keepRecentTokens {
@@ -234,13 +273,27 @@ func playgroundCompactionFindThreadCutIndex(messages []playgroundChatMessage, st
 }
 
 func playgroundCompactionTruncate(text string, maxChars int) string {
-	text = strings.TrimSpace(text)
+	text = strings.TrimRight(text, "\r\n")
 	if maxChars <= 0 || len(text) <= maxChars {
 		return text
 	}
 	head := maxChars * 2 / 3
 	tail := maxChars - head
-	return text[:head] + "\n...[truncated]...\n" + text[len(text)-tail:]
+	return util.Utf8Truncate(text, head) + "\n...[truncated]...\n" + playgroundCompactionTail(text, tail)
+}
+
+func playgroundCompactionTail(text string, maxChars int) string {
+	if maxChars <= 0 {
+		return ""
+	}
+	start := len(text) - maxChars
+	if start <= 0 {
+		return text
+	}
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	return text[start:]
 }
 
 func playgroundCompactionFormatTranscript(messages []InferenceChatMessage, maxChars int) string {
@@ -270,16 +323,16 @@ func playgroundCompactionFormatTranscript(messages []InferenceChatMessage, maxCh
 			b.WriteString("- Tool call `")
 			b.WriteString(tc.Function.Name)
 			b.WriteString("`: ")
-			b.WriteString(playgroundCompactionTruncate(tc.Function.Arguments, 2000))
+			b.WriteString(playgroundCompactionTruncate(tc.Function.Arguments, playgroundCompactionMaxToolArgumentChars))
 			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
-	result := strings.TrimSpace(b.String())
+	result := strings.TrimRight(b.String(), "\n")
 	if maxChars > 0 && len(result) > maxChars {
 		head := maxChars / 3
 		tail := maxChars - head
-		result = result[:head] + "\n\n...[middle of transcript omitted for compaction budget]...\n\n" + result[len(result)-tail:]
+		result = util.Utf8Truncate(result, head) + "\n\n...[middle of transcript omitted for compaction budget]...\n\n" + playgroundCompactionTail(result, tail)
 	}
 	return result
 }
@@ -394,9 +447,9 @@ func (app *InferencePlaygroundApp) playgroundRunCompactionLLM(
 		"  ## Next Steps & Open Questions",
 	}, "\n")
 
-	maxTranscriptChars := 200000
+	maxTranscriptChars := playgroundCompactionMaxTranscriptChars
 	if usable := playgroundCompactionUsableWindow(contextWindow, playgroundCompactionMaxOutputTokens); usable > 0 {
-		maxTranscriptChars = max(16000, usable*3)
+		maxTranscriptChars = max(playgroundCompactionMinTranscriptChars, usable*playgroundCompactionTranscriptCharsPerToken)
 	}
 
 	var userPrompt strings.Builder
@@ -458,7 +511,7 @@ func (app *InferencePlaygroundApp) playgroundSetCompactingLocked(threadId string
 
 func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(threadId string, modelId string) {
 	contextWindow := app.playgroundModelContextWindow(modelId)
-	preThreshold := playgroundCompactionPreThreshold(contextWindow, 0)
+	preThreshold := playgroundCompactionPreThreshold(contextWindow, playgroundCompactionMaxOutputTokens)
 	if preThreshold <= 0 {
 		return
 	}
@@ -492,13 +545,14 @@ func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(thr
 			}
 		}
 		existing.cancel()
+		delete(app.pendingCompactions, threadId)
 	}
 
 	slice := playgroundChatMessagesToInference(thread.Messages[startIdx:cutIdx])
 	if len(slice) == 0 {
 		return
 	}
-	bgCtx, cancel := context.WithTimeout(app.hubCtx, 2*time.Minute)
+	bgCtx, cancel := context.WithTimeout(app.hubCtx, playgroundCompactionTimeout)
 	pending := &playgroundPendingCompaction{
 		threadId:   threadId,
 		modelId:    modelId,
@@ -530,7 +584,7 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.
 		return false
 	}
 	contextWindow := app.playgroundModelContextWindow(modelId)
-	threshold := playgroundCompactionThreshold(contextWindow, 0)
+	threshold := playgroundCompactionThreshold(contextWindow, playgroundCompactionMaxOutputTokens)
 	if trigger != "manual" && (threshold <= 0 || thread.LastQuery.Input < int64(threshold)) {
 		app.mu.Unlock()
 		return false
@@ -556,10 +610,15 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.
 	}
 	tokensBefore := thread.LastQuery.Input
 	pending := app.pendingCompactions[threadId]
-	if pending != nil && trigger != "manual" && pending.cutIndex >= cutIdx && pending.modelId == modelId {
-		delete(app.pendingCompactions, threadId)
-	} else {
-		pending = nil
+	if pending != nil {
+		usable := trigger != "manual" && pending.cutIndex >= cutIdx && pending.modelId == modelId
+		if !usable {
+			pending.cancel()
+			delete(app.pendingCompactions, threadId)
+			pending = nil
+		} else {
+			delete(app.pendingCompactions, threadId)
+		}
 	}
 	slice := playgroundChatMessagesToInference(thread.Messages[startIdx:cutIdx])
 	app.playgroundSetCompactingLocked(threadId, true, "Compacting conversation context...")
@@ -636,7 +695,7 @@ func (app *InferencePlaygroundApp) playgroundHandleCompactionSlashCommandLocked(
 	}
 	focus := strings.TrimSpace(strings.TrimPrefix(trimmed, "/compact"))
 	go func() {
-		ctx, cancel := context.WithTimeout(app.hubCtx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(app.hubCtx, playgroundCompactionTimeout)
 		defer cancel()
 		if !app.playgroundMaybeCompactBeforeTurn(ctx, threadId, modelId, "manual", focus) {
 			app.mu.Lock()

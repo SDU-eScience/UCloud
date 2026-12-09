@@ -48,6 +48,7 @@ const (
 
 	playgroundWebFetchDefaultMs = 15000
 	playgroundWebFetchMaxMs     = 30000
+	playgroundToolBodyMaxBytes  = 64 * 1024
 )
 
 type playgroundToolResult struct {
@@ -1303,11 +1304,11 @@ func (app *InferencePlaygroundApp) playgroundRunTestInitScriptBuild(ctx context.
 		return playgroundToolFail(call.Id, "no workbench is associated with this thread")
 	}
 
-	script := strings.TrimSpace(args.Script)
-	if script == "" {
-		script = strings.TrimSpace(inferencePlaygroundWorkbenchReadInitScriptFor(owner, wbCopy))
+	script := args.Script
+	if strings.TrimSpace(script) == "" {
+		script = inferencePlaygroundWorkbenchReadInitScriptFor(owner, wbCopy)
 	}
-	if script == "" {
+	if strings.TrimSpace(script) == "" {
 		return playgroundToolFail(call.Id, "no initialization script to test")
 	}
 	if len(script) > playgroundWorkbenchMaxInitScript {
@@ -1444,8 +1445,8 @@ func playgroundPruneToolHistory(messages []InferenceChatMessage, keepRecent int)
 
 func playgroundToolChatPart(call InferenceChatToolCall, status string, body string) playgroundChatMessagePart {
 	name := strings.TrimSpace(call.Function.Name)
-	if len(body) > 64*1024 {
-		body = strings.ToValidUTF8(body[:64*1024], "") + "\n[output truncated]"
+	if len(body) > playgroundToolBodyMaxBytes {
+		body = util.Utf8Truncate(body, playgroundToolBodyMaxBytes) + "\n[output truncated]"
 	}
 	return playgroundChatMessagePart{
 		Kind:     "tool",

@@ -138,7 +138,7 @@ func playgroundParseSkillMarkdown(raw string) (string, string, bool, string, boo
 		}
 	}
 	frontmatter := rest[:endIdx]
-	body := strings.TrimSpace(rest[endIdx+bodyOffset:])
+	body := strings.Trim(rest[endIdx+bodyOffset:], "\r\n")
 
 	var name, description string
 	var disableModel bool
@@ -200,12 +200,12 @@ func playgroundReadCachedRegular(filePath string, maxBytes int64) ([]byte, bool)
 }
 
 func playgroundCustomizationJoinUCloud(base string, parts ...string) string {
-	cleaned := strings.TrimRight(strings.TrimSpace(base), "/")
+	cleaned := strings.TrimRight(base, "/")
 	if cleaned == "" {
 		return ""
 	}
 	for _, p := range parts {
-		p = strings.Trim(strings.TrimSpace(p), "/")
+		p = strings.Trim(p, "/")
 		if p != "" {
 			cleaned += "/" + p
 		}
@@ -349,8 +349,8 @@ func playgroundResolveInstructionsAndSkills(owner orcapi.ResourceOwner, workbenc
 		if !exists {
 			continue
 		}
-		trimmed := strings.TrimSpace(content)
-		if trimmed == "" {
+		trimmed := strings.Trim(content, "\r\n")
+		if strings.TrimSpace(trimmed) == "" {
 			continue
 		}
 		rawList = append(rawList, rawInst{
@@ -574,7 +574,7 @@ func (app *InferencePlaygroundApp) playgroundCustomizationListRpc(workbenchId st
 			Exists:        exists,
 			Filename:      filename,
 			UCloudPath:    uPath,
-			Bytes:         len(strings.TrimSpace(content)),
+			Bytes:         len(content),
 			UsingFallback: fallback,
 		}
 		if exists && entry.Bytes > 0 {

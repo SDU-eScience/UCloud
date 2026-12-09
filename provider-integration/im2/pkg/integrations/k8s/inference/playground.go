@@ -18,6 +18,13 @@ const (
 	playgroundInternetUndecided        = ""
 	playgroundInternetGranted          = "granted"
 	playgroundInternetDenied           = "denied"
+
+	playgroundDefaultCompletionTokens = 4096
+	playgroundContextReservePercent   = 25
+
+	playgroundTranscriptionDefaultWindow          = 16384
+	playgroundTranscriptionMinReserveTokens       = 1024
+	playgroundTranscriptionReservedOverheadTokens = 1024
 )
 
 type InferencePlaygroundApp struct {

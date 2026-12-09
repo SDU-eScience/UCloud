@@ -252,13 +252,16 @@ func (app *InferencePlaygroundApp) playgroundTranscriptionBudget(request *Infere
 	app.mu.Lock()
 	model, _ := app.modelByName(request.Model)
 	app.mu.Unlock()
-	window := 16384
+	window := playgroundTranscriptionDefaultWindow
 	if model.ContextWindow != nil {
 		window = *model.ContextWindow
 	}
-	reservedOutput := min(max(1024, request.MaxCompletionTokens.GetOrDefault(4096)), max(1024, window/4))
+	reservedOutput := min(
+		max(playgroundTranscriptionMinReserveTokens, request.MaxCompletionTokens.GetOrDefault(playgroundDefaultCompletionTokens)),
+		max(playgroundTranscriptionMinReserveTokens, window*playgroundContextReservePercent/100),
+	)
 	encoded, _ := json.Marshal(request)
-	return max(0, window-reservedOutput-inferencetools.WebFetchEstimateTokens(string(encoded))-1024)
+	return max(0, window-reservedOutput-inferencetools.WebFetchEstimateTokens(string(encoded))-playgroundTranscriptionReservedOverheadTokens)
 }
 
 func playgroundTranscriptResult(callId string, result playgroundTranscript, budget int) playgroundToolResult {

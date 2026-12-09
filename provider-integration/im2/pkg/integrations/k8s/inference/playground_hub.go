@@ -363,7 +363,7 @@ func playgroundHubBroadcastJobWorkspaceStatus(jobId string) {
 }
 
 func (app *InferencePlaygroundApp) hubScheduleIdleLocked() {
-	busy := len(app.conns) > 0 || len(app.LoadingThreadIds) > 0 || len(app.pendingCompactions) > 0 || app.hasRunningSubagentsLocked()
+	busy := len(app.conns) > 0 || len(app.LoadingThreadIds) > 0 || app.playgroundHasRunningCompactionLocked() || app.hasRunningSubagentsLocked()
 	if busy {
 		if app.idleTimer != nil {
 			app.idleTimer.Stop()
@@ -378,7 +378,7 @@ func (app *InferencePlaygroundApp) hubScheduleIdleLocked() {
 	app.idleTimer = time.AfterFunc(playgroundHubIdleTimeout, func() {
 		playgroundHubsMu.Lock()
 		app.mu.Lock()
-		stillIdle := len(app.conns) == 0 && len(app.LoadingThreadIds) == 0 && len(app.pendingCompactions) == 0 && !app.hasRunningSubagentsLocked()
+		stillIdle := len(app.conns) == 0 && len(app.LoadingThreadIds) == 0 && !app.playgroundHasRunningCompactionLocked() && !app.hasRunningSubagentsLocked()
 		if !stillIdle {
 			app.idleTimer = nil
 			app.mu.Unlock()
