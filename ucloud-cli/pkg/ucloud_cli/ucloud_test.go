@@ -316,7 +316,7 @@ func TestJobCreateWithVersion(t *testing.T) {
 }
 
 func TestJobCreateFromFileRejectsFlags(t *testing.T) {
-	jobFile := filepath.Join(t.TempDir(), "test.yaml")
+	jobFile := filepath.Join(t.TempDir(), "terminal_app_params.yaml")
 	err := os.WriteFile(jobFile, []byte("app: terminal-ubuntu\n"), 0o600)
 	assert.NoError(t, err)
 

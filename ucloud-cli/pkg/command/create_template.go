@@ -1,10 +1,12 @@
 package command
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -13,14 +15,61 @@ import (
 )
 
 type jobCreateTemplateSpec struct {
-	App        string            `yaml:"app"`
-	Name       string            `yaml:"name"`
-	Machine    string            `yaml:"machine"`
-	Duration   string            `yaml:"duration"`
-	SSH        bool              `yaml:"ssh"`
-	Folder     string            `yaml:"folder"`
-	PublicLink string            `yaml:"publicLink"`
-	Parameters map[string]string `yaml:"parameters"`
+	App        string             `yaml:"app"`
+	Name       string             `yaml:"name"`
+	Machine    string             `yaml:"machine"`
+	Duration   string             `yaml:"duration"`
+	SSH        bool               `yaml:"ssh"`
+	Folder     string             `yaml:"folder"`
+	PublicLink string             `yaml:"publicLink"`
+	Parameters templateParameters `yaml:"parameters"`
+}
+
+// templateParameters decodes application parameters written as natural YAML values, e.g. both enableTmux: true and
+// enableTmux: "true" are accepted. This allows a user to simply uncomment a parameter line in the template.
+type templateParameters map[string]string
+
+func (p *templateParameters) UnmarshalYAML(value *yaml.Node) error {
+	if value.Tag == "!!null" {
+		*p = nil
+		return nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("parameters must be a mapping of parameter names to values")
+	}
+
+	result := make(templateParameters, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key := value.Content[i]
+		raw := value.Content[i+1]
+
+		var decoded any
+		if err := raw.Decode(&decoded); err != nil {
+			return fmt.Errorf("could not read parameter %q: %w", key.Value, err)
+		}
+
+		switch v := decoded.(type) {
+		case nil:
+			return fmt.Errorf("parameter %q has no value", key.Value)
+		case string:
+			result[key.Value] = v
+		case bool:
+			result[key.Value] = strconv.FormatBool(v)
+		case int:
+			result[key.Value] = strconv.Itoa(v)
+		case int64:
+			result[key.Value] = strconv.FormatInt(v, 10)
+		case uint64:
+			result[key.Value] = strconv.FormatUint(v, 10)
+		case float64:
+			result[key.Value] = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			return fmt.Errorf("parameter %q has an unsupported value, expected a boolean, number or string", key.Value)
+		}
+	}
+
+	*p = result
+	return nil
 }
 
 type vmCreateTemplateSpec struct {
@@ -91,16 +140,83 @@ func generateJobCreateTemplate(app *orcapi.Application, appName string, name str
 	builder.WriteString("ssh: false\n")
 	builder.WriteString("# folder: /id/myfolder/\n")
 	builder.WriteString("# publicLink: example-domain\n")
-	builder.WriteString("parameters: {}\n")
-
 	if len(app.Invocation.Parameters) > 0 {
-		builder.WriteString("# Application parameters:\n")
+		builder.WriteString("parameters:\n")
+		builder.WriteString("  # Application parameters: uncomment the ones you want to use\n")
 		for _, parameter := range app.Invocation.Parameters {
 			key, _ := k8sTemplateYamlValue(parameter.Name)
-			fmt.Fprintf(&builder, "#   %s: <value> # optional: %t\n", key, parameter.Optional)
+			fmt.Fprintf(&builder, "  # %s: %s # %s\n", key, templateParameterExample(parameter), templateParameterRemark(parameter))
 		}
+	} else {
+		builder.WriteString("parameters: {}\n")
 	}
 	return builder.String()
+}
+
+// Describes the parameter in the trailing comment of the template line.
+func templateParameterRemark(parameter orcapi.ApplicationParameter) string {
+	switch parameter.Type {
+	case orcapi.ApplicationParameterTypeInputFile:
+		return "optional, file parameters are not supported by the CLI yet"
+	case orcapi.ApplicationParameterTypeInputDirectory:
+		return "optional, directory parameters are not supported by the CLI yet"
+	default:
+		if parameter.Optional {
+			return "optional"
+		}
+		return "required"
+	}
+}
+
+func templateParameterExample(parameter orcapi.ApplicationParameter) string {
+	switch parameter.Type {
+	case orcapi.ApplicationParameterTypeBoolean:
+		if defaultValue, ok := parameterDefaultAsString(parameter); ok {
+			return defaultValue
+		}
+		return "true"
+	case orcapi.ApplicationParameterTypeInteger:
+		if defaultValue, ok := parameterDefaultAsString(parameter); ok {
+			return defaultValue
+		}
+		return "2"
+	case orcapi.ApplicationParameterTypeFloatingPoint:
+		if defaultValue, ok := parameterDefaultAsString(parameter); ok {
+			return defaultValue
+		}
+		return "1.5"
+	case orcapi.ApplicationParameterTypeEnumeration:
+		if len(parameter.Options) > 0 {
+			return parameter.Options[0].Value
+		}
+		return "<value>"
+	case orcapi.ApplicationParameterTypeInputFile, orcapi.ApplicationParameterTypeInputDirectory:
+		return "<path>"
+	default:
+		return "<value>"
+	}
+}
+
+func parameterDefaultAsString(parameter orcapi.ApplicationParameter) (string, bool) {
+	if len(parameter.DefaultValue) == 0 {
+		return "", false
+	}
+
+	var decoded any
+	if err := json.Unmarshal(parameter.DefaultValue, &decoded); err != nil {
+		return "", false
+	}
+
+	switch v := decoded.(type) {
+	case bool:
+		return strconv.FormatBool(v), true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	case string:
+		return v, true
+	default:
+		return "", false
+	}
 }
 
 func (c *JobCreateCommand) readTemplateFile() (jobCreateTemplateSpec, error) {

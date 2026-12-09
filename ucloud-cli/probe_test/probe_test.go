@@ -463,3 +463,12 @@ func TestJobCreateFromFileProbe(t *testing.T) {
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
+
+func TestJobCreateFromFileWithParamsProbe(t *testing.T) {
+	createTestYaml(t)
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--ws", "personal"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}

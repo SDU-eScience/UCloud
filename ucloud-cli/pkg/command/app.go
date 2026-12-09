@@ -40,8 +40,8 @@ func retrieveAppCategories(categorySupport CategoryTypeSupport) (map[string]orca
 	categories := make(map[string]orcapi.ApplicationCategory)
 
 	result, httpErr := orcapi.AppsBrowseStudioCategories.Invoke(orcapi.AppCatalogBrowseStudioCategoriesRequest{})
-	if httpErr.AsError() != nil {
-		return categories, fmt.Errorf("failed to list categories: %s", httpErr.Why)
+	if err := shared.HandleHttpErrCtx("failed to list categories", httpErr); err != nil {
+		return categories, err
 	}
 	for _, category := range result.Items {
 		repoName := shared.RepositoryProjectName(category.Specification.Title)

@@ -163,8 +163,8 @@ func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
 		JobFlags: filter,
 	})
 
-	if httpErr.AsError() != nil {
-		return map[string][]orcapi.Job{}, fmt.Errorf("failed to list jobs: %s", httpErr.Why)
+	if err := shared.HandleHttpErrCtx("failed to list jobs", httpErr); err != nil {
+		return map[string][]orcapi.Job{}, err
 	}
 	jobs := make(map[string][]orcapi.Job)
 	for _, job := range result.Items {
@@ -416,7 +416,7 @@ func findApp(appName string) (*orcapi.Application, error) {
 		if request.AppVersion.Present {
 			return nil, appVersionNotFoundError(request.AppName, request.AppVersion.Value, httpErr.Why)
 		}
-		return nil, fmt.Errorf("no application found with name %s: %s", appName, httpErr.Why)
+		return nil, shared.HandleHttpErrCtx(fmt.Sprintf("no application found with name %s", appName), httpErr)
 	}
 	return &app, nil
 }
