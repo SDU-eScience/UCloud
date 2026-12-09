@@ -1,5 +1,7 @@
 import * as React from "react";
 import {injectStyle} from "@/Unstyled";
+import RangeInput from "@/ui-components/RangeInput";
+import {Toggle} from "@/ui-components/Toggle";
 
 export interface SettingsShellTab {
     id: string;
@@ -94,6 +96,90 @@ export const SettingsShellClass = injectStyle("settings-shell", k => `
         gap: 6px;
         flex: none;
     }
+
+    ${k} .tab-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-height: 0;
+    }
+
+    ${k} .setting-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 12px 0;
+        border-top: 1px solid var(--borderColor);
+    }
+    ${k} .setting-row:first-child {
+        border-top: 0;
+        padding-top: 4px;
+    }
+    ${k} .setting-row-clickable {
+        cursor: pointer;
+    }
+    ${k} .setting-row-copy {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+    ${k} .setting-row-title {
+        font-size: 13.5px;
+        font-weight: 600;
+    }
+    ${k} .setting-row-desc {
+        font-size: 12px;
+        color: var(--textSecondary);
+    }
+    ${k} .setting-row-control {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+    }
+    ${k} .setting-range-control {
+        width: 210px;
+    }
+    ${k} .setting-range-control .compact-range {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    ${k} .setting-range-value {
+        min-width: 42px;
+        text-align: right;
+        font-size: 12.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+    }
+    ${k} .compact-range > div {
+        --rangeInputHeight: 24px;
+        --rangeTrackHeight: 8px;
+        --rangeThumbSize: 16px;
+    }
+    ${k} .compact-range input[type="range"] {
+        padding: 8px 0;
+    }
+    @media (max-width: 720px) {
+        ${k} .settings-layout {
+            flex-direction: column;
+        }
+        ${k} .settings-nav {
+            width: 100%;
+            flex-direction: row;
+            overflow-x: auto;
+            padding: 10px 12px 4px;
+        }
+        ${k} .settings-nav-item {
+            width: auto;
+        }
+        ${k} .setting-row {
+            flex-wrap: wrap;
+        }
+    }
 `);
 
 export function SettingsShell({
@@ -138,4 +224,33 @@ export function SettingsShell({
             </div>
         </div>
     </div>;
+}
+
+export function SettingsRow({
+    title, desc, htmlFor, onClick, controlClassName, children,
+}: {
+    title: string; desc: string; htmlFor?: string; onClick?: () => void; controlClassName?: string; children: React.ReactNode;
+}): React.ReactNode {
+    const copy = <><span className="setting-row-title">{title}</span><span className="setting-row-desc">{desc}</span></>;
+    return <div className={onClick ? "setting-row setting-row-clickable" : "setting-row"} onClick={onClick}>
+        {htmlFor ? <label className="setting-row-copy" htmlFor={htmlFor}>{copy}</label> : <div className="setting-row-copy">{copy}</div>}
+        <div className={controlClassName ? `setting-row-control ${controlClassName}` : "setting-row-control"}>{children}</div>
+    </div>;
+}
+
+export function SettingsRangeRow({
+    title, desc, min, max, value, displayValue, onChange,
+}: {
+    title: string; desc: string; min: number; max: number; value: number; displayValue: string; onChange: (value: number) => void;
+}): React.ReactNode {
+    return <SettingsRow title={title} desc={desc} controlClassName="setting-range-control">
+        <div className="compact-range"><RangeInput min={min} max={max} value={value} thumbColor="var(--linkColor)" ariaLabel={title} onChange={onChange} /></div>
+        <span className="setting-range-value">{displayValue}</span>
+    </SettingsRow>;
+}
+
+export function SettingsToggleRow({title, desc, checked, onToggle}: {title: string; desc: string; checked: boolean; onToggle: (next: boolean) => void}): React.ReactNode {
+    return <SettingsRow title={title} desc={desc} onClick={() => onToggle(!checked)}>
+        <Toggle checked={checked} height={22} ariaLabel={title} onChange={prev => onToggle(!prev)} />
+    </SettingsRow>;
 }

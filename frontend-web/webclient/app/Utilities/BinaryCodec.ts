@@ -22,37 +22,15 @@ export class BinaryWriter {
         this.view = new DataView(this.buf.buffer);
     }
 
-    writeBool(v: boolean): void {
-        this.writeU8(v ? 1 : 0);
-    }
-
     writeU8(v: number): void {
         this.ensure(1);
         this.buf[this.len++] = v & 0xff;
-    }
-
-    writeU16(v: number): void {
-        this.ensure(2);
-        this.view.setUint16(this.len, v & 0xffff, false);
-        this.len += 2;
     }
 
     writeU32(v: number): void {
         this.ensure(4);
         this.view.setUint32(this.len, v >>> 0, false);
         this.len += 4;
-    }
-
-    writeS32(v: number): void {
-        this.ensure(4);
-        this.view.setInt32(this.len, v | 0, false);
-        this.len += 4;
-    }
-
-    writeU64(v: bigint): void {
-        this.ensure(8);
-        this.view.setBigUint64(this.len, v, false);
-        this.len += 8;
     }
 
     writeUvarint(v: number): void {
@@ -67,7 +45,8 @@ export class BinaryWriter {
 
     writeS64(v: number): void {
         this.ensure(8);
-        this.view.setBigInt64(this.len, BigInt(Math.trunc(v)), false);
+        const safe = Number.isFinite(v) ? Math.trunc(v) : 0;
+        this.view.setBigInt64(this.len, BigInt(safe), false);
         this.len += 8;
     }
 
@@ -95,10 +74,6 @@ export class BinaryWriter {
         this.len += v.byteLength;
     }
 
-    stringByteLength(v: string): number {
-        return sharedTextEncoder.encode(v).byteLength;
-    }
-
     toBytes(): Uint8Array<ArrayBuffer> {
         return this.buf.slice(0, this.len);
     }
@@ -112,20 +87,9 @@ export class BinaryReader {
         this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
 
-    readBool(): boolean {
-        return this.readU8() !== 0;
-    }
-
     readU8(): number {
         this.ensure(1);
         return this.bytes[this.offset++];
-    }
-
-    readU16(): number {
-        this.ensure(2);
-        const val = this.view.getUint16(this.offset, false);
-        this.offset += 2;
-        return val;
     }
 
     readU32(): number {
@@ -135,31 +99,17 @@ export class BinaryReader {
         return val;
     }
 
-    readS32(): number {
-        this.ensure(4);
-        const val = this.view.getInt32(this.offset, false);
-        this.offset += 4;
-        return val;
-    }
-
-    readU64(): bigint {
-        this.ensure(8);
-        const val = this.view.getBigUint64(this.offset, false);
-        this.offset += 8;
-        return val;
-    }
-
     readUvarint(): number {
         let result = 0;
         let shift = 0;
         for (;;) {
             const next = this.readU8();
+            if (shift === 28 && (next & 0xf0) !== 0) {
+                throw new Error("uvarint overflow");
+            }
             result += (next & 0x7f) * Math.pow(2, shift);
             if ((next & 0x80) === 0) break;
             shift += 7;
-            if (shift > 31) {
-                throw new Error("uvarint overflow");
-            }
         }
         return result >>> 0;
     }
@@ -187,21 +137,10 @@ export class BinaryReader {
         return sharedTextDecoder.decode(slice);
     }
 
-    readBytesPrefixed(): Uint8Array {
-        const len = this.readUvarint();
-        return this.readBytes(len);
-    }
-
     readBytes(len: number): Uint8Array {
         this.ensure(len);
         const out = this.bytes.slice(this.offset, this.offset + len);
         this.offset += len;
-        return out;
-    }
-
-    readRemainingBytes(): Uint8Array {
-        const out = this.bytes.slice(this.offset);
-        this.offset = this.bytes.length;
         return out;
     }
 

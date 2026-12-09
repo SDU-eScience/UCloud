@@ -42,6 +42,26 @@ export function maybeSendInitialCommand(
     if (pane.clearAfter) send("\x0c");
 }
 
+export function paneReadyInitialCommand(
+    pane: TerminalSessionPane | null,
+    conn: {initialCommandSent?: boolean; initialCmd?: PaneInitialCommandState | null},
+    baseOffset: number,
+    send: (data: string) => void,
+): void {
+    if (conn.initialCmd === undefined) conn.initialCmd = pane ? paneInitialCommandState(pane) : null;
+    if (pane) maybeSendInitialCommand(pane, conn, baseOffset, send);
+}
+
+export function paneDataInitialCommand(
+    conn: {initialCmd?: PaneInitialCommandState | null},
+    data: Uint8Array,
+): Uint8Array {
+    if (conn.initialCmd == null) return data;
+    const filtered = filterInitialCommandOutput(conn.initialCmd, data);
+    if (!conn.initialCmd.suppressing) conn.initialCmd = null;
+    return filtered;
+}
+
 export function filterInitialCommandOutput(state: PaneInitialCommandState, data: Uint8Array): Uint8Array {
     if (!state.suppressing) return data;
     const merged = new Uint8Array(state.pending.length + data.length);

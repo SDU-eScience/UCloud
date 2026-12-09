@@ -29,10 +29,9 @@ import {
     TerminalWsClient,
 } from "@/Terminal/Protocol";
 import {
-    filterInitialCommandOutput,
-    maybeSendInitialCommand,
+    paneDataInitialCommand,
     PaneInitialCommandState,
-    paneInitialCommandState,
+    paneReadyInitialCommand,
 } from "@/Terminal/InitialCommand";
 import {
     readTerminalProcMetaCache,
@@ -556,11 +555,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                         paneHandlesRef.current.get(ev.paneId)?.reset();
                     }
                     conn.offset = ev.baseOffset;
-                    const pane = findSessionPane(ev.paneId);
-                    if (conn.initialCmd === undefined) conn.initialCmd = pane ? paneInitialCommandState(pane) : null;
-                    if (pane) {
-                        maybeSendInitialCommand(pane, conn, ev.baseOffset, data => wsClientRef.current?.sendData(ev.paneId, data));
-                    }
+                    paneReadyInitialCommand(findSessionPane(ev.paneId), conn, ev.baseOffset, data => wsClientRef.current?.sendData(ev.paneId, data));
                     if (ev.resetRequired && conn.hadData) paneHandlesRef.current.get(ev.paneId)?.reset();
                     setRuntimeByPane(prev => ({...prev, [ev.paneId]: {warning: ev.warning, fallbackShell: ev.fallbackShell, error: ""}}));
                 },
@@ -569,10 +564,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                     const conn = getPaneConn(paneId);
                     conn.hadData = true;
                     conn.offset += data.byteLength;
-                    if (conn.initialCmd != null) {
-                        data = filterInitialCommandOutput(conn.initialCmd, data);
-                        if (!conn.initialCmd.suppressing) conn.initialCmd = null;
-                    }
+                    data = paneDataInitialCommand(conn, data);
                     const handle = paneHandlesRef.current.get(paneId);
                     if (!handle || data.length === 0) return;
                     if (isReplay) handle.writeReplay(data);

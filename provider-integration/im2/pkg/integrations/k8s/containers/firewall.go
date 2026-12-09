@@ -42,10 +42,16 @@ func appendEgressRuleUnique(policy *networking.NetworkPolicy, rule networking.Ne
 }
 
 func jobApplyInternetAccess(jobId string, enabled bool) *util.HttpError {
-	if enabled {
-		if job, ok := controller.JobRetrieveActive(jobId); ok && job != nil && shared.IsSensitiveProject(job.Owner.Project.Value) {
+	job, ok := controller.JobRetrieve(jobId)
+	if !ok || job == nil {
+		return util.UserHttpError("Job could not be found")
+	}
+	isSensitive := shared.IsSensitiveProject(job.Owner.Project.Value)
+	if isSensitive {
+		if enabled {
 			return util.UserHttpError("Internet access cannot be enabled in a sensitive project")
 		}
+		return nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -82,11 +88,19 @@ func jobApplyInternetAccess(jobId string, enabled bool) *util.HttpError {
 		}
 	}
 
-	var labelPatch []byte
-	if enabled {
-		labelPatch = []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null}}}`, shared.JobFirewallSensitiveLabel))
-	} else {
-		labelPatch = []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"true"}}}`, shared.JobFirewallSensitiveLabel))
+	var labelVal any
+	if !enabled {
+		labelVal = "true"
+	}
+	labelPatch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"labels": map[string]any{
+				shared.JobFirewallSensitiveLabel: labelVal,
+			},
+		},
+	})
+	if err != nil {
+		return util.HttpErrorFromErr(err)
 	}
 	idLabel := shared.JobIdLabel(jobId)
 	selector := fmt.Sprintf("%s=%s", idLabel.First, idLabel.Second)
@@ -123,8 +137,7 @@ func prepareFirewallOnJobCreate(
 	isSensitiveProject := shared.IsSensitiveProject(job.Owner.Project.Value)
 	if isSensitiveProject {
 		pod.ObjectMeta.Labels[shared.JobFirewallSensitiveLabel] = "true"
-	}
-	if jobBlockInternetParameterEnabled(job) {
+	} else if jobBlockInternetParameterEnabled(job) {
 		pod.ObjectMeta.Labels[shared.JobFirewallSensitiveLabel] = "true"
 		appendEgressRuleUnique(firewall, shared.ClusterDNSEgressRule())
 		appendEgressRuleUnique(firewall, shared.IM2EgressRule())

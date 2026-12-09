@@ -608,12 +608,7 @@ func jobHandleSessionUnavailable(writer http.ResponseWriter, request *http.Reque
 		}
 	}
 
-	if redirectUrl, ok := jobAutoReauthRedirectUrl(request, host); ok {
-		writer.Header().Set("Cache-Control", "no-store")
-		writer.Header().Set("Referrer-Policy", "no-referrer")
-		writer.Header().Set("X-Frame-Options", "DENY")
-		writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-		http.Redirect(writer, request, redirectUrl, http.StatusFound)
+	if jobServeAutoReauthRedirect(writer, request, host) {
 		return
 	}
 
@@ -631,14 +626,26 @@ func jobServeAuthorizeAppNotFound(writer http.ResponseWriter, request *http.Requ
 			}
 		}
 	}
-	if redirectUrl, ok := jobAutoReauthRedirectUrl(request, host); ok {
-		writer.Header().Set("Cache-Control", "no-store")
-		writer.Header().Set("Referrer-Policy", "no-referrer")
-		writer.Header().Set("X-Frame-Options", "DENY")
-		writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-		http.Redirect(writer, request, redirectUrl, http.StatusFound)
+	if jobServeAutoReauthRedirect(writer, request, host) {
 		return
 	}
 
 	jobRenderUnauthenticatedPage(writer, request, host)
+}
+
+func jobWriteAuthRedirectHeaders(writer http.ResponseWriter) {
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.Header().Set("Referrer-Policy", "no-referrer")
+	writer.Header().Set("X-Frame-Options", "DENY")
+	writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+}
+
+func jobServeAutoReauthRedirect(writer http.ResponseWriter, request *http.Request, host string) bool {
+	redirectUrl, ok := jobAutoReauthRedirectUrl(request, host)
+	if !ok {
+		return false
+	}
+	jobWriteAuthRedirectHeaders(writer)
+	http.Redirect(writer, request, redirectUrl, http.StatusFound)
+	return true
 }

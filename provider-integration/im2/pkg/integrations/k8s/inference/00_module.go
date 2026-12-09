@@ -160,7 +160,7 @@ func Init() {
 	controller.InferencePlaygroundFileRead = playgroundFileRead
 	controller.InferencePlaygroundVideoOpen = playgroundVideoOpen
 	controller.InferencePlaygroundWsHandler = playgroundHandleWebSocket
-	inferenceAgentInitServer()
+	controller.JobOnDynamicInterfaceChanged(playgroundHubBroadcastJobWorkspaceStatus)
 
 	inferenceGlobals.MockImageGeneration = util.DevelopmentModeEnabled() && runtime.GOARCH == "arm64"
 	if inferenceGlobals.MockImageGeneration {

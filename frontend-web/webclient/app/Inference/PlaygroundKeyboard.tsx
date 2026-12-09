@@ -3,7 +3,7 @@ import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useS
 import {isLikelyMac, isLikelySafari} from "@/UtilityFunctions";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {injectStyle} from "@/Unstyled";
-import {isModalOpen} from "@/Applications/KeyboardNavigation";
+import {isModalOpen, useShortcutReveal} from "@/Applications/KeyboardNavigation";
 
 export type PlaygroundFocusZone = "composer" | "conversation" | "sidebar" | "tasks";
 export type PlaygroundSettingsTab = "instructions" | "skills" | "controls";
@@ -26,12 +26,12 @@ export type PlaygroundShortcutAction =
     | "backToMain"
     | "showControls";
 
-export interface PlaygroundShortcutBinding {
+interface PlaygroundShortcutBinding {
     code: string;
     label: string;
 }
 
-export const PLAYGROUND_SHORTCUTS: Record<PlaygroundShortcutAction, PlaygroundShortcutBinding> = {
+const PLAYGROUND_SHORTCUTS: Record<PlaygroundShortcutAction, PlaygroundShortcutBinding> = {
     focusComposer: {code: "Digit1", label: "1"},
     focusConversation: {code: "Digit2", label: "2"},
     focusSidebar: {code: "Digit3", label: "3"},
@@ -52,18 +52,24 @@ export const PLAYGROUND_SHORTCUTS: Record<PlaygroundShortcutAction, PlaygroundSh
 
 const CODE_TO_ACTION: Record<string, PlaygroundShortcutAction> = Object.fromEntries(
     (Object.entries(PLAYGROUND_SHORTCUTS) as [PlaygroundShortcutAction, PlaygroundShortcutBinding][])
-        .filter(([, binding]) => binding.code !== "")
         .map(([action, binding]) => [binding.code, action]),
 );
 
+const ACTION_BY_ZONE: Record<PlaygroundFocusZone, PlaygroundShortcutAction> = {
+    composer: "focusComposer",
+    conversation: "focusConversation",
+    sidebar: "focusSidebar",
+    tasks: "toggleTasks",
+};
+
 const ESCAPE_STOP_WINDOW_MS = 1500;
 
-export function playgroundCompactChord(label: string): string {
+function compactChord(label: string): string {
     return isLikelyMac ? `⌘⌥${label}` : `ca-${label.toLowerCase()}`;
 }
 
 export function playgroundShortcutCompact(action: PlaygroundShortcutAction): string {
-    return playgroundCompactChord(PLAYGROUND_SHORTCUTS[action].label);
+    return compactChord(PLAYGROUND_SHORTCUTS[action].label);
 }
 
 export function playgroundIsPrimaryAltChord(event: KeyboardEvent): boolean {
@@ -78,10 +84,6 @@ export function playgroundIsDeleteKey(event: KeyboardEvent | React.KeyboardEvent
         return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "Backspace";
     }
     return !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === "Delete";
-}
-
-export function playgroundDeleteKeyLabel(): string {
-    return isLikelyMac ? "⌘⌫" : "Del";
 }
 
 export function playgroundIsEditableElement(target: EventTarget | null): boolean {
@@ -99,9 +101,6 @@ export function playgroundIsEditableElement(target: EventTarget | null): boolean
 export interface PlaygroundKeyboardContextValue {
     activeZone: PlaygroundFocusZone | null;
     setActiveZone: (zone: PlaygroundFocusZone | null) => void;
-    hintsVisible: boolean;
-    controlsOpen: boolean;
-    setControlsOpen: (open: boolean) => void;
     settingsOpen: boolean;
     settingsTab: PlaygroundSettingsTab;
     openSettings: (tab?: PlaygroundSettingsTab) => void;
@@ -110,31 +109,28 @@ export interface PlaygroundKeyboardContextValue {
     escapeStopArmed: boolean;
     armEscapeStop: () => boolean;
     clearEscapeStop: () => void;
-    registerAction: (action: PlaygroundShortcutAction, handler: () => void) => () => void;
     triggerAction: (action: PlaygroundShortcutAction) => boolean;
     focusZone: (zone: PlaygroundFocusZone) => void;
 }
 
-const defaultContextValue: PlaygroundKeyboardContextValue = {
+type RegisterActionFn = (action: PlaygroundShortcutAction, handler: () => void) => () => void;
+
+const noop = () => undefined;
+const PlaygroundActionRegistryContext = createContext<RegisterActionFn>(() => noop);
+const PlaygroundKeyboardContext = createContext<PlaygroundKeyboardContextValue>({
     activeZone: null,
-    setActiveZone: () => undefined,
-    hintsVisible: false,
-    controlsOpen: false,
-    setControlsOpen: () => undefined,
+    setActiveZone: noop,
     settingsOpen: false,
     settingsTab: "instructions",
-    openSettings: () => undefined,
-    setSettingsTab: () => undefined,
-    closeSettings: () => undefined,
+    openSettings: noop,
+    setSettingsTab: noop,
+    closeSettings: noop,
     escapeStopArmed: false,
     armEscapeStop: () => false,
-    clearEscapeStop: () => undefined,
-    registerAction: () => () => undefined,
+    clearEscapeStop: noop,
     triggerAction: () => false,
-    focusZone: () => undefined,
-};
-
-const PlaygroundKeyboardContext = createContext<PlaygroundKeyboardContextValue>(defaultContextValue);
+    focusZone: noop,
+});
 
 export function usePlaygroundKeyboard(): PlaygroundKeyboardContextValue {
     return useContext(PlaygroundKeyboardContext);
@@ -145,7 +141,7 @@ export function usePlaygroundShortcutAction(
     handler: () => void,
     enabled = true,
 ): void {
-    const {registerAction} = usePlaygroundKeyboard();
+    const registerAction = useContext(PlaygroundActionRegistryContext);
     const handlerRef = useRef(handler);
     handlerRef.current = handler;
 
@@ -155,16 +151,13 @@ export function usePlaygroundShortcutAction(
     }, [action, enabled, registerAction]);
 }
 
-export function PlaygroundKeyboardProvider({
-    children,
-}: {
-    children: React.ReactNode;
-}): React.ReactNode {
+export function PlaygroundKeyboardProvider({children}: {children: React.ReactNode}): React.ReactNode {
     const [activeZone, setActiveZone] = useState<PlaygroundFocusZone | null>(null);
-    const [hintsVisible, setHintsVisible] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsTab, setSettingsTab] = useState<PlaygroundSettingsTab>("instructions");
     const [escapeStopArmed, setEscapeStopArmed] = useState(false);
+    const settingsStateRef = useRef({open: false, tab: "instructions" as PlaygroundSettingsTab});
+    settingsStateRef.current = {open: settingsOpen, tab: settingsTab};
     const escapeStopTimerRef = useRef<number | null>(null);
     const escapeStopArmedRef = useRef(false);
     const actionsRef = useRef<Partial<Record<PlaygroundShortcutAction, () => void>>>({});
@@ -174,18 +167,7 @@ export function PlaygroundKeyboardProvider({
         setSettingsOpen(true);
     }, []);
 
-    const closeSettings = useCallback(() => {
-        setSettingsOpen(false);
-    }, []);
-
-    const setControlsOpen = useCallback((open: boolean) => {
-        if (open) {
-            setSettingsTab("controls");
-            setSettingsOpen(true);
-        } else {
-            setSettingsOpen(false);
-        }
-    }, []);
+    const closeSettings = useCallback(() => setSettingsOpen(false), []);
 
     const clearEscapeStop = useCallback(() => {
         if (escapeStopTimerRef.current !== null) {
@@ -203,9 +185,7 @@ export function PlaygroundKeyboardProvider({
         }
         escapeStopArmedRef.current = true;
         setEscapeStopArmed(true);
-        if (escapeStopTimerRef.current !== null) {
-            window.clearTimeout(escapeStopTimerRef.current);
-        }
+        if (escapeStopTimerRef.current !== null) window.clearTimeout(escapeStopTimerRef.current);
         escapeStopTimerRef.current = window.setTimeout(() => {
             escapeStopTimerRef.current = null;
             escapeStopArmedRef.current = false;
@@ -215,17 +195,13 @@ export function PlaygroundKeyboardProvider({
     }, [clearEscapeStop]);
 
     useEffect(() => () => {
-        if (escapeStopTimerRef.current !== null) {
-            window.clearTimeout(escapeStopTimerRef.current);
-        }
+        if (escapeStopTimerRef.current !== null) window.clearTimeout(escapeStopTimerRef.current);
     }, []);
 
-    const registerAction = useCallback((action: PlaygroundShortcutAction, handler: () => void) => {
+    const registerAction = useCallback<RegisterActionFn>((action, handler) => {
         actionsRef.current[action] = handler;
         return () => {
-            if (actionsRef.current[action] === handler) {
-                delete actionsRef.current[action];
-            }
+            if (actionsRef.current[action] === handler) delete actionsRef.current[action];
         };
     }, []);
 
@@ -237,117 +213,63 @@ export function PlaygroundKeyboardProvider({
     }, []);
 
     const focusZone = useCallback((zone: PlaygroundFocusZone) => {
-        const actionByZone: Record<PlaygroundFocusZone, PlaygroundShortcutAction> = {
-            composer: "focusComposer",
-            conversation: "focusConversation",
-            sidebar: "focusSidebar",
-            tasks: "toggleTasks",
-        };
-        triggerAction(actionByZone[zone]);
+        triggerAction(ACTION_BY_ZONE[zone]);
     }, [triggerAction]);
 
     useEffect(() => {
-        const syncHints = (event: KeyboardEvent) => {
-            if (isModalOpen()) {
-                setHintsVisible(false);
-                return;
-            }
-            setHintsVisible(playgroundIsPrimaryAltChord(event));
-        };
-
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (isModalOpen()) {
-                setHintsVisible(false);
-                return;
-            }
-
-            if (!isLikelyMac && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.getModifierState("AltGraph")) {
-                if (event.code === "PageUp" && actionsRef.current.prevThread) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    actionsRef.current.prevThread();
-                    return;
-                }
-                if (event.code === "PageDown" && actionsRef.current.nextThread) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    actionsRef.current.nextThread();
-                    return;
-                }
-            }
-
-            if (!playgroundIsPrimaryAltChord(event)) {
-                if (event.key !== "Escape" && escapeStopArmedRef.current) {
-                    clearEscapeStop();
-                }
-                return;
-            }
-
-            setHintsVisible(true);
-
-            if (isLikelyMac && event.code === "BracketLeft" && actionsRef.current.prevThread) {
-                event.preventDefault();
-                event.stopPropagation();
-                actionsRef.current.prevThread();
-                return;
-            }
-            if (isLikelyMac && event.code === "BracketRight" && actionsRef.current.nextThread) {
-                event.preventDefault();
-                event.stopPropagation();
-                actionsRef.current.nextThread();
-                return;
-            }
-
-            const action = CODE_TO_ACTION[event.code];
-            if (!action) return;
-            if (action === "showControls") {
-                event.preventDefault();
-                event.stopPropagation();
-                setHintsVisible(false);
-                setSettingsOpen(prev => {
-                    if (prev && settingsTab === "controls") return false;
-                    setSettingsTab("controls");
-                    return true;
-                });
-                return;
-            }
+        const dispatch = (event: KeyboardEvent, action: PlaygroundShortcutAction): boolean => {
             const handler = actionsRef.current[action];
-            if (!handler) return;
+            if (!handler) return false;
             event.preventDefault();
             event.stopPropagation();
             handler();
+            return true;
         };
 
-        const onKeyUp = (event: KeyboardEvent) => {
-            syncHints(event);
-        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (playgroundIsPrimaryAltChord(event) && CODE_TO_ACTION[event.code] === "showControls") {
+                const {open, tab} = settingsStateRef.current;
+                if (open && tab === "controls") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSettingsOpen(false);
+                    return;
+                }
+                if (!isModalOpen()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSettingsTab("controls");
+                    setSettingsOpen(true);
+                    return;
+                }
+            }
 
-        const hideHints = () => {
-            setHintsVisible(false);
-        };
+            if (isModalOpen()) return;
 
-        const onVisibilityChange = () => {
-            if (document.hidden) setHintsVisible(false);
+            if (!isLikelyMac && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.getModifierState("AltGraph")) {
+                if (event.code === "PageUp") { dispatch(event, "prevThread"); return; }
+                if (event.code === "PageDown") { dispatch(event, "nextThread"); return; }
+            }
+
+            if (!playgroundIsPrimaryAltChord(event)) {
+                if (event.key !== "Escape" && escapeStopArmedRef.current) clearEscapeStop();
+                return;
+            }
+
+            if (isLikelyMac && event.code === "BracketLeft") { dispatch(event, "prevThread"); return; }
+            if (isLikelyMac && event.code === "BracketRight") { dispatch(event, "nextThread"); return; }
+
+            const action = CODE_TO_ACTION[event.code];
+            if (action) dispatch(event, action);
         };
 
         window.addEventListener("keydown", onKeyDown, true);
-        window.addEventListener("keyup", onKeyUp, true);
-        window.addEventListener("blur", hideHints);
-        document.addEventListener("visibilitychange", onVisibilityChange);
-        return () => {
-            window.removeEventListener("keydown", onKeyDown, true);
-            window.removeEventListener("keyup", onKeyUp, true);
-            window.removeEventListener("blur", hideHints);
-            document.removeEventListener("visibilitychange", onVisibilityChange);
-        };
-    }, [clearEscapeStop, settingsTab]);
+        return () => window.removeEventListener("keydown", onKeyDown, true);
+    }, [clearEscapeStop]);
 
     const value = useMemo<PlaygroundKeyboardContextValue>(() => ({
         activeZone,
         setActiveZone,
-        hintsVisible,
-        controlsOpen: settingsOpen && settingsTab === "controls",
-        setControlsOpen,
         settingsOpen,
         settingsTab,
         openSettings,
@@ -356,14 +278,15 @@ export function PlaygroundKeyboardProvider({
         escapeStopArmed,
         armEscapeStop,
         clearEscapeStop,
-        registerAction,
         triggerAction,
         focusZone,
-    }), [activeZone, hintsVisible, settingsOpen, settingsTab, setControlsOpen, openSettings, closeSettings, escapeStopArmed, armEscapeStop, clearEscapeStop, registerAction, triggerAction, focusZone]);
+    }), [activeZone, settingsOpen, settingsTab, openSettings, closeSettings, escapeStopArmed, armEscapeStop, clearEscapeStop, triggerAction, focusZone]);
 
-    return <PlaygroundKeyboardContext.Provider value={value}>
-        {children}
-    </PlaygroundKeyboardContext.Provider>;
+    return <PlaygroundActionRegistryContext.Provider value={registerAction}>
+        <PlaygroundKeyboardContext.Provider value={value}>
+            {children}
+        </PlaygroundKeyboardContext.Provider>
+    </PlaygroundActionRegistryContext.Provider>;
 }
 
 export function PlaygroundShortcutHint({
@@ -375,13 +298,12 @@ export function PlaygroundShortcutHint({
     label?: string;
     overlay?: boolean;
 }): React.ReactNode {
-    const {hintsVisible} = usePlaygroundKeyboard();
-    const text = label !== undefined
-        ? label
-        : action ? PLAYGROUND_SHORTCUTS[action].label : "";
+    const hintsVisible = useShortcutReveal();
+    const text = label !== undefined ? label : action ? PLAYGROUND_SHORTCUTS[action].label : "";
     if (!text) return null;
     return <span
-        className={overlay ? PlaygroundOverlayHintClass : PlaygroundShortcutHintClass}
+        className={PlaygroundShortcutHintClass}
+        data-overlay={overlay ? "true" : undefined}
         data-visible={hintsVisible ? "true" : undefined}
         aria-hidden="true"
     >
@@ -389,105 +311,81 @@ export function PlaygroundShortcutHint({
     </span>;
 }
 
-interface PlaygroundControlRow {
-    group: "Chats" | "Focus & Panels" | "Composer" | "Sidebar" | "Tasks";
-    label: string;
-    primary: string[];
-    secondary?: string[];
-}
-
-function buildControlRows(): PlaygroundControlRow[] {
-    const del = playgroundDeleteKeyLabel();
-    return [
-        {
-            group: "Chats",
-            label: "Previous chat in workbench",
-            primary: [playgroundShortcutCompact("prevThread")],
-            secondary: [isLikelyMac ? playgroundCompactChord("[") : "Alt+Shift+PgUp"],
-        },
-        {
-            group: "Chats",
-            label: "Next chat in workbench",
-            primary: [playgroundShortcutCompact("nextThread")],
-            secondary: [isLikelyMac ? playgroundCompactChord("]") : "Alt+Shift+PgDn"],
-        },
-        {group: "Chats", label: "New thread", primary: [playgroundShortcutCompact("newThread")]},
-        {group: "Chats", label: "New workbench", primary: [playgroundShortcutCompact("newWorkbench")]},
-        {group: "Chats", label: "Current workbench settings", primary: [playgroundShortcutCompact("workbenchSettings")]},
-        {group: "Chats", label: "Switch project", primary: [playgroundShortcutCompact("switchProject")]},
-        {
-            group: "Chats",
-            label: "Back to main chat (from sub-agent)",
-            primary: [playgroundShortcutCompact("backToMain")],
-            secondary: ["Esc"],
-        },
-
-        {group: "Focus & Panels", label: "Reveal jump target badges", primary: [isLikelyMac ? "Hold ⌘⌥" : "Hold Ctrl+Alt"]},
-        {group: "Focus & Panels", label: "Focus composer", primary: [playgroundShortcutCompact("focusComposer")], secondary: ["Esc"]},
-        {group: "Focus & Panels", label: "Focus chat (scroll up and down)", primary: [playgroundShortcutCompact("focusConversation")]},
-        {group: "Focus & Panels", label: "Focus sidebar", primary: [playgroundShortcutCompact("focusSidebar")]},
-        {group: "Focus & Panels", label: "Toggle tasks overview", primary: [playgroundShortcutCompact("toggleTasks")]},
-        {group: "Focus & Panels", label: "Show keyboard shortcuts", primary: [playgroundShortcutCompact("showControls")]},
-
-        {group: "Composer", label: "Send message", primary: ["Enter"]},
-        {group: "Composer", label: "Insert new line", primary: ["Shift+Enter"]},
-        {group: "Composer", label: "Stop generation / interrupt", primary: ["Esc ×2"], secondary: [playgroundShortcutCompact("stop")]},
-        {group: "Composer", label: "Select model", primary: [playgroundShortcutCompact("selectModel")]},
-        {group: "Composer", label: "Select reasoning effort", primary: [playgroundShortcutCompact("selectReasoning")]},
-        {group: "Composer", label: "Attach file", primary: [playgroundShortcutCompact("attachFile")]},
-        {group: "Composer", label: "Navigate options in prompt/approval", primary: ["↑", "↓"], secondary: ["j", "k"]},
-        {group: "Composer", label: "Quick-pick option in prompt/approval", primary: ["1-9"]},
-        {group: "Composer", label: "Switch question tab", primary: ["Tab"], secondary: ["←", "→", "h", "l"]},
-        {group: "Composer", label: "Submit / approve prompt", primary: [playgroundCompactChord("Enter")], secondary: ["Enter"]},
-        {group: "Composer", label: "Dismiss / decline prompt", primary: ["Esc"]},
-
-        {group: "Sidebar", label: "Move selection", primary: ["↑", "↓"], secondary: ["j", "k"]},
-        {group: "Sidebar", label: "Jump to top / bottom", primary: ["g", "G"], secondary: ["Home", "End"]},
-        {group: "Sidebar", label: "Open thread and focus composer", primary: ["Enter"]},
-        {group: "Sidebar", label: "Open thread and stay in sidebar", primary: ["Space"]},
-        {group: "Sidebar", label: "Jump to section header / collapse workbench", primary: ["←"], secondary: ["h"]},
-        {group: "Sidebar", label: "Expand workbench / enter threads", primary: ["→"], secondary: ["l"]},
-        {group: "Sidebar", label: "Open thread or workbench actions menu", primary: ["x"]},
-        {group: "Sidebar", label: "New thread in focused workbench", primary: ["n"]},
-        {group: "Sidebar", label: "Rename focused thread", primary: ["r"], secondary: ["F2"]},
-        {group: "Sidebar", label: "Delete focused thread", primary: [del]},
-
-        {group: "Tasks", label: "Move task selection", primary: ["↑", "↓"], secondary: ["j", "k"]},
-        {group: "Tasks", label: "Open sub-agent / toggle process details", primary: ["Enter"], secondary: ["x"]},
-        {group: "Tasks", label: "Interrupt focused task", primary: [del]},
-        {group: "Tasks", label: "Close tasks overview", primary: ["Esc"]},
-    ];
-}
-
-const CONTROL_GROUPS: PlaygroundControlRow["group"][] = ["Chats", "Focus & Panels", "Composer", "Sidebar", "Tasks"];
+const DEL_KEY = isLikelyMac ? "⌘⌫" : "Del";
+const CONTROL_GROUPS: Array<[string, Array<[string, string[], string[]?]>]> = [
+    ["Chats", [
+        ["Previous chat in workbench", [playgroundShortcutCompact("prevThread")], [isLikelyMac ? compactChord("[") : "Alt+Shift+PgUp"]],
+        ["Next chat in workbench", [playgroundShortcutCompact("nextThread")], [isLikelyMac ? compactChord("]") : "Alt+Shift+PgDn"]],
+        ["New thread", [playgroundShortcutCompact("newThread")]],
+        ["New workbench", [playgroundShortcutCompact("newWorkbench")]],
+        ["Current workbench settings", [playgroundShortcutCompact("workbenchSettings")]],
+        ["Switch project", [playgroundShortcutCompact("switchProject")]],
+        ["Back to main chat (from sub-agent)", [playgroundShortcutCompact("backToMain")], ["Esc"]],
+    ]],
+    ["Focus & Panels", [
+        ["Reveal jump target badges", [isLikelyMac ? "Hold ⌘⌥" : "Hold Ctrl+Alt"]],
+        ["Focus composer", [playgroundShortcutCompact("focusComposer")], ["Esc"]],
+        ["Focus chat (scroll up and down)", [playgroundShortcutCompact("focusConversation")]],
+        ["Focus sidebar", [playgroundShortcutCompact("focusSidebar")]],
+        ["Toggle tasks overview", [playgroundShortcutCompact("toggleTasks")]],
+        ["Show keyboard shortcuts", [playgroundShortcutCompact("showControls")]],
+    ]],
+    ["Composer", [
+        ["Send message", ["Enter"]],
+        ["Insert new line", ["Shift+Enter"]],
+        ["Stop generation / interrupt", ["Esc ×2"], [playgroundShortcutCompact("stop")]],
+        ["Select model", [playgroundShortcutCompact("selectModel")]],
+        ["Select reasoning effort", [playgroundShortcutCompact("selectReasoning")]],
+        ["Attach file", [playgroundShortcutCompact("attachFile")]],
+        ["Navigate options in prompt/approval", ["↑", "↓"], ["j", "k"]],
+        ["Quick-pick option in prompt/approval", ["1-9"]],
+        ["Switch question tab", ["Tab"], ["←", "→", "h", "l"]],
+        ["Submit / approve prompt", [compactChord("Enter")], ["Enter"]],
+        ["Dismiss / decline prompt", ["Esc"]],
+    ]],
+    ["Sidebar", [
+        ["Move selection", ["↑", "↓"], ["j", "k"]],
+        ["Jump to top / bottom", ["g", "G"], ["Home", "End"]],
+        ["Open thread and focus composer", ["Enter"]],
+        ["Open thread and stay in sidebar", ["Space"]],
+        ["Jump to section header / collapse workbench", ["←"], ["h"]],
+        ["Expand workbench / enter threads", ["→"], ["l"]],
+        ["Open thread or workbench actions menu", ["x"]],
+        ["New thread in focused workbench", ["n"]],
+        ["Rename focused thread", ["r"], ["F2"]],
+        ["Delete focused thread", [DEL_KEY]],
+    ]],
+    ["Tasks", [
+        ["Move task selection", ["↑", "↓"], ["j", "k"]],
+        ["Open sub-agent / toggle process details", ["Enter"], ["x"]],
+        ["Interrupt focused task", [DEL_KEY]],
+        ["Close tasks overview", ["Esc"]],
+    ]],
+];
 
 export function PlaygroundControlsPanel(): React.ReactNode {
-    const rows = useMemo(() => buildControlRows(), []);
-
     return <div className={PlaygroundControlsModalClass}>
         <div className="controls-modal-body">
-            {CONTROL_GROUPS.map(group => {
-                const items = rows.filter(r => r.group === group);
-                if (items.length === 0) return null;
-                return <div key={group} className="controls-group">
+            {CONTROL_GROUPS.map(([group, items]) => (
+                <div key={group} className="controls-group">
                     <div className="controls-group-head">
                         <span>{group}</span>
                         <span className="controls-col-label">Primary</span>
                         <span className="controls-col-label">Secondary</span>
                     </div>
-                    {items.map(item => (
-                        <div key={`${item.group}-${item.label}`} className="controls-row">
-                            <span className="controls-action-label">{item.label}</span>
+                    {items.map(([label, primary, secondary]) => (
+                        <div key={label} className="controls-row">
+                            <span className="controls-action-label">{label}</span>
                             <span className="controls-key-chips">
-                                {item.primary.map((k, idx) => <span key={`${k}-${idx}`} className={ShortcutClass}>{k}</span>)}
+                                {primary.map((k, idx) => <span key={`${k}-${idx}`} className={ShortcutClass}>{k}</span>)}
                             </span>
                             <span className="controls-key-chips">
-                                {(item.secondary ?? []).map((k, idx) => <span key={`${k}-${idx}`} className={ShortcutClass}>{k}</span>)}
+                                {(secondary ?? []).map((k, idx) => <span key={`${k}-${idx}`} className={ShortcutClass}>{k}</span>)}
                             </span>
                         </div>
                     ))}
-                </div>;
-            })}
+                </div>
+            ))}
         </div>
     </div>;
 }
@@ -498,6 +396,13 @@ const PlaygroundShortcutHintClass = injectStyle("playground-shortcut-hint", k =>
         flex: 0 0 auto;
         align-items: center;
         pointer-events: none;
+    }
+
+    ${k}[data-overlay="true"] {
+        position: absolute;
+        top: -7px;
+        right: -4px;
+        z-index: 12;
     }
 
     ${k}[data-visible="true"] {
@@ -515,31 +420,11 @@ const PlaygroundShortcutHintClass = injectStyle("playground-shortcut-hint", k =>
         white-space: nowrap;
         opacity: 0.82;
     }
-`);
 
-const PlaygroundOverlayHintClass = injectStyle("playground-shortcut-overlay-hint", k => `
-    ${k} {
-        display: none;
-        position: absolute;
-        top: -7px;
-        right: -4px;
-        z-index: 12;
-        pointer-events: none;
-    }
-
-    ${k}[data-visible="true"] {
-        display: inline-flex;
-    }
-
-    ${k} .playground-jump-keycap {
-        font-family: var(--sansSerif);
-        mix-blend-mode: normal;
+    ${k}[data-overlay="true"] .playground-jump-keycap {
         font-size: 10px;
         line-height: 15px;
-        height: 16px;
-        padding: 0 4px;
-        box-sizing: border-box;
-        white-space: nowrap;
+        opacity: 1;
         box-shadow: var(--defaultShadow);
     }
 `);
@@ -567,11 +452,15 @@ const PlaygroundControlsModalClass = injectStyle("playground-controls-modal", k 
         gap: 4px;
     }
 
-    ${k} .controls-group-head {
+    ${k} .controls-group-head,
+    ${k} .controls-row {
         display: grid;
         grid-template-columns: minmax(0, 1fr) 130px 130px;
         align-items: center;
         gap: 8px;
+    }
+
+    ${k} .controls-group-head {
         padding: 4px 6px;
         font-size: 11px;
         font-weight: 600;
@@ -588,10 +477,6 @@ const PlaygroundControlsModalClass = injectStyle("playground-controls-modal", k 
     }
 
     ${k} .controls-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 130px 130px;
-        align-items: center;
-        gap: 8px;
         padding: 6px;
         border-radius: 6px;
         font-size: 13px;

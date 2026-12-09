@@ -26,10 +26,14 @@ func JobRegisterInternetApply(fn func(jobId string, enabled bool) *util.HttpErro
 }
 
 func JobApplyInternetAccess(jobId string, enabled bool) *util.HttpError {
-	if jobInternetApply == nil || strings.TrimSpace(jobId) == "" {
-		return nil
+	jobId = strings.TrimSpace(jobId)
+	if jobId == "" {
+		return util.UserHttpError("Job ID is required")
 	}
-	return jobInternetApply(strings.TrimSpace(jobId), enabled)
+	if jobInternetApply == nil {
+		return util.UserHttpError("Internet access management is not available")
+	}
+	return jobInternetApply(jobId, enabled)
 }
 
 var privateNetworkCIDRBlocks = []string{
@@ -79,7 +83,22 @@ func AllowNetworkToPublicInternet(policy *networking.NetworkPolicy, ports []int3
 }
 
 func PrivateNetworkInternetEgressExceptions() []string {
-	return privateNetworkInternetEgressExceptions()
+	except := privateNetworkInternetEgressExceptions()
+	settings := ServiceConfig.Compute.PrivateNetworks
+	if settings.Enabled {
+		for _, pool := range settings.CidrPools {
+			prefix, err := netip.ParsePrefix(pool)
+			if err != nil || prefix.Addr().Is4() {
+				continue
+			}
+			canonical := prefix.Masked().String()
+			if !slices.Contains(except, canonical) {
+				except = append(except, canonical)
+			}
+		}
+	}
+	slices.Sort(except)
+	return except
 }
 
 func privateNetworkInternetEgressExceptions() []string {
@@ -145,6 +164,9 @@ func IM2EgressRule() networking.NetworkPolicyEgressRule {
 		}
 	}
 	return networking.NetworkPolicyEgressRule{
+		Ports: []networking.NetworkPolicyPort{
+			{Protocol: util.Pointer(core.ProtocolTCP), Port: &intstr.IntOrString{Type: intstr.Int, IntVal: 42000}},
+		},
 		To: peers,
 	}
 }

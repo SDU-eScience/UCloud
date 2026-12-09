@@ -150,36 +150,33 @@ func (app *InferencePlaygroundApp) playgroundStoreFile(ctx context.Context, thre
 	if ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
 		return "", util.PaymentError()
 	}
+	root := playgroundChatsRoot(basePath)
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	if ctx.Err() != nil {
+		app.mu.Unlock()
 		return "", util.HttpErr(http.StatusRequestTimeout, "transcription cancelled")
 	}
-	for _, thread := range app.Threads {
-		if thread.Id != threadId {
-			continue
-		}
-		root := playgroundChatsRoot(basePath)
-		path := filepath.Join(playgroundImagesDirectory(root, thread), name)
-		if err := filesystem.WriteFileAtomic(path, data, 0660); err != nil {
-			return "", err
-		}
-		relative, _ := filepath.Rel(root, path)
-		return relative, nil
+	thread, found := app.threadByIdLocked(threadId)
+	if !found {
+		app.mu.Unlock()
+		return "", util.HttpErr(http.StatusNotFound, "thread no longer exists")
 	}
-	return "", util.HttpErr(http.StatusNotFound, "thread no longer exists")
+	path := filepath.Join(playgroundImagesDirectory(root, *thread), name)
+	app.mu.Unlock()
+	if err := filesystem.WriteFileAtomic(path, data, 0660); err != nil {
+		return "", err
+	}
+	relative, _ := filepath.Rel(root, path)
+	return relative, nil
 }
 
 func (app *InferencePlaygroundApp) playgroundPrepareAudio(ctx context.Context, threadId string) *util.HttpError {
 	app.mu.Lock()
 	var messages []playgroundChatMessage
-	for _, thread := range app.Threads {
-		if thread.Id == threadId {
-			messages = slices.Clone(thread.Messages)
-			for i := range messages {
-				messages[i].Parts = slices.Clone(messages[i].Parts)
-			}
-			break
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		messages = slices.Clone(thread.Messages)
+		for i := range messages {
+			messages[i].Parts = slices.Clone(messages[i].Parts)
 		}
 	}
 	app.mu.Unlock()
@@ -239,10 +236,7 @@ func (app *InferencePlaygroundApp) playgroundPrepareAudio(ctx context.Context, t
 func (app *InferencePlaygroundApp) playgroundAudioSource(threadId string, fileId string) (playgroundChatMessagePart, bool) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	for _, thread := range app.Threads {
-		if thread.Id != threadId {
-			continue
-		}
+	if thread, ok := app.threadByIdLocked(threadId); ok {
 		for _, message := range thread.Messages {
 			for _, part := range message.Parts {
 				if part.Kind == "audio" && part.FileId == fileId && part.FilePath != "" {

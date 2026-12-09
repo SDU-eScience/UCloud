@@ -1,545 +1,62 @@
 package inference
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
+	"net/http"
+	"path"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
-	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
+	job_introspection "ucloud.dk/pkg/integrations/k8s/job-introspection"
+	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
 
-type playgroundCachedFile struct {
-	ModTimeNano int64
-	Size        int64
-	Mode        os.FileMode
-	Content     []byte
-}
-
-type playgroundCachedSkill struct {
-	ModTimeNano int64
-	Size        int64
-	Valid       bool
-	Summary     agentloop.AgentSkillSummary
-	Body        string
-}
-
-var (
-	playgroundInstructionsCacheMu sync.RWMutex
-	playgroundFileCache           = map[string]playgroundCachedFile{}
-	playgroundSkillParseCache     = map[string]playgroundCachedSkill{}
+const (
+	playgroundInstructionsMaxFileBytes  = 32 * 1024
+	playgroundInstructionsMaxTotalBytes = 64 * 1024
+	playgroundSkillMaxFileBytes         = 128 * 1024
+	playgroundSkillMaxCompanionDepth    = 4
+	playgroundSkillMaxCompanionFiles    = 100
+	playgroundSkillMaxStageBytes        = 10 * 1024 * 1024
+	playgroundInstructionsCacheMax      = 1024
 )
 
-type playgroundSkillRecord struct {
-	Summary             agentloop.AgentSkillSummary
-	InternalDir         string
-	SkillFilePath       string
-	RelDirFromWorkbench string
+type playgroundInstructionEntry struct {
+	Scope   string `json:"scope"`
+	Label   string `json:"label"`
+	Content string `json:"content"`
 }
 
-type playgroundResolvedContext struct {
-	Instructions []agentloop.AgentInstructionEntry
-	Skills       []playgroundSkillRecord
+type playgroundSkillSummary struct {
+	Name                   string `json:"name"`
+	Description            string `json:"description"`
+	Scope                  string `json:"scope"`
+	DisableModelInvocation bool   `json:"disableModelInvocation,omitempty"`
 }
 
-func playgroundReadRegularCachedNoFollow(internalPath string, maxBytes int64) ([]byte, os.FileMode, bool) {
-	info, err := filesystem.Stat(internalPath)
-	if err != nil || info == nil || !info.Mode().IsRegular() {
-		playgroundInstructionsCacheMu.Lock()
-		delete(playgroundFileCache, internalPath)
-		playgroundInstructionsCacheMu.Unlock()
-		return nil, 0, false
-	}
-	if maxBytes > 0 && info.Size() > maxBytes {
-		return nil, 0, false
-	}
-	modNano := info.ModTime().UnixNano()
-	size := info.Size()
-
-	playgroundInstructionsCacheMu.RLock()
-	cached, ok := playgroundFileCache[internalPath]
-	playgroundInstructionsCacheMu.RUnlock()
-	if ok && cached.ModTimeNano == modNano && cached.Size == size && cached.Mode == info.Mode() {
-		return cached.Content, cached.Mode, true
-	}
-
-	data, readErr := filesystem.ReadFile(internalPath, maxBytes)
-	if readErr != nil {
-		return nil, 0, false
-	}
-
-	playgroundInstructionsCacheMu.Lock()
-	if len(playgroundFileCache) > 2048 {
-		playgroundFileCache = map[string]playgroundCachedFile{}
-	}
-	playgroundFileCache[internalPath] = playgroundCachedFile{
-		ModTimeNano: modNano,
-		Size:        size,
-		Mode:        info.Mode(),
-		Content:     data,
-	}
-	playgroundInstructionsCacheMu.Unlock()
-	return data, info.Mode(), true
+type playgroundSkillLoaded struct {
+	Name                   string
+	Description            string
+	Scope                  string
+	Body                   string
+	BaseDir                string
+	Files                  []string
+	StageFiles             []job_introspection.AgentStageFile
+	DisableModelInvocation bool
+	InternalDir            string
+	UCloudDir              string
+	UCloudPath             string
 }
 
-func playgroundParseSkillFileCachedNoFollow(skillFilePath string, fallbackName string) (agentloop.AgentSkillSummary, string, bool) {
-	info, err := filesystem.Stat(skillFilePath)
-	if err != nil || info == nil || !info.Mode().IsRegular() {
-		playgroundInstructionsCacheMu.Lock()
-		delete(playgroundSkillParseCache, skillFilePath)
-		playgroundInstructionsCacheMu.Unlock()
-		return agentloop.AgentSkillSummary{}, "", false
-	}
-	if info.Size() > agentloop.AgentSkillMaxFileBytes {
-		return agentloop.AgentSkillSummary{}, "", false
-	}
-	modNano := info.ModTime().UnixNano()
-	size := info.Size()
-
-	playgroundInstructionsCacheMu.RLock()
-	cached, ok := playgroundSkillParseCache[skillFilePath]
-	playgroundInstructionsCacheMu.RUnlock()
-	if ok && cached.ModTimeNano == modNano && cached.Size == size {
-		return cached.Summary, cached.Body, cached.Valid
-	}
-
-	data, _, readOk := playgroundReadRegularCachedNoFollow(skillFilePath, agentloop.AgentSkillMaxFileBytes)
-	if !readOk {
-		return agentloop.AgentSkillSummary{}, "", false
-	}
-	summary, body, valid := agentloop.AgentParseSkillMarkdown(string(data), fallbackName)
-
-	playgroundInstructionsCacheMu.Lock()
-	if len(playgroundSkillParseCache) > 2048 {
-		playgroundSkillParseCache = map[string]playgroundCachedSkill{}
-	}
-	playgroundSkillParseCache[skillFilePath] = playgroundCachedSkill{
-		ModTimeNano: modNano,
-		Size:        size,
-		Valid:       valid,
-		Summary:     summary,
-		Body:        body,
-	}
-	playgroundInstructionsCacheMu.Unlock()
-	return summary, body, valid
-}
-
-func playgroundReadScopeInstruction(rootDir string, scope string, labelPrefix string) (agentloop.AgentInstructionEntry, bool) {
-	if strings.TrimSpace(rootDir) == "" {
-		return agentloop.AgentInstructionEntry{}, false
-	}
-	for _, filename := range []string{"AGENTS.md", "CLAUDE.md"} {
-		candidate := filepath.Join(rootDir, filename)
-		data, _, ok := playgroundReadRegularCachedNoFollow(candidate, agentloop.AgentInstructionsMaxFileBytes)
-		if !ok {
-			continue
-		}
-		text := strings.TrimSpace(string(data))
-		if text == "" {
-			continue
-		}
-		return agentloop.AgentInstructionEntry{
-			Scope:   scope,
-			Label:   fmt.Sprintf("%s (%s)", labelPrefix, filename),
-			Content: text,
-		}, true
-	}
-	return agentloop.AgentInstructionEntry{}, false
-}
-
-func playgroundScanSkillsDir(
-	baseRoot string,
-	relSkillsDir string,
-	scope string,
-	isWorkbench bool,
-	workDir string,
-	byName map[string]playgroundSkillRecord,
-) {
-	if strings.TrimSpace(baseRoot) == "" {
-		return
-	}
-	skillsDir := filepath.Join(baseRoot, filepath.FromSlash(relSkillsDir))
-	info, err := filesystem.Stat(skillsDir)
-	if err != nil || info == nil || !info.IsDir() {
-		return
-	}
-	names, listErr := filesystem.ListDirNames(skillsDir)
-	if listErr != nil || len(names) == 0 {
-		return
-	}
-	sort.Strings(names)
-	for _, entryName := range names {
-		if strings.HasPrefix(entryName, ".") || strings.Contains(entryName, "/") {
-			continue
-		}
-		entryPath := filepath.Join(skillsDir, entryName)
-		entryInfo, statErr := filesystem.Stat(entryPath)
-		if statErr != nil || entryInfo == nil || !entryInfo.IsDir() {
-			continue
-		}
-		skillFilePath := filepath.Join(entryPath, "SKILL.md")
-		summary, _, ok := playgroundParseSkillFileCachedNoFollow(skillFilePath, entryName)
-		if !ok {
-			continue
-		}
-		summary.Scope = scope
-		relFromWorkbench := ""
-		if isWorkbench {
-			relFromWorkbench = filepath.ToSlash(filepath.Join(relSkillsDir, entryName))
-			if strings.TrimSpace(workDir) != "" {
-				summary.ContainerPath = filepath.Join(workDir, filepath.FromSlash(relFromWorkbench))
-			}
-		}
-		byName[summary.Name] = playgroundSkillRecord{
-			Summary:             summary,
-			InternalDir:         entryPath,
-			SkillFilePath:       skillFilePath,
-			RelDirFromWorkbench: relFromWorkbench,
-		}
-	}
-}
-
-func playgroundResolveInstructionsAndSkills(
-	owner string,
-	project util.Option[string],
-	workbenchFolderPath string,
-	workDir string,
-) playgroundResolvedContext {
-	personalInferenceRoot := ""
-	if personalBase, _, err := filesystem.InitializeMemberFiles(owner, util.OptNone[string]()); err == nil && personalBase != "" {
-		personalInferenceRoot = filepath.Join(personalBase, "Inference")
-	}
-
-	sessionInferenceRoot := ""
-	if project.Present {
-		if sessionBase, _, err := filesystem.InitializeMemberFiles(owner, project); err == nil && sessionBase != "" {
-			candidate := filepath.Join(sessionBase, "Inference")
-			if candidate != personalInferenceRoot {
-				sessionInferenceRoot = candidate
-			}
-		}
-	}
-
-	workbenchRoot := ""
-	if strings.TrimSpace(workbenchFolderPath) != "" {
-		if internalPath, ok, _ := filesystem.UCloudToInternal(strings.TrimSpace(workbenchFolderPath)); ok && internalPath != "" {
-			if info, statErr := filesystem.Stat(internalPath); statErr == nil && info != nil && info.IsDir() {
-				workbenchRoot = internalPath
-			}
-		}
-	}
-
-	type rawInst struct {
-		entry agentloop.AgentInstructionEntry
-		ok    bool
-	}
-	personalInst, personalOk := playgroundReadScopeInstruction(personalInferenceRoot, "personal", "personal workspace Inference")
-	sessionInst, sessionOk := playgroundReadScopeInstruction(sessionInferenceRoot, "session", "project Inference")
-	workbenchInst, workbenchOk := playgroundReadScopeInstruction(workbenchRoot, "workbench", "workbench")
-
-	orderedHighestFirst := []rawInst{
-		{workbenchInst, workbenchOk},
-		{sessionInst, sessionOk},
-		{personalInst, personalOk},
-	}
-	remaining := agentloop.AgentInstructionsMaxTotalBytes
-	keptHighestFirst := make([]agentloop.AgentInstructionEntry, 0, 3)
-	for _, item := range orderedHighestFirst {
-		if !item.ok || remaining <= 0 {
-			continue
-		}
-		content := item.entry.Content
-		if len(content) > remaining {
-			content = strings.TrimSpace(content[:remaining])
-		}
-		if content == "" {
-			continue
-		}
-		item.entry.Content = content
-		remaining -= len(content)
-		keptHighestFirst = append(keptHighestFirst, item.entry)
-	}
-	instructions := make([]agentloop.AgentInstructionEntry, 0, len(keptHighestFirst))
-	for i := len(keptHighestFirst) - 1; i >= 0; i-- {
-		instructions = append(instructions, keptHighestFirst[i])
-	}
-
-	byName := map[string]playgroundSkillRecord{}
-	playgroundScanSkillsDir(personalInferenceRoot, "skills", "personal", false, "", byName)
-	playgroundScanSkillsDir(personalInferenceRoot, ".agents/skills", "personal", false, "", byName)
-	playgroundScanSkillsDir(sessionInferenceRoot, "skills", "session", false, "", byName)
-	playgroundScanSkillsDir(sessionInferenceRoot, ".agents/skills", "session", false, "", byName)
-	playgroundScanSkillsDir(workbenchRoot, ".claude/skills", "workbench", true, workDir, byName)
-	playgroundScanSkillsDir(workbenchRoot, ".agents/skills", "workbench", true, workDir, byName)
-
-	skills := make([]playgroundSkillRecord, 0, len(byName))
-	for _, rec := range byName {
-		skills = append(skills, rec)
-	}
-	sort.Slice(skills, func(i, j int) bool {
-		return skills[i].Summary.Name < skills[j].Summary.Name
-	})
-
-	return playgroundResolvedContext{
-		Instructions: instructions,
-		Skills:       skills,
-	}
-}
-
-func playgroundSkillSummaries(records []playgroundSkillRecord) []agentloop.AgentSkillSummary {
-	if len(records) == 0 {
-		return nil
-	}
-	out := make([]agentloop.AgentSkillSummary, 0, len(records))
-	for _, rec := range records {
-		out = append(out, rec.Summary)
-	}
-	return out
-}
-
-func playgroundHasModelInvocableSkills(skills []agentloop.AgentSkillSummary) bool {
-	for _, s := range skills {
-		if !s.DisableModelInvocation {
-			return true
-		}
-	}
-	return false
-}
-
-func playgroundListSkillCompanionFiles(
-	skillRoot string,
-	includeContent bool,
-) ([]string, []agentloop.AgentSkillFile) {
-	var paths []string
-	var stageFiles []agentloop.AgentSkillFile
-	var totalBytes int64
-
-	var walk func(relPrefix string, depth int)
-	walk = func(relPrefix string, depth int) {
-		if depth > 4 || len(paths) >= agentloop.AgentSkillMaxStageFiles {
-			return
-		}
-		dirPath := skillRoot
-		if relPrefix != "" {
-			dirPath = filepath.Join(skillRoot, filepath.FromSlash(relPrefix))
-		}
-		names, err := filesystem.ListDirNames(dirPath)
-		if err != nil {
-			return
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			if len(paths) >= agentloop.AgentSkillMaxStageFiles {
-				return
-			}
-			if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
-				continue
-			}
-			if relPrefix == "" && name == "SKILL.md" {
-				continue
-			}
-			childRel := name
-			if relPrefix != "" {
-				childRel = relPrefix + "/" + name
-			}
-			childPath := filepath.Join(dirPath, name)
-			info, statErr := filesystem.Stat(childPath)
-			if statErr != nil || info == nil {
-				continue
-			}
-			if info.IsDir() {
-				walk(childRel, depth+1)
-				continue
-			}
-			if !info.Mode().IsRegular() {
-				continue
-			}
-			paths = append(paths, childRel)
-			if includeContent && totalBytes+info.Size() <= agentloop.AgentSkillMaxStageTotalBytes {
-				data, mode, ok := playgroundReadRegularCachedNoFollow(childPath, agentloop.AgentSkillMaxStageTotalBytes-totalBytes)
-				if ok {
-					totalBytes += int64(len(data))
-					stageFiles = append(stageFiles, agentloop.AgentSkillFile{
-						RelPath: childRel,
-						Mode:    uint32(mode.Perm()),
-						Content: data,
-					})
-				}
-			}
-		}
-	}
-
-	walk("", 0)
-	return paths, stageFiles
-}
-
-func playgroundLoadSkillForThread(
-	owner string,
-	project util.Option[string],
-	workbenchFolderPath string,
-	workDir string,
-	skillName string,
-	companionFile string,
-	includeStageFiles bool,
-) (agentloop.AgentSkillLoaded, string, string) {
-	name := strings.ToLower(strings.TrimSpace(skillName))
-	if !agentloop.AgentSkillNameValid(name) {
-		return agentloop.AgentSkillLoaded{}, "", fmt.Sprintf("invalid skill name %q", skillName)
-	}
-	resolved := playgroundResolveInstructionsAndSkills(owner, project, workbenchFolderPath, workDir)
-	var match *playgroundSkillRecord
-	for i := range resolved.Skills {
-		if resolved.Skills[i].Summary.Name == name {
-			match = &resolved.Skills[i]
-			break
-		}
-	}
-	if match == nil {
-		return agentloop.AgentSkillLoaded{}, "", fmt.Sprintf("skill %q not found", name)
-	}
-
-	if strings.TrimSpace(companionFile) != "" {
-		cleanRel, ok := agentloop.AgentCleanSkillRelPath(companionFile)
-		if !ok {
-			return agentloop.AgentSkillLoaded{}, "", fmt.Sprintf("invalid skill file path %q", companionFile)
-		}
-		targetPath := filepath.Join(match.InternalDir, filepath.FromSlash(cleanRel))
-		data, _, readOk := playgroundReadRegularCachedNoFollow(targetPath, agentloop.AgentSkillMaxFileBytes)
-		if !readOk {
-			return agentloop.AgentSkillLoaded{}, "", fmt.Sprintf("could not read skill file %q in skill %q", cleanRel, name)
-		}
-		return agentloop.AgentSkillLoaded{}, string(data), ""
-	}
-
-	summary, body, ok := playgroundParseSkillFileCachedNoFollow(match.SkillFilePath, name)
-	if !ok {
-		return agentloop.AgentSkillLoaded{}, "", fmt.Sprintf("skill %q could not be parsed", name)
-	}
-	summary.Scope = match.Summary.Scope
-
-	shouldStage := includeStageFiles && match.Summary.Scope != "workbench"
-	files, stageFiles := playgroundListSkillCompanionFiles(match.InternalDir, shouldStage)
-
-	baseDir := ""
-	if match.Summary.Scope == "workbench" && strings.TrimSpace(workDir) != "" && match.RelDirFromWorkbench != "" {
-		baseDir = filepath.Join(workDir, filepath.FromSlash(match.RelDirFromWorkbench))
-	}
-
-	return agentloop.AgentSkillLoaded{
-		Name:        summary.Name,
-		Description: summary.Description,
-		Scope:       summary.Scope,
-		Body:        body,
-		BaseDir:     baseDir,
-		Files:       files,
-		StageFiles:  stageFiles,
-	}, "", ""
-}
-
-func (app *InferencePlaygroundApp) playgroundResolveSkillWorkDirLocked(
-	threadId string,
-	wsRef *agentloop.AgentWorkspaceRef,
-	hasWorkspaceJob bool,
-) string {
-	if !hasWorkspaceJob || wsRef == nil {
-		return ""
-	}
-	if strings.TrimSpace(wsRef.WorkDir) != "" {
-		return strings.TrimSpace(wsRef.WorkDir)
-	}
-	if strings.TrimSpace(wsRef.JobId) != "" {
-		if job, ok := ctrl.JobRetrieve(wsRef.JobId); ok && job != nil {
-			wsCopy := *wsRef
-			if strings.TrimSpace(wsCopy.FolderPath) == "" {
-				wsCopy.FolderPath = app.playgroundThreadWorkbenchFolderLocked(threadId)
-			}
-			wsCtx := inferenceAgentBuildWorkspaceContext(job, threadId, &wsCopy)
-			if strings.TrimSpace(wsCtx.WorkDir) != "" {
-				return strings.TrimSpace(wsCtx.WorkDir)
-			}
-		}
-	}
-	return agentloop.AgentDefaultWorkspaceDir
-}
-
-func (app *InferencePlaygroundApp) playgroundThreadWorkbenchFolderLocked(threadId string) string {
-	if app == nil {
-		return ""
-	}
-	thread, ok := app.threadByIdLocked(threadId)
-	if !ok || thread == nil {
-		return ""
-	}
-	if strings.TrimSpace(thread.WorkbenchId) != "" {
-		if wb, hasWb := app.workbenchByIdLocked(thread.WorkbenchId); hasWb && strings.TrimSpace(wb.FolderPath) != "" {
-			return strings.TrimSpace(wb.FolderPath)
-		}
-	}
-	if strings.TrimSpace(thread.WorkspaceFolder) != "" {
-		return strings.TrimSpace(thread.WorkspaceFolder)
-	}
-	if thread.Workspace != nil && strings.TrimSpace(thread.Workspace.FolderPath) != "" {
-		return strings.TrimSpace(thread.Workspace.FolderPath)
-	}
-	return ""
-}
-
-func playgroundParseSkillSlashCommand(rawPrompt string, skills []playgroundSkillRecord) (string, string, bool) {
-	trimmed := strings.TrimSpace(rawPrompt)
-	if !strings.HasPrefix(trimmed, "/") {
-		return "", "", false
-	}
-	cmd, rest, _ := strings.Cut(trimmed, " ")
-	cmdName := strings.ToLower(strings.TrimPrefix(cmd, "/"))
-	rest = strings.TrimSpace(rest)
-
-	if cmdName == "skill" {
-		if rest == "" {
-			return "", "", false
-		}
-		skillName, trailing, _ := strings.Cut(rest, " ")
-		skillName = strings.ToLower(strings.TrimSpace(skillName))
-		for _, rec := range skills {
-			if rec.Summary.Name == skillName {
-				return skillName, strings.TrimSpace(trailing), true
-			}
-		}
-		return "", "", false
-	}
-
-	for _, rec := range skills {
-		if rec.Summary.Name == cmdName {
-			return cmdName, rest, true
-		}
-	}
-	return "", "", false
-}
-
-func playgroundFormatInvokedSkillPrompt(loaded agentloop.AgentSkillLoaded, trailingPrompt string) string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("<skill name=%q scope=%q", loaded.Name, loaded.Scope))
-	if strings.TrimSpace(loaded.BaseDir) != "" {
-		b.WriteString(fmt.Sprintf(" base_dir=%q", loaded.BaseDir))
-	}
-	b.WriteString(">\n")
-	b.WriteString(loaded.Body)
-	if len(loaded.Files) > 0 {
-		b.WriteString("\n\nCompanion files: ")
-		b.WriteString(strings.Join(loaded.Files, ", "))
-	}
-	b.WriteString("\n</skill>")
-	if strings.TrimSpace(trailingPrompt) != "" {
-		b.WriteString("\n\n")
-		b.WriteString(strings.TrimSpace(trailingPrompt))
-	}
-	return b.String()
+type playgroundResolvedCustomizations struct {
+	Instructions []playgroundInstructionEntry
+	Skills       []playgroundSkillLoaded
 }
 
 type playgroundCustomizationInstruction struct {
@@ -578,13 +95,108 @@ type playgroundCustomizationOverview struct {
 	Skills        []playgroundCustomizationSkill       `json:"skills"`
 }
 
-type playgroundCustomizationScopeRoots struct {
+type playgroundCustomizationScopeRoot struct {
 	Scope        string
 	Label        string
 	Available    bool
 	InternalRoot string
 	UCloudRoot   string
 	Locked       bool
+	SkillDirs    []string
+}
+
+type playgroundCachedFile struct {
+	modUnixNano int64
+	size        int64
+	data        []byte
+}
+
+var (
+	playgroundSkillNameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	playgroundFileCacheMu sync.Mutex
+	playgroundFileCache   = map[string]playgroundCachedFile{}
+)
+
+func playgroundSkillNameValid(name string) bool {
+	return len(name) > 0 && len(name) <= 64 && playgroundSkillNameRe.MatchString(name)
+}
+
+func playgroundParseSkillMarkdown(raw string) (string, string, bool, string, bool) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.HasPrefix(normalized, "---\n") {
+		return "", "", false, "", false
+	}
+	rest := normalized[len("---\n"):]
+	endIdx := strings.Index(rest, "\n---\n")
+	bodyOffset := 5
+	if endIdx < 0 {
+		if strings.HasSuffix(rest, "\n---") {
+			endIdx = len(rest) - 4
+			bodyOffset = 4
+		} else {
+			return "", "", false, "", false
+		}
+	}
+	frontmatter := rest[:endIdx]
+	body := strings.TrimSpace(rest[endIdx+bodyOffset:])
+
+	var name, description string
+	var disableModel bool
+	for _, line := range strings.Split(frontmatter, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		val = strings.TrimSpace(val)
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		switch key {
+		case "name":
+			name = strings.TrimSpace(val)
+		case "description":
+			description = strings.TrimSpace(val)
+		case "disable-model-invocation":
+			disableModel = strings.EqualFold(val, "true")
+		}
+	}
+	if !playgroundSkillNameValid(name) || description == "" {
+		return "", "", false, "", false
+	}
+	return name, description, disableModel, body, true
+}
+
+func playgroundReadCachedRegular(filePath string, maxBytes int64) ([]byte, bool) {
+	info, err := filesystem.Stat(filePath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, false
+	}
+	modNano := info.ModTime().UnixNano()
+	size := info.Size()
+
+	playgroundFileCacheMu.Lock()
+	if cached, ok := playgroundFileCache[filePath]; ok && cached.modUnixNano == modNano && cached.size == size {
+		playgroundFileCacheMu.Unlock()
+		return cached.data, true
+	}
+	playgroundFileCacheMu.Unlock()
+
+	data, readErr := filesystem.ReadFile(filePath, maxBytes)
+	if readErr != nil {
+		return nil, false
+	}
+	playgroundFileCacheMu.Lock()
+	if len(playgroundFileCache) >= playgroundInstructionsCacheMax {
+		clear(playgroundFileCache)
+	}
+	playgroundFileCache[filePath] = playgroundCachedFile{modUnixNano: modNano, size: size, data: data}
+	playgroundFileCacheMu.Unlock()
+	return data, true
 }
 
 func playgroundCustomizationJoinUCloud(base string, parts ...string) string {
@@ -601,493 +213,568 @@ func playgroundCustomizationJoinUCloud(base string, parts ...string) string {
 	return cleaned
 }
 
-func (app *InferencePlaygroundApp) playgroundCustomizationRoots(workbenchId string) (string, string, map[string]playgroundCustomizationScopeRoots) {
+func playgroundResolveScopeRoots(owner orcapi.ResourceOwner, workbenchFolder string) []playgroundCustomizationScopeRoot {
+	roots := make([]playgroundCustomizationScopeRoot, 0, 3)
+
+	personal := playgroundCustomizationScopeRoot{
+		Scope:     "personal",
+		Label:     "Personal",
+		SkillDirs: []string{"skills", ".agents/skills"},
+	}
+	if base, drive, err := filesystem.InitializeMemberFiles(owner.CreatedBy, util.OptNone[string]()); err == nil {
+		personal.Available = true
+		personal.InternalRoot = filepath.Join(base, "Inference")
+		if drive != nil {
+			personal.Locked = ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product)
+			if uPath, ok := filesystem.InternalToUCloudWithDrive(drive, personal.InternalRoot); ok {
+				personal.UCloudRoot = uPath
+			}
+		}
+	}
+	roots = append(roots, personal)
+
+	session := playgroundCustomizationScopeRoot{
+		Scope:     "session",
+		Label:     "Project",
+		SkillDirs: []string{"skills", ".agents/skills"},
+	}
+	if owner.Project.Present {
+		if base, drive, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project); err == nil {
+			session.Available = true
+			session.InternalRoot = filepath.Join(base, "Inference")
+			if drive != nil {
+				session.Locked = ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product)
+				if uPath, ok := filesystem.InternalToUCloudWithDrive(drive, session.InternalRoot); ok {
+					session.UCloudRoot = uPath
+				}
+			}
+		}
+	}
+	roots = append(roots, session)
+
+	workbench := playgroundCustomizationScopeRoot{
+		Scope:     "workbench",
+		Label:     "Workbench",
+		SkillDirs: []string{".claude/skills", ".agents/skills"},
+	}
+	if strings.TrimSpace(workbenchFolder) != "" {
+		if internalPath, drive, ok := playgroundResolveAuthorizedUCloudPath(owner, workbenchFolder, true); ok && playgroundIsDir(internalPath) {
+			workbench.Available = true
+			workbench.InternalRoot = internalPath
+			workbench.UCloudRoot = strings.TrimRight(strings.TrimSpace(workbenchFolder), "/")
+			workbench.Locked = ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product)
+		}
+	}
+	roots = append(roots, workbench)
+	return roots
+}
+
+func playgroundReadScopeInstructionFile(root playgroundCustomizationScopeRoot) (filename string, content string, exists bool, usingFallback bool) {
+	if !root.Available || root.InternalRoot == "" {
+		return "", "", false, false
+	}
+	for i, candidate := range []string{"AGENTS.md", "CLAUDE.md"} {
+		data, ok := playgroundReadCachedRegular(filepath.Join(root.InternalRoot, candidate), playgroundInstructionsMaxFileBytes)
+		if !ok {
+			continue
+		}
+		return candidate, string(data), true, i > 0
+	}
+	return "", "", false, false
+}
+
+func playgroundScanScopeSkills(root playgroundCustomizationScopeRoot, workDir string) []playgroundSkillLoaded {
+	if !root.Available || root.InternalRoot == "" {
+		return nil
+	}
+	byName := map[string]playgroundSkillLoaded{}
+	for _, relDir := range root.SkillDirs {
+		dirPath := filepath.Join(root.InternalRoot, filepath.FromSlash(relDir))
+		if !playgroundIsDir(dirPath) {
+			continue
+		}
+		for _, child := range playgroundSortedChildren(dirPath, false) {
+			if strings.HasPrefix(child, ".") {
+				continue
+			}
+			skillDir := filepath.Join(dirPath, child)
+			if !playgroundIsDir(skillDir) {
+				continue
+			}
+			data, ok := playgroundReadCachedRegular(filepath.Join(skillDir, "SKILL.md"), playgroundSkillMaxFileBytes)
+			if !ok {
+				continue
+			}
+			name, desc, disableModel, body, valid := playgroundParseSkillMarkdown(string(data))
+			if !valid {
+				continue
+			}
+			uDir := playgroundCustomizationJoinUCloud(root.UCloudRoot, relDir, child)
+			uPath := playgroundCustomizationJoinUCloud(uDir, "SKILL.md")
+			baseDir := ""
+			if root.Scope == "workbench" && strings.TrimSpace(workDir) != "" {
+				baseDir = filepath.Join(strings.TrimSpace(workDir), filepath.FromSlash(relDir), child)
+			}
+			byName[name] = playgroundSkillLoaded{
+				Name:                   name,
+				Description:            desc,
+				Scope:                  root.Scope,
+				Body:                   body,
+				BaseDir:                baseDir,
+				DisableModelInvocation: disableModel,
+				InternalDir:            skillDir,
+				UCloudDir:              uDir,
+				UCloudPath:             uPath,
+			}
+		}
+	}
+	result := make([]playgroundSkillLoaded, 0, len(byName))
+	for _, skill := range byName {
+		result = append(result, skill)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	return result
+}
+
+func playgroundResolveInstructionsAndSkills(owner orcapi.ResourceOwner, workbenchFolder string, workDir string) playgroundResolvedCustomizations {
+	roots := playgroundResolveScopeRoots(owner, workbenchFolder)
+	type rawInst struct {
+		scope   string
+		label   string
+		content string
+	}
+	var rawList []rawInst
+	for _, root := range roots {
+		filename, content, exists, _ := playgroundReadScopeInstructionFile(root)
+		if !exists {
+			continue
+		}
+		trimmed := strings.TrimSpace(content)
+		if trimmed == "" {
+			continue
+		}
+		rawList = append(rawList, rawInst{
+			scope:   root.Scope,
+			label:   root.Label + " (" + filename + ")",
+			content: trimmed,
+		})
+	}
+
+	remaining := playgroundInstructionsMaxTotalBytes
+	kept := make([]playgroundInstructionEntry, 0, len(rawList))
+	for i := len(rawList) - 1; i >= 0 && remaining > 0; i-- {
+		item := rawList[i]
+		text := item.content
+		if len(text) > remaining {
+			text = strings.ToValidUTF8(text[:remaining], "")
+		}
+		remaining -= len(text)
+		kept = append(kept, playgroundInstructionEntry{
+			Scope:   item.scope,
+			Label:   item.label,
+			Content: text,
+		})
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+
+	skillsByName := map[string]playgroundSkillLoaded{}
+	for _, root := range roots {
+		for _, skill := range playgroundScanScopeSkills(root, workDir) {
+			skillsByName[skill.Name] = skill
+		}
+	}
+	skills := make([]playgroundSkillLoaded, 0, len(skillsByName))
+	for _, skill := range skillsByName {
+		skills = append(skills, skill)
+	}
+	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
+
+	return playgroundResolvedCustomizations{
+		Instructions: kept,
+		Skills:       skills,
+	}
+}
+
+func playgroundSkillSummaries(skills []playgroundSkillLoaded) []playgroundSkillSummary {
+	out := make([]playgroundSkillSummary, 0, len(skills))
+	for _, s := range skills {
+		out = append(out, playgroundSkillSummary{
+			Name:                   s.Name,
+			Description:            s.Description,
+			Scope:                  s.Scope,
+			DisableModelInvocation: s.DisableModelInvocation,
+		})
+	}
+	return out
+}
+
+func playgroundListSkillCompanions(skillDir string, includeBytes bool) ([]string, []job_introspection.AgentStageFile) {
+	var files []string
+	var stageFiles []job_introspection.AgentStageFile
+	var totalBytes int64
+	var walk func(dir string, relPrefix string, depth int)
+	walk = func(dir string, relPrefix string, depth int) {
+		if depth > playgroundSkillMaxCompanionDepth || len(files) >= playgroundSkillMaxCompanionFiles {
+			return
+		}
+		for _, name := range playgroundSortedChildren(dir, false) {
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			rel := name
+			if relPrefix != "" {
+				rel = path.Join(relPrefix, name)
+			}
+			if rel == "SKILL.md" {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			info, err := filesystem.Stat(full)
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				walk(full, rel, depth+1)
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			files = append(files, rel)
+			if includeBytes && totalBytes+info.Size() <= playgroundSkillMaxStageBytes {
+				if data, readErr := filesystem.ReadFile(full, playgroundSkillMaxStageBytes-totalBytes); readErr == nil {
+					totalBytes += int64(len(data))
+					stageFiles = append(stageFiles, job_introspection.AgentStageFile{
+						RelPath: rel,
+						Content: data,
+						Mode:    uint32(info.Mode().Perm()),
+					})
+				}
+			}
+			if len(files) >= playgroundSkillMaxCompanionFiles {
+				return
+			}
+		}
+	}
+	walk(skillDir, "", 0)
+	return files, stageFiles
+}
+
+func playgroundLoadSkillByName(owner orcapi.ResourceOwner, workbenchFolder string, workDir string, name string, needStageBytes bool) (playgroundSkillLoaded, bool) {
+	name = strings.TrimSpace(name)
+	if !playgroundSkillNameValid(name) {
+		return playgroundSkillLoaded{}, false
+	}
+	resolved := playgroundResolveInstructionsAndSkills(owner, workbenchFolder, workDir)
+	for _, skill := range resolved.Skills {
+		if skill.Name != name {
+			continue
+		}
+		stageBytes := needStageBytes && skill.Scope != "workbench"
+		files, stageFiles := playgroundListSkillCompanions(skill.InternalDir, stageBytes)
+		skill.Files = files
+		skill.StageFiles = stageFiles
+		return skill, true
+	}
+	return playgroundSkillLoaded{}, false
+}
+
+func playgroundParseSkillSlashCommand(prompt string) (string, string, bool) {
+	trimmed := strings.TrimSpace(prompt)
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", "", false
+	}
+	rest := trimmed[1:]
+	idx := strings.IndexAny(rest, " \t\r\n")
+	var name, trailing string
+	if idx < 0 {
+		name = rest
+	} else {
+		name = rest[:idx]
+		trailing = strings.TrimSpace(rest[idx:])
+	}
+	if !playgroundSkillNameValid(name) {
+		return "", "", false
+	}
+	return name, trailing, true
+}
+
+func playgroundFormatInvokedSkillPrompt(loaded playgroundSkillLoaded, trailingPrompt string) string {
+	var b strings.Builder
+	b.WriteString("<skill name=\"")
+	b.WriteString(loaded.Name)
+	b.WriteString("\"")
+	if loaded.BaseDir != "" {
+		b.WriteString(" base_dir=\"")
+		b.WriteString(loaded.BaseDir)
+		b.WriteString("\"")
+	}
+	b.WriteString(">\n")
+	b.WriteString(loaded.Body)
+	if len(loaded.Files) > 0 {
+		b.WriteString("\n\nCompanion files:\n")
+		for _, f := range loaded.Files {
+			b.WriteString("- ")
+			b.WriteString(f)
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n</skill>")
+	if strings.TrimSpace(trailingPrompt) != "" {
+		b.WriteString("\n\n")
+		b.WriteString(strings.TrimSpace(trailingPrompt))
+	}
+	return b.String()
+}
+
+func (app *InferencePlaygroundApp) playgroundCustomizationScopeMap(workbenchId string) (string, string, []playgroundCustomizationScopeRoot, map[string]playgroundCustomizationScopeRoot) {
 	workbenchId = strings.TrimSpace(workbenchId)
-	wbName := ""
-	wbFolder := ""
+	wbName, wbFolder := "", ""
 	app.mu.Lock()
 	if workbenchId != "" {
 		if wb, ok := app.workbenchByIdLocked(workbenchId); ok {
 			wbName = wb.Name
-			wbFolder = strings.TrimSpace(wb.FolderPath)
+			wbFolder = wb.FolderPath
 		}
 	}
-	owner := app.Owner.CreatedBy
-	project := app.Owner.Project
+	owner := app.Owner
 	app.mu.Unlock()
 
-	roots := map[string]playgroundCustomizationScopeRoots{}
-
-	personalRoot := playgroundCustomizationScopeRoots{
-		Scope: "personal",
-		Label: "Personal workspace",
+	roots := playgroundResolveScopeRoots(owner, wbFolder)
+	byScope := make(map[string]playgroundCustomizationScopeRoot, len(roots))
+	for _, r := range roots {
+		byScope[r.Scope] = r
 	}
-	if basePath, drive, err := filesystem.InitializeMemberFiles(owner, util.OptNone[string]()); err == nil && basePath != "" && drive != nil {
-		personalRoot.Available = true
-		personalRoot.InternalRoot = filepath.Join(basePath, "Inference")
-		personalRoot.UCloudRoot = "/" + drive.Id + "/Inference"
-		personalRoot.Locked = ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product)
-	}
-	roots["personal"] = personalRoot
-
-	if project.Present && strings.TrimSpace(project.Value) != "" {
-		sessionRoot := playgroundCustomizationScopeRoots{
-			Scope: "session",
-			Label: "Project Inference",
-		}
-		if basePath, drive, err := filesystem.InitializeMemberFiles(owner, project); err == nil && basePath != "" && drive != nil {
-			candidate := filepath.Join(basePath, "Inference")
-			if candidate != personalRoot.InternalRoot {
-				sessionRoot.Available = true
-				sessionRoot.InternalRoot = candidate
-				sessionRoot.UCloudRoot = "/" + drive.Id + "/Inference"
-				sessionRoot.Locked = ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product)
-			}
-		}
-		if sessionRoot.Available {
-			roots["session"] = sessionRoot
-		}
-	}
-
-	wbRoot := playgroundCustomizationScopeRoots{
-		Scope: "workbench",
-		Label: "Workbench",
-	}
-	if wbName != "" {
-		wbRoot.Label = wbName
-	}
-	if wbFolder != "" {
-		if internalPath, ok, _ := filesystem.UCloudToInternal(wbFolder); ok && internalPath != "" {
-			if info, statErr := filesystem.Stat(internalPath); statErr == nil && info != nil && info.IsDir() {
-				wbRoot.Available = true
-				wbRoot.InternalRoot = internalPath
-				wbRoot.UCloudRoot = strings.TrimRight(wbFolder, "/")
-			}
-		}
-	}
-	roots["workbench"] = wbRoot
-
-	return workbenchId, wbName, roots
+	return workbenchId, wbName, roots, byScope
 }
 
-func playgroundCustomizationScanScopeSkills(
-	root playgroundCustomizationScopeRoots,
-	relSkillsDir string,
-	out *[]playgroundCustomizationSkill,
-	seenInScope map[string]int,
-) {
-	if !root.Available || root.InternalRoot == "" {
-		return
-	}
-	skillsDir := filepath.Join(root.InternalRoot, filepath.FromSlash(relSkillsDir))
-	info, err := filesystem.Stat(skillsDir)
-	if err != nil || info == nil || !info.IsDir() {
-		return
-	}
-	names, listErr := filesystem.ListDirNames(skillsDir)
-	if listErr != nil || len(names) == 0 {
-		return
-	}
-	sort.Strings(names)
-	for _, entryName := range names {
-		if strings.HasPrefix(entryName, ".") || strings.Contains(entryName, "/") {
-			continue
-		}
-		entryPath := filepath.Join(skillsDir, entryName)
-		entryInfo, statErr := filesystem.Stat(entryPath)
-		if statErr != nil || entryInfo == nil || !entryInfo.IsDir() {
-			continue
-		}
-		skillFilePath := filepath.Join(entryPath, "SKILL.md")
-		summary, _, ok := playgroundParseSkillFileCachedNoFollow(skillFilePath, entryName)
-		if !ok {
-			continue
-		}
-		companions, _ := playgroundListSkillCompanionFiles(entryPath, false)
-		if companions == nil {
-			companions = []string{}
-		}
-		item := playgroundCustomizationSkill{
-			Name:                   summary.Name,
-			Description:            summary.Description,
-			Scope:                  root.Scope,
-			ScopeLabel:             root.Label,
-			UCloudPath:             playgroundCustomizationJoinUCloud(root.UCloudRoot, relSkillsDir, entryName, "SKILL.md"),
-			DirUCloudPath:          playgroundCustomizationJoinUCloud(root.UCloudRoot, relSkillsDir, entryName),
-			DisableModelInvocation: summary.DisableModelInvocation,
-			CompanionFiles:         companions,
-		}
-		if prevIdx, exists := seenInScope[summary.Name]; exists {
-			(*out)[prevIdx] = item
-		} else {
-			seenInScope[summary.Name] = len(*out)
-			*out = append(*out, item)
-		}
-	}
-}
+func (app *InferencePlaygroundApp) playgroundCustomizationListRpc(workbenchId string) playgroundCustomizationOverview {
+	wbId, wbName, roots, _ := app.playgroundCustomizationScopeMap(workbenchId)
 
-func (app *InferencePlaygroundApp) playgroundCustomizationListRpc(workbenchId string) (string, error) {
-	wbId, wbName, roots := app.playgroundCustomizationRoots(workbenchId)
-	_, hasProject := roots["session"]
-
-	scopeOrder := []string{"workbench"}
-	if hasProject {
-		scopeOrder = append(scopeOrder, "session")
+	instructions := make([]playgroundCustomizationInstruction, 0, len(roots))
+	type instMeta struct {
+		idx   int
+		bytes int
 	}
-	scopeOrder = append(scopeOrder, "personal")
-
-	remaining := agentloop.AgentInstructionsMaxTotalBytes
-	totalBytes := 0
-	instructions := make([]playgroundCustomizationInstruction, 0, len(scopeOrder))
-	for _, scope := range scopeOrder {
-		root := roots[scope]
+	var existingInsts []instMeta
+	for _, root := range roots {
+		filename, content, exists, fallback := playgroundReadScopeInstructionFile(root)
+		uPath := ""
+		if exists {
+			uPath = playgroundCustomizationJoinUCloud(root.UCloudRoot, filename)
+		} else if root.Available {
+			uPath = playgroundCustomizationJoinUCloud(root.UCloudRoot, "AGENTS.md")
+		}
 		entry := playgroundCustomizationInstruction{
-			Scope:      scope,
-			Label:      root.Label,
-			Available:  root.Available,
-			Filename:   "AGENTS.md",
-			UCloudPath: playgroundCustomizationJoinUCloud(root.UCloudRoot, "AGENTS.md"),
+			Scope:         root.Scope,
+			Label:         root.Label,
+			Available:     root.Available,
+			Exists:        exists,
+			Filename:      filename,
+			UCloudPath:    uPath,
+			Bytes:         len(strings.TrimSpace(content)),
+			UsingFallback: fallback,
 		}
-		if root.Available {
-			for _, candidate := range []string{"AGENTS.md", "CLAUDE.md"} {
-				p := filepath.Join(root.InternalRoot, candidate)
-				data, _, ok := playgroundReadRegularCachedNoFollow(p, agentloop.AgentInstructionsMaxFileBytes)
-				if !ok {
-					continue
-				}
-				trimmed := strings.TrimSpace(string(data))
-				entry.Exists = true
-				entry.Filename = candidate
-				entry.UCloudPath = playgroundCustomizationJoinUCloud(root.UCloudRoot, candidate)
-				entry.UsingFallback = candidate != "AGENTS.md"
-				entry.Bytes = len(trimmed)
-				if trimmed != "" && remaining > 0 {
-					entry.Active = true
-					if len(trimmed) > remaining {
-						entry.Truncated = true
-						totalBytes += remaining
-						remaining = 0
-					} else {
-						totalBytes += len(trimmed)
-						remaining -= len(trimmed)
-					}
-				}
-				break
-			}
+		if exists && entry.Bytes > 0 {
+			existingInsts = append(existingInsts, instMeta{idx: len(instructions), bytes: entry.Bytes})
 		}
 		instructions = append(instructions, entry)
 	}
 
-	var allSkills []playgroundCustomizationSkill
-	winningScope := map[string]string{}
-
-	scanOrder := []struct {
-		scope string
-		dirs  []string
-	}{
-		{scope: "workbench", dirs: []string{".claude/skills", ".agents/skills"}},
-		{scope: "session", dirs: []string{"skills", ".agents/skills"}},
-		{scope: "personal", dirs: []string{"skills", ".agents/skills"}},
-	}
-	for _, group := range scanOrder {
-		root, ok := roots[group.scope]
-		if !ok || !root.Available {
+	remaining := playgroundInstructionsMaxTotalBytes
+	totalBytes := 0
+	for i := len(existingInsts) - 1; i >= 0; i-- {
+		m := existingInsts[i]
+		if remaining <= 0 {
+			instructions[m.idx].Truncated = true
 			continue
 		}
-		var scopeItems []playgroundCustomizationSkill
-		seenInScope := map[string]int{}
-		for _, dir := range group.dirs {
-			playgroundCustomizationScanScopeSkills(root, dir, &scopeItems, seenInScope)
+		instructions[m.idx].Active = true
+		if m.bytes > remaining {
+			instructions[m.idx].Truncated = true
+			totalBytes += remaining
+			remaining = 0
+		} else {
+			totalBytes += m.bytes
+			remaining -= m.bytes
 		}
-		for i := range scopeItems {
-			if winner, shadowed := winningScope[scopeItems[i].Name]; shadowed {
-				scopeItems[i].OverriddenBy = winner
-			} else {
-				winningScope[scopeItems[i].Name] = root.Label
-			}
-		}
-		allSkills = append(allSkills, scopeItems...)
 	}
 
-	scopeRank := func(scope string) int {
-		switch scope {
-		case "workbench":
-			return 0
-		case "session":
-			return 1
-		default:
-			return 2
+	winnerByName := map[string]string{}
+	type scopedSkill struct {
+		root  playgroundCustomizationScopeRoot
+		skill playgroundSkillLoaded
+	}
+	var allSkills []scopedSkill
+	for _, root := range roots {
+		for _, skill := range playgroundScanScopeSkills(root, "") {
+			winnerByName[skill.Name] = root.Scope
+			allSkills = append(allSkills, scopedSkill{root: root, skill: skill})
 		}
 	}
-	sort.Slice(allSkills, func(i, j int) bool {
-		if allSkills[i].Name != allSkills[j].Name {
-			return allSkills[i].Name < allSkills[j].Name
+	skillsOut := make([]playgroundCustomizationSkill, 0, len(allSkills))
+	for _, item := range allSkills {
+		overriddenBy := ""
+		if winner := winnerByName[item.skill.Name]; winner != item.root.Scope {
+			overriddenBy = winner
 		}
-		return scopeRank(allSkills[i].Scope) < scopeRank(allSkills[j].Scope)
+		companions, _ := playgroundListSkillCompanions(item.skill.InternalDir, false)
+		skillsOut = append(skillsOut, playgroundCustomizationSkill{
+			Name:                   item.skill.Name,
+			Description:            item.skill.Description,
+			Scope:                  item.root.Scope,
+			ScopeLabel:             item.root.Label,
+			UCloudPath:             item.skill.UCloudPath,
+			DirUCloudPath:          item.skill.UCloudDir,
+			DisableModelInvocation: item.skill.DisableModelInvocation,
+			CompanionFiles:         companions,
+			OverriddenBy:           overriddenBy,
+		})
+	}
+	sort.Slice(skillsOut, func(i, j int) bool {
+		if skillsOut[i].Name != skillsOut[j].Name {
+			return skillsOut[i].Name < skillsOut[j].Name
+		}
+		return skillsOut[i].Scope < skillsOut[j].Scope
 	})
 
-	overview := playgroundCustomizationOverview{
+	return playgroundCustomizationOverview{
 		WorkbenchId:   wbId,
 		WorkbenchName: wbName,
-		HasProject:    hasProject,
+		HasProject:    app.Owner.Project.Present,
 		TotalBytes:    totalBytes,
-		MaxFileBytes:  agentloop.AgentInstructionsMaxFileBytes,
-		MaxTotalBytes: agentloop.AgentInstructionsMaxTotalBytes,
+		MaxFileBytes:  playgroundInstructionsMaxFileBytes,
+		MaxTotalBytes: playgroundInstructionsMaxTotalBytes,
 		Instructions:  instructions,
-		Skills:        allSkills,
+		Skills:        skillsOut,
 	}
-	if overview.Skills == nil {
-		overview.Skills = []playgroundCustomizationSkill{}
-	}
-	encoded, err := json.Marshal(overview)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
 }
 
-func playgroundCustomizationFindExistingSkillPath(root playgroundCustomizationScopeRoots, skillName string) (string, string, string, bool) {
-	dirs := []string{".agents/skills", "skills"}
-	if root.Scope == "workbench" {
-		dirs = []string{".agents/skills", ".claude/skills"}
+func playgroundCustomizationResolveTarget(root playgroundCustomizationScopeRoot, kind string, skillName string) (internalPath string, ucloudPath string, maxBytes int64, err *util.HttpError) {
+	if !root.Available || root.InternalRoot == "" {
+		return "", "", 0, util.UserHttpError("Customization scope %q is not available", root.Scope)
 	}
-	for _, relDir := range dirs {
-		skillsDir := filepath.Join(root.InternalRoot, filepath.FromSlash(relDir))
-		names, err := filesystem.ListDirNames(skillsDir)
-		if err != nil {
-			continue
-		}
-		sort.Strings(names)
-		for _, entryName := range names {
-			if strings.HasPrefix(entryName, ".") || strings.Contains(entryName, "/") {
-				continue
-			}
-			entryPath := filepath.Join(skillsDir, entryName)
-			info, statErr := filesystem.Stat(entryPath)
-			if statErr != nil || info == nil || !info.IsDir() {
-				continue
-			}
-			skillFile := filepath.Join(entryPath, "SKILL.md")
-			summary, _, ok := playgroundParseSkillFileCachedNoFollow(skillFile, entryName)
-			if ok && summary.Name == skillName {
-				return skillFile, entryPath, playgroundCustomizationJoinUCloud(root.UCloudRoot, relDir, entryName, "SKILL.md"), true
-			}
-		}
-	}
-	return "", "", "", false
-}
-
-func playgroundCustomizationResolveTarget(
-	roots map[string]playgroundCustomizationScopeRoots,
-	scope string,
-	kind string,
-	skillName string,
-	forWrite bool,
-) (string, string, string, string, error) {
-	scope = strings.ToLower(strings.TrimSpace(scope))
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	root, ok := roots[scope]
-	if !ok || !root.Available {
-		return "", "", "", "", fmt.Errorf("scope %q is not available", scope)
-	}
-	if forWrite && root.Locked {
-		return "", "", "", "", fmt.Errorf("storage for %s is locked", root.Label)
-	}
-
 	switch kind {
-	case "instruction":
-		for _, candidate := range []string{"AGENTS.md", "CLAUDE.md"} {
-			p := filepath.Join(root.InternalRoot, candidate)
-			if info, err := filesystem.Stat(p); err == nil && info != nil && info.Mode().IsRegular() {
-				return p, root.InternalRoot, playgroundCustomizationJoinUCloud(root.UCloudRoot, candidate), candidate, nil
+	case "instruction", "instructions":
+		filename, _, exists, _ := playgroundReadScopeInstructionFile(root)
+		if !exists {
+			filename = "AGENTS.md"
+		}
+		return filepath.Join(root.InternalRoot, filename), playgroundCustomizationJoinUCloud(root.UCloudRoot, filename), playgroundInstructionsMaxFileBytes, nil
+	case "skill":
+		skillName = strings.TrimSpace(skillName)
+		if !playgroundSkillNameValid(skillName) {
+			return "", "", 0, util.UserHttpError("Invalid skill name: use lowercase letters, digits, and single hyphens")
+		}
+		for i := len(root.SkillDirs) - 1; i >= 0; i-- {
+			relDir := root.SkillDirs[i]
+			candidate := filepath.Join(root.InternalRoot, filepath.FromSlash(relDir), skillName, "SKILL.md")
+			if _, statErr := filesystem.Stat(candidate); statErr == nil {
+				return candidate, playgroundCustomizationJoinUCloud(root.UCloudRoot, relDir, skillName, "SKILL.md"), playgroundSkillMaxFileBytes, nil
 			}
 		}
-		p := filepath.Join(root.InternalRoot, "AGENTS.md")
-		return p, root.InternalRoot, playgroundCustomizationJoinUCloud(root.UCloudRoot, "AGENTS.md"), "AGENTS.md", nil
-
-	case "skill":
-		name := strings.ToLower(strings.TrimSpace(skillName))
-		if !agentloop.AgentSkillNameValid(name) {
-			return "", "", "", "", fmt.Errorf("skill name must be lowercase letters, digits, and single hyphens")
-		}
-		if existingFile, existingDir, existingUCloud, found := playgroundCustomizationFindExistingSkillPath(root, name); found {
-			return existingFile, existingDir, existingUCloud, "SKILL.md", nil
-		}
-		defaultRel := "skills"
-		if scope == "workbench" {
-			defaultRel = ".agents/skills"
-		}
-		dir := filepath.Join(root.InternalRoot, filepath.FromSlash(defaultRel), name)
-		filePath := filepath.Join(dir, "SKILL.md")
-		ucloudPath := playgroundCustomizationJoinUCloud(root.UCloudRoot, defaultRel, name, "SKILL.md")
-		return filePath, dir, ucloudPath, "SKILL.md", nil
-
+		defaultDir := ".agents/skills"
+		return filepath.Join(root.InternalRoot, filepath.FromSlash(defaultDir), skillName, "SKILL.md"),
+			playgroundCustomizationJoinUCloud(root.UCloudRoot, defaultDir, skillName, "SKILL.md"),
+			playgroundSkillMaxFileBytes, nil
 	default:
-		return "", "", "", "", fmt.Errorf("unsupported customization kind %q", kind)
+		return "", "", 0, util.UserHttpError("Unknown customization kind %q", kind)
 	}
 }
 
-func (app *InferencePlaygroundApp) playgroundCustomizationReadFileRpc(
-	scope string,
-	workbenchId string,
-	kind string,
-	skillName string,
-) (bool, string, string, string, error) {
-	_, _, roots := app.playgroundCustomizationRoots(workbenchId)
-	filePath, _, ucloudPath, filename, err := playgroundCustomizationResolveTarget(roots, scope, kind, skillName, false)
+func (app *InferencePlaygroundApp) playgroundCustomizationReadFileRpc(scope string, workbenchId string, kind string, skillName string) (bool, string, string, string, *util.HttpError) {
+	_, _, _, byScope := app.playgroundCustomizationScopeMap(workbenchId)
+	root, ok := byScope[scope]
+	if !ok {
+		return false, "", "", "", util.UserHttpError("Unknown scope %q", scope)
+	}
+	internalPath, uPath, maxBytes, err := playgroundCustomizationResolveTarget(root, kind, skillName)
 	if err != nil {
 		return false, "", "", "", err
 	}
-	maxBytes := int64(agentloop.AgentInstructionsMaxFileBytes)
-	if strings.EqualFold(strings.TrimSpace(kind), "skill") {
-		maxBytes = agentloop.AgentSkillMaxFileBytes
-	}
-	info, statErr := filesystem.Stat(filePath)
-	if statErr != nil || info == nil {
-		return false, "", ucloudPath, filename, nil
-	}
-	if !info.Mode().IsRegular() {
-		return false, "", ucloudPath, filename, fmt.Errorf("target path is not a regular file")
-	}
-	data, readErr := filesystem.ReadFile(filePath, maxBytes)
+	data, readErr := filesystem.ReadFile(internalPath, maxBytes)
 	if readErr != nil {
-		return false, "", ucloudPath, filename, readErr
+		return false, "", uPath, filepath.Base(internalPath), nil
 	}
-	return true, string(data), ucloudPath, filename, nil
+	return true, string(data), uPath, filepath.Base(internalPath), nil
 }
 
-func (app *InferencePlaygroundApp) playgroundCustomizationSaveFileRpc(
-	scope string,
-	workbenchId string,
-	kind string,
-	skillName string,
-	content string,
-) (string, int64, error) {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	maxBytes := agentloop.AgentInstructionsMaxFileBytes
-	if kind == "skill" {
-		maxBytes = agentloop.AgentSkillMaxFileBytes
+func (app *InferencePlaygroundApp) playgroundCustomizationSaveFileRpc(scope string, workbenchId string, kind string, skillName string, content string) (string, int64, *util.HttpError) {
+	_, _, _, byScope := app.playgroundCustomizationScopeMap(workbenchId)
+	root, ok := byScope[scope]
+	if !ok {
+		return "", 0, util.UserHttpError("Unknown scope %q", scope)
 	}
-	if len(content) > maxBytes {
-		return "", 0, fmt.Errorf("file exceeds maximum size of %d bytes", maxBytes)
+	if root.Locked {
+		return "", 0, util.HttpErr(http.StatusPaymentRequired, "Storage drive is locked")
 	}
 	if kind == "skill" {
-		if _, _, valid := agentloop.AgentParseSkillMarkdown(content, strings.ToLower(strings.TrimSpace(skillName))); !valid {
-			return "", 0, fmt.Errorf("SKILL.md must include YAML frontmatter with a valid description")
+		parsedName, _, _, _, valid := playgroundParseSkillMarkdown(content)
+		if !valid {
+			return "", 0, util.UserHttpError("SKILL.md must start with YAML frontmatter containing valid name and description")
+		}
+		if strings.TrimSpace(skillName) == "" {
+			skillName = parsedName
+		} else if parsedName != strings.TrimSpace(skillName) {
+			return "", 0, util.UserHttpError("Frontmatter name %q must match skill name %q", parsedName, skillName)
 		}
 	}
-
-	_, _, roots := app.playgroundCustomizationRoots(workbenchId)
-	filePath, parentDir, ucloudPath, _, err := playgroundCustomizationResolveTarget(roots, scope, kind, skillName, true)
+	internalPath, uPath, maxBytes, err := playgroundCustomizationResolveTarget(root, kind, skillName)
 	if err != nil {
 		return "", 0, err
 	}
-	if createErr := filesystem.DoCreateFolder(parentDir); createErr != nil {
-		return "", 0, fmt.Errorf("failed to create directory: %w", createErr)
+	if int64(len(content)) > maxBytes {
+		return "", 0, util.UserHttpError("File exceeds maximum size of %d bytes", maxBytes)
 	}
-	dirInfo, dirStatErr := filesystem.Stat(parentDir)
-	if dirStatErr != nil || dirInfo == nil || !dirInfo.IsDir() {
-		return "", 0, fmt.Errorf("target directory is invalid")
+	if writeErr := filesystem.WriteFileAtomic(internalPath, []byte(content), 0o660); writeErr != nil {
+		return "", 0, writeErr
 	}
-	if existingInfo, statErr := filesystem.Stat(filePath); statErr == nil && existingInfo != nil {
-		if !existingInfo.Mode().IsRegular() {
-			return "", 0, fmt.Errorf("target path is not a regular file")
-		}
-	} else if statErr != nil {
-		if names, listErr := filesystem.ListDirNames(parentDir); listErr == nil && slices.Contains(names, filepath.Base(filePath)) {
-			return "", 0, fmt.Errorf("target path cannot be written safely")
-		}
-	}
-
-	data := []byte(content)
-	if writeErr := filesystem.WriteFileAtomic(filePath, data, 0660); writeErr != nil {
-		return "", 0, fmt.Errorf("failed to save file: %w", writeErr)
-	}
-
-	playgroundInstructionsCacheMu.Lock()
-	delete(playgroundFileCache, filePath)
-	delete(playgroundSkillParseCache, filePath)
-	playgroundInstructionsCacheMu.Unlock()
-
-	return ucloudPath, int64(len(data)), nil
+	playgroundFileCacheMu.Lock()
+	delete(playgroundFileCache, internalPath)
+	playgroundFileCacheMu.Unlock()
+	return uPath, int64(len(content)), nil
 }
 
-func (app *InferencePlaygroundApp) playgroundCustomizationEnsureSkillsDirRpc(
-	scope string,
-	workbenchId string,
-) (string, error) {
-	scope = strings.ToLower(strings.TrimSpace(scope))
-	_, _, roots := app.playgroundCustomizationRoots(workbenchId)
-	root, ok := roots[scope]
+func (app *InferencePlaygroundApp) playgroundCustomizationEnsureSkillsDirRpc(scope string, workbenchId string) (string, *util.HttpError) {
+	_, _, _, byScope := app.playgroundCustomizationScopeMap(workbenchId)
+	root, ok := byScope[scope]
 	if !ok || !root.Available {
-		return "", fmt.Errorf("scope %q is not available", scope)
+		return "", util.UserHttpError("Customization scope %q is not available", scope)
 	}
 	if root.Locked {
-		return "", fmt.Errorf("storage for %s is locked", root.Label)
+		return "", util.HttpErr(http.StatusPaymentRequired, "Storage drive is locked")
 	}
-	relSkillsDir := "skills"
-	if scope == "workbench" {
-		relSkillsDir = ".agents/skills"
+	targetDir := filepath.Join(root.InternalRoot, ".agents", "skills")
+	if createErr := filesystem.DoCreateFolder(targetDir); createErr != nil {
+		return "", util.UserHttpError("%s", fmt.Sprintf("Failed to create skills directory: %s", createErr.Why))
 	}
-	dir := filepath.Join(root.InternalRoot, filepath.FromSlash(relSkillsDir))
-	if createErr := filesystem.DoCreateFolder(dir); createErr != nil {
-		return "", fmt.Errorf("failed to create directory: %w", createErr.Why)
-	}
-	return playgroundCustomizationJoinUCloud(root.UCloudRoot, relSkillsDir), nil
+	return playgroundCustomizationJoinUCloud(root.UCloudRoot, ".agents", "skills"), nil
 }
 
-func (app *InferencePlaygroundApp) playgroundCustomizationDeleteFileRpc(
-	scope string,
-	workbenchId string,
-	kind string,
-	skillName string,
-) error {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	_, _, roots := app.playgroundCustomizationRoots(workbenchId)
-	filePath, parentDir, _, _, err := playgroundCustomizationResolveTarget(roots, scope, kind, skillName, true)
+func (app *InferencePlaygroundApp) playgroundCustomizationDeleteFileRpc(scope string, workbenchId string, kind string, skillName string) *util.HttpError {
+	_, _, _, byScope := app.playgroundCustomizationScopeMap(workbenchId)
+	root, ok := byScope[scope]
+	if !ok {
+		return util.UserHttpError("Unknown scope %q", scope)
+	}
+	if root.Locked {
+		return util.HttpErr(http.StatusPaymentRequired, "Storage drive is locked")
+	}
+	internalPath, _, _, err := playgroundCustomizationResolveTarget(root, kind, skillName)
 	if err != nil {
 		return err
 	}
-
-	target := filePath
+	deleteTarget := internalPath
 	if kind == "skill" {
-		target = parentDir
+		deleteTarget = filepath.Dir(internalPath)
 	}
-
-	info, statErr := filesystem.Stat(target)
-	if statErr != nil || info == nil {
-		return fmt.Errorf("nothing to delete for this %s", kind)
+	if delErr := filesystem.DoDeleteFile(deleteTarget); delErr != nil {
+		return delErr
 	}
-
-	if kind == "skill" {
-		if !info.IsDir() {
-			return fmt.Errorf("skill path is not a directory")
-		}
-		if removeErr := os.RemoveAll(target); removeErr != nil {
-			return fmt.Errorf("failed to delete skill: %w", removeErr)
-		}
-	} else {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("target path is not a regular file")
-		}
-		if removeErr := os.Remove(target); removeErr != nil {
-			return fmt.Errorf("failed to delete file: %w", removeErr)
-		}
-	}
-
-	playgroundInstructionsCacheMu.Lock()
-	prefix := target + string(filepath.Separator)
-	for key := range playgroundFileCache {
-		if key == target || strings.HasPrefix(key, prefix) {
-			delete(playgroundFileCache, key)
-		}
-	}
-	for key := range playgroundSkillParseCache {
-		if key == target || strings.HasPrefix(key, prefix) {
-			delete(playgroundSkillParseCache, key)
-		}
-	}
-	playgroundInstructionsCacheMu.Unlock()
-
+	playgroundFileCacheMu.Lock()
+	delete(playgroundFileCache, internalPath)
+	playgroundFileCacheMu.Unlock()
 	return nil
 }

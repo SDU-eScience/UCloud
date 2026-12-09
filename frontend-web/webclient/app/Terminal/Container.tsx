@@ -2,7 +2,6 @@ import * as React from "react";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate} from "react-router-dom";
 import {useDispatch} from "react-redux";
-import {Dispatch} from "@reduxjs/toolkit";
 import {
     terminalClose,
     terminalCloseTab,
@@ -69,10 +68,9 @@ import {
 } from "@/Terminal/Themes";
 import {createTabCloseOperations, startPointerDrag} from "@/Terminal/Shared";
 import {
-    filterInitialCommandOutput,
-    maybeSendInitialCommand,
+    paneDataInitialCommand,
     PaneInitialCommandState,
-    paneInitialCommandState,
+    paneReadyInitialCommand,
 } from "@/Terminal/InitialCommand";
 import {TerminalSettingsModal} from "@/Terminal/SettingsModal";
 import {TerminalFoldersModal} from "@/Terminal/TerminalFoldersModal";
@@ -746,11 +744,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                             v2HandlesRef.current.get(event.paneId)?.reset();
                         }
                         conn.offset = event.baseOffset;
-                        const pane = findV2Pane(event.paneId);
-                        if (conn.initialCmd === undefined) conn.initialCmd = pane ? paneInitialCommandState(pane) : null;
-                        if (pane) {
-                            maybeSendInitialCommand(pane, conn, event.baseOffset, data => client.sendData(event.paneId, data));
-                        }
+                        paneReadyInitialCommand(findV2Pane(event.paneId), conn, event.baseOffset, data => client.sendData(event.paneId, data));
                         const handle = v2HandlesRef.current.get(event.paneId);
                         if (event.resetRequired && conn.hadData) handle?.reset();
                         setV2RuntimeByPane(prev => ({
@@ -766,10 +760,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                         const conn = getV2PaneConn(paneId);
                         conn.offset += data.byteLength;
                         conn.hadData = true;
-                        if (conn.initialCmd != null) {
-                            data = filterInitialCommandOutput(conn.initialCmd, data);
-                            if (!conn.initialCmd.suppressing) conn.initialCmd = null;
-                        }
+                        data = paneDataInitialCommand(conn, data);
                         const handle = v2HandlesRef.current.get(paneId);
                         if (!handle || data.length === 0) return;
                         if (isReplay) handle.writeReplay(data);

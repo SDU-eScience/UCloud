@@ -6,68 +6,82 @@ import {shortUUID} from "@/UtilityFunctions";
 
 export function SwitcherRoot({
     rootRef,
-    variant = "default",
     className = "",
     children,
 }: {
     rootRef?: React.Ref<HTMLDivElement>;
-    variant?: "default" | "block";
     className?: string;
     children: React.ReactNode;
 }): React.ReactNode {
-    return <div ref={rootRef} className={`${SwitcherClass}${className ? ` ${className}` : ""}`} data-variant={variant}>
+    return <div ref={rootRef} className={`${SwitcherClass}${className ? ` ${className}` : ""}`}>
         {children}
     </div>;
+}
+
+export function useMenuDismissal({open, rootRef, menuRef, onClose, onEscape, escape = "any"}: {
+    open: boolean;
+    rootRef: React.RefObject<HTMLElement | null>;
+    menuRef?: React.RefObject<HTMLElement | null>;
+    onClose: () => void;
+    onEscape?: () => void;
+    escape?: "any" | "outside-root";
+}): void {
+    React.useEffect(() => {
+        if (!open) return;
+        const onPointerDown = (e: MouseEvent) => {
+            const target = e.target as Node;
+            if (rootRef.current?.contains(target) || menuRef?.current?.contains(target)) return;
+            onClose();
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key !== "Escape") return;
+            if (escape === "outside-root" && rootRef.current?.contains(e.target as Node)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            (onEscape ?? onClose)();
+        };
+        window.addEventListener("mousedown", onPointerDown);
+        window.addEventListener("keydown", onKeyDown, true);
+        return () => {
+            window.removeEventListener("mousedown", onPointerDown);
+            window.removeEventListener("keydown", onKeyDown, true);
+        };
+    }, [escape, menuRef, onClose, onEscape, open, rootRef]);
 }
 
 export function SwitcherTrigger({
     open,
     onClick,
-    onKeyDown,
     tooltip,
     title,
     jobId,
     time,
     timeExpiring = false,
-    statusColor,
-    leading,
-    disabled = false,
-    ariaLabel,
 }: {
     open: boolean;
     onClick: () => void;
-    onKeyDown?: React.KeyboardEventHandler<HTMLButtonElement>;
     tooltip?: string;
     title: React.ReactNode;
     jobId?: string;
     time?: React.ReactNode;
     timeExpiring?: boolean;
-    statusColor?: string;
-    leading?: React.ReactNode;
-    disabled?: boolean;
-    ariaLabel?: string;
 }): React.ReactNode {
-    return <TooltipV2 tooltip={tooltip} disabled={open || disabled}>
+    return <TooltipV2 tooltip={tooltip} disabled={open}>
         <button
             type="button"
             className="switcher-trigger"
             data-open={open}
             data-expiring={timeExpiring || undefined}
-            disabled={disabled}
             onClick={onClick}
             onKeyDown={event => {
-                if (!open && !disabled && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
+                if (!open && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
                     event.preventDefault();
                     onClick();
                 }
-                onKeyDown?.(event);
             }}
             aria-expanded={open}
             aria-haspopup="menu"
-            aria-label={ariaLabel}
         >
-            {statusColor ? <span className="switcher-status" style={{background: statusColor}}/> : null}
-            {leading ? <span className="switcher-leading">{leading}</span> : null}
             <div className="switcher-title">
                 <span>{title}</span>
                 {jobId ? <span className="switcher-job-id"> #{shortUUID(jobId)}</span> : null}
@@ -114,86 +128,56 @@ export function SwitcherItem({
     label,
     meta,
     chevron,
-    trailing,
     danger = false,
-    active = false,
-    current = false,
     disabled = false,
     title,
     href,
     target,
     rel,
-    role = "menuitem",
-    ariaChecked,
     ariaExpanded,
-    ariaHasPopup,
     onClick,
-    onMouseEnter,
-    itemRef,
 }: {
     icon?: IconName;
     label: React.ReactNode;
     meta?: React.ReactNode;
     chevron?: React.ReactNode;
-    trailing?: React.ReactNode;
     danger?: boolean;
-    active?: boolean;
-    current?: boolean;
     disabled?: boolean;
     title?: string;
     href?: string;
     target?: string;
     rel?: string;
-    role?: string;
-    ariaChecked?: boolean;
     ariaExpanded?: boolean;
-    ariaHasPopup?: React.AriaAttributes["aria-haspopup"];
     onClick?: () => void;
-    onMouseEnter?: () => void;
-    itemRef?: React.Ref<HTMLElement | null>;
 }): React.ReactNode {
-    const className = `menu-item${danger ? " danger" : ""}${current ? " session-item" : ""}`;
+    const className = `menu-item${danger ? " danger" : ""}`;
     const content = <>
         {icon ? <span className="menu-item-icon"><Icon name={icon} size={14}/></span> : null}
         <span className="menu-item-label">{label}</span>
         {meta !== undefined ? <span className="menu-item-meta">{meta}</span> : null}
-        {trailing}
         {chevron ? <span className="menu-item-chevron">{chevron}</span> : null}
     </>;
     if (href !== undefined) {
         return <a
-            ref={itemRef as React.Ref<HTMLAnchorElement>}
-            role={role}
             className={className}
-            data-active={active || undefined}
-            data-current={current || undefined}
             href={href}
             target={target}
             rel={rel}
             title={title}
-            aria-checked={ariaChecked}
             aria-expanded={ariaExpanded}
-            aria-haspopup={ariaHasPopup}
             onClick={onClick}
-            onMouseEnter={onMouseEnter}
         >
             {content}
         </a>;
     }
     return <button
-        ref={itemRef as React.Ref<HTMLButtonElement>}
         type="button"
-        role={role}
+        role="menuitem"
         className={className}
-        data-active={active || undefined}
-        data-current={current || undefined}
         disabled={disabled}
         title={title}
-        aria-checked={ariaChecked}
         aria-expanded={ariaExpanded}
-        aria-haspopup={ariaHasPopup}
         onClick={onClick}
-        onMouseEnter={onMouseEnter}
     >
         {content}
     </button>;
@@ -632,7 +616,7 @@ export const SwitcherClass = injectStyle("switcher", k => `
     ${k} .inline-rename-input:focus {
         border-color: var(--menu-accent);
     }
-    ${k} .shutdown-confirm {
+    ${k} .menu-confirm {
         padding: 6px 8px;
         display: flex;
         flex-direction: column;
@@ -696,27 +680,6 @@ export const SwitcherClass = injectStyle("switcher", k => `
         ${k} .switcher-submenu::before {
             display: none;
         }
-    }
-    ${k}[data-variant="block"] .switcher-trigger {
-        min-width: 0;
-        max-width: none;
-        width: 100%;
-    }
-    ${k}[data-variant="block"] .switcher-menu {
-        width: 100%;
-    }
-    ${k} .switcher-status {
-        flex: none;
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-    }
-    ${k} .switcher-leading {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--ws-fg-secondary, var(--textSecondary));
     }
     ${k} .menu-item:hover:not(:disabled) {
         background: var(--menu-hover);

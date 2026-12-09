@@ -4,13 +4,13 @@ import Icon from "@/ui-components/Icon";
 import {TooltipV2} from "@/ui-components/Tooltip";
 import Warning from "@/ui-components/Warning";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
-import {SwitcherMenu, SwitcherRoot, SwitcherTrigger} from "@/ui-components/Switcher";
+import {SwitcherMenu, SwitcherRoot, SwitcherTrigger, useMenuDismissal} from "@/ui-components/Switcher";
 import Button from "@/ui-components/Button";
 import {TerminalSessionDetail, TerminalSessionSummary} from "@/UCloud/TerminalSessionsApi";
 import JobsApi, {ComputeSupport, Job} from "@/UCloud/JobsApi";
 import * as AppStore from "@/Applications/AppStoreApi";
 import {callAPI} from "@/Authentication/DataHook";
-import {bulkRequestOf, shortUUID} from "@/UtilityFunctions";
+import {bulkRequestOf, formatTimeLeft, shortUUID} from "@/UtilityFunctions";
 import {sendFailureNotification} from "@/Notifications";
 import AppRoutes from "@/Routes";
 import {SafeLogo} from "@/Applications/AppToolLogo";
@@ -90,27 +90,6 @@ function jobSupportsExtension(job: Job | undefined): boolean {
     if (backend === "VIRTUAL_MACHINE") return support.virtualMachine?.timeExtension === true;
     if (backend === "NATIVE") return support.native?.timeExtension === true;
     return false;
-}
-
-function formatTimeLeft(ms: number, detailed = false): string {
-    if (ms <= 0) return detailed ? "0m 0s" : "Expired";
-    const totalSeconds = Math.floor(ms / 1000);
-    const totalMinutes = Math.floor(totalSeconds / 60);
-    const totalHours = Math.floor(totalMinutes / 60);
-    const remMinutes = totalMinutes % 60;
-    const remSeconds = totalSeconds % 60;
-    if (!detailed) {
-        const days = Math.floor(totalHours / 24);
-        if (days > 0) {
-            const remHours = totalHours % 24;
-            return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
-        }
-        if (totalHours > 0) return remMinutes > 0 ? `${totalHours}h ${remMinutes}m` : `${totalHours}h`;
-        if (totalMinutes >= 10) return `${totalMinutes}m`;
-    } else if (totalHours > 0) {
-        return `${totalHours}h ${remMinutes}m`;
-    }
-    return totalMinutes > 0 ? `${totalMinutes}m ${remSeconds}s` : `${remSeconds}s`;
 }
 
 function MenuFilterInput({
@@ -383,22 +362,9 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
             : 0;
         setActiveIndex(initialIdx >= 0 ? initialIdx : 0);
         window.requestAnimationFrame(() => searchRef.current?.focus());
-
-        const onPointerDown = (e: MouseEvent) => { if (!rootRef.current?.contains(e.target as Node)) onOpenChange(false); };
-        const onWindowKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && !rootRef.current?.contains(e.target as Node)) {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenChange(false);
-            }
-        };
-        window.addEventListener("mousedown", onPointerDown);
-        window.addEventListener("keydown", onWindowKeyDown, true);
-        return () => {
-            window.removeEventListener("mousedown", onPointerDown);
-            window.removeEventListener("keydown", onWindowKeyDown, true);
-        };
     }, [open]);
+
+    useMenuDismissal({open, rootRef, onClose: () => onOpenChange(false), escape: "outside-root"});
 
     useEffect(() => {
         if (!open) return;
@@ -819,7 +785,7 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
 
                 <div className="menu-divider" role="separator" />
                 <div className="menu-section">
-                    {confirmShutdown ? <div className="shutdown-confirm">
+                    {confirmShutdown ? <div className="menu-confirm">
                         <div className="shutdown-text">Shut down &ldquo;{activeSession.title}&rdquo; and terminate all shells?</div>
                         <div className="confirm-buttons">
                             <Button

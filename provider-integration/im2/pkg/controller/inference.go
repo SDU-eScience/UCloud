@@ -42,11 +42,19 @@ type inferencePlaygroundImageLink struct {
 	Kind      string
 }
 
+type inferencePlaygroundImageLinkKey struct {
+	Owner orcapi.ResourceOwner
+	Path  string
+	Kind  string
+}
+
 var inferencePlaygroundImageLinks = struct {
 	sync.Mutex
-	Links map[string]inferencePlaygroundImageLink
+	Links   map[string]inferencePlaygroundImageLink
+	ByAsset map[inferencePlaygroundImageLinkKey]string
 }{
-	Links: map[string]inferencePlaygroundImageLink{},
+	Links:   map[string]inferencePlaygroundImageLink{},
+	ByAsset: map[inferencePlaygroundImageLinkKey]string{},
 }
 
 func InferencePlaygroundImageURL(owner orcapi.ResourceOwner, path string) string {
@@ -69,15 +77,17 @@ func inferencePlaygroundAssetURL(owner orcapi.ResourceOwner, path string, kind s
 		ttl = time.Hour
 		reuseMargin = 5 * time.Minute
 	}
+	assetKey := inferencePlaygroundImageLinkKey{Owner: owner, Path: path, Kind: kind}
 	token := ""
 	inferencePlaygroundImageLinks.Lock()
-	for key, link := range inferencePlaygroundImageLinks.Links {
-		if now.After(link.ExpiresAt) {
-			delete(inferencePlaygroundImageLinks.Links, key)
-			continue
-		}
-		if token == "" && link.Owner == owner && link.Path == path && link.Kind == kind && link.ExpiresAt.Sub(now) > reuseMargin {
-			token = key
+	if existingToken, ok := inferencePlaygroundImageLinks.ByAsset[assetKey]; ok {
+		if link, exists := inferencePlaygroundImageLinks.Links[existingToken]; exists && link.ExpiresAt.Sub(now) > reuseMargin {
+			token = existingToken
+		} else {
+			delete(inferencePlaygroundImageLinks.ByAsset, assetKey)
+			if exists && now.After(link.ExpiresAt) {
+				delete(inferencePlaygroundImageLinks.Links, existingToken)
+			}
 		}
 	}
 	if token == "" {
@@ -85,10 +95,26 @@ func inferencePlaygroundAssetURL(owner orcapi.ResourceOwner, path string, kind s
 		inferencePlaygroundImageLinks.Links[token] = inferencePlaygroundImageLink{
 			Owner: owner, Path: path, Kind: kind, ExpiresAt: now.Add(ttl),
 		}
+		inferencePlaygroundImageLinks.ByAsset[assetKey] = token
 	}
 	inferencePlaygroundImageLinks.Unlock()
 	return fmt.Sprintf("%s/ucloud/%s/inference/playground/%s?token=%s",
 		cfg.Provider.Hosts.SelfPublic.ToURL(), cfg.Provider.Id, kind, url.QueryEscape(token))
+}
+
+func inferencePlaygroundAssetLinkSweep() {
+	now := time.Now()
+	inferencePlaygroundImageLinks.Lock()
+	for key, link := range inferencePlaygroundImageLinks.Links {
+		if now.After(link.ExpiresAt) {
+			delete(inferencePlaygroundImageLinks.Links, key)
+			assetKey := inferencePlaygroundImageLinkKey{Owner: link.Owner, Path: link.Path, Kind: link.Kind}
+			if inferencePlaygroundImageLinks.ByAsset[assetKey] == key {
+				delete(inferencePlaygroundImageLinks.ByAsset, assetKey)
+			}
+		}
+	}
+	inferencePlaygroundImageLinks.Unlock()
 }
 
 func inferencePlaygroundServeImage(w http.ResponseWriter, r *http.Request) {
@@ -189,14 +215,21 @@ func initInference() {
 		Mux.HandleFunc(providerPath+"/videos", inferencePlaygroundServeVideo)
 		upgrader := ws.Upgrader{
 			EnableCompression: true,
-			CheckOrigin:       func(r *http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				origin := strings.TrimSpace(r.Header.Get("Origin"))
+				if origin == "" {
+					return true
+				}
+				return origin == cfg.Provider.Hosts.UCloudPublic.ToURL() || origin == cfg.Provider.Hosts.SelfPublic.ToURL()
+			},
 		}
 
 		go func() {
-			ticker := time.NewTicker(time.Hour)
+			ticker := time.NewTicker(10 * time.Minute)
 			defer ticker.Stop()
 			for range ticker.C {
 				inferencePlaygroundSessionSweep()
+				inferencePlaygroundAssetLinkSweep()
 			}
 		}()
 
@@ -208,6 +241,7 @@ func initInference() {
 				return
 			}
 			defer util.SilentClose(conn)
+			conn.SetReadLimit(16 * 1024)
 
 			handler := InferencePlaygroundWsHandler
 			if handler == nil {

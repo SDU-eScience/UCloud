@@ -1,52 +1,432 @@
-import {BinaryReader} from "@/Utilities/BinaryCodec";
-import {
-    decodePlaygroundApproval,
-    decodePlaygroundCompaction,
-    decodePlaygroundFrame,
-    decodePlaygroundHelloAck,
-    decodePlaygroundInternetPermission,
-    decodePlaygroundMessage,
-    decodePlaygroundMessagePart,
-    decodePlaygroundTask,
-    decodePlaygroundThreadDetail,
-    decodePlaygroundThreadSummary,
-    decodePlaygroundUsage,
-    decodePlaygroundWorkbench,
-    decodePlaygroundWorkspaceStatus,
-    encodePlaygroundApprovalRespond,
-    encodePlaygroundFrame,
-    encodePlaygroundHello,
-    encodePlaygroundThreadSend,
-    encodePlaygroundWorkbenchSave,
-    PlaygroundApprovalDecisionPayload,
-    PlaygroundChatMessage,
-    PlaygroundCompactionRecord,
-    PlaygroundCustomizationKind,
-    PlaygroundCustomizationOverview,
-    PlaygroundCustomizationReadResult,
-    PlaygroundCustomizationSaveResult,
-    PlaygroundCustomizationScope,
-    PlaygroundHelloAck,
-    PlaygroundInternetPermission,
-    PlaygroundMessagePart,
-    PlaygroundOp,
-    PlaygroundPendingApproval,
-    PlaygroundSendAttachment,
-    PlaygroundTask,
-    PlaygroundThreadDetail,
-    PlaygroundThreadSummary,
-    PlaygroundTokenUsage,
-    PlaygroundWorkbench,
-    PlaygroundWorkbenchSavePayload,
-    PlaygroundWorkspaceInterface,
-    PlaygroundWorkspaceStatus,
-} from "./PlaygroundWire";
+import {BinaryReader, BinaryWriter} from "@/Utilities/BinaryCodec";
+import {InferenceCapability, InferenceModelOption} from "./api";
+
+const PLAYGROUND_WIRE_VERSION = 8;
+const PLAYGROUND_WIRE_HEADER_BYTES = 9;
+const PING_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 10_000;
+const HANDSHAKE_TIMEOUT_MS = 15_000;
+const RPC_TIMEOUT_MS = 120_000;
+
+const wireEncoder = new TextEncoder();
+const wireDecoder = new TextDecoder();
+
+const enum PlaygroundOp {
+    Hello = 0x01,
+    ThreadOpen = 0x10,
+    ThreadCreate = 0x11,
+    ThreadRename = 0x12,
+    ThreadDelete = 0x13,
+    ThreadSend = 0x14,
+    ThreadStop = 0x15,
+    ThreadRegenerate = 0x16,
+    ThreadTranscribeAttachment = 0x17,
+    ApprovalRespond = 0x18,
+    InternetRespond = 0x19,
+    WorkspaceAttach = 0x1A,
+    WorkspaceRefresh = 0x1C,
+    TaskStop = 0x1D,
+    TasksRefresh = 0x1E,
+
+    RpcAttachmentCreate = 0x30,
+    RpcAttachmentChunk = 0x31,
+    RpcAttachmentDelete = 0x32,
+    RpcAttachmentConvert = 0x33,
+    RpcWorkspaceSuggestFolder = 0x34,
+    RpcWorkbenchSave = 0x36,
+    RpcWorkbenchDelete = 0x37,
+    RpcWorkbenchGetInitScript = 0x38,
+    RpcWorkbenchUpdateInitScript = 0x39,
+    RpcWorkspaceExposePort = 0x3A,
+    RpcWorkspaceClosePort = 0x3B,
+    RpcCustomizationList = 0x3C,
+    RpcCustomizationReadFile = 0x3D,
+    RpcCustomizationSaveFile = 0x3E,
+    RpcCustomizationDeleteFile = 0x3F,
+    RpcCustomizationEnsureSkillsDir = 0x40,
+
+    HelloAck = 0x81,
+    AuthError = 0x82,
+    RpcOk = 0x83,
+    RpcErr = 0x84,
+    TextDelta = 0x90,
+    ReasoningDelta = 0x91,
+    ThreadOpened = 0x92,
+    ThreadSummary = 0x93,
+    ThreadRemoved = 0x94,
+    MessageAppend = 0x95,
+    MessagePart = 0x96,
+    MessageFinish = 0x97,
+    MessagesTruncate = 0x98,
+    UsageUpdate = 0x99,
+    CompactionStatus = 0x9A,
+    CompactionAdded = 0x9B,
+    WorkspaceStatus = 0x9C,
+    ApprovalUpdate = 0x9D,
+    InternetUpdate = 0x9E,
+    WorkbenchUpsert = 0x9F,
+    WorkbenchRemoved = 0xA0,
+    ThreadNotice = 0xA1,
+    ThreadLoading = 0xA2,
+    TasksUpdate = 0xA3,
+
+    Ping = 0xFE,
+    Pong = 0xFF,
+}
+
+export interface PlaygroundModelSummary {
+    name: string;
+    title: string;
+    capabilities: InferenceCapability[];
+    defaultFor: InferenceCapability[];
+    reasoningEfforts: InferenceModelOption[];
+    defaultReasoningEffort: string;
+    contextWindow: number;
+    disableTools: boolean;
+}
+
+export interface PlaygroundCatalog {
+    hash: string;
+    providerId: string;
+    imageGenerationModel: string;
+    imageEditModel: string;
+    transcriptionModel: string;
+    models: PlaygroundModelSummary[];
+}
+
+export interface PlaygroundTokenUsage {
+    input: number;
+    cachedInput: number;
+    output: number;
+    reported: number;
+}
+
+export interface PlaygroundWorkbench {
+    id: string;
+    name: string;
+    folderPath: string;
+    providerId: string;
+    appName: string;
+    appVersion: string;
+    minCpu: number;
+    minMemoryGb: number;
+    timeAllocationHours: number;
+    initScriptPath: string;
+    jobId: string;
+    createdAt: number;
+    updatedAt: number;
+    jobState: string;
+    jobExpiresAtMs: number;
+    internetAccess: "enabled" | "disabled";
+    internetAccessRequested: boolean;
+    allowExposePorts: boolean;
+}
+
+export interface PlaygroundThreadSummary {
+    id: string;
+    title: string;
+    updatedAt: number;
+    workbenchId: string;
+    workspaceJobId: string;
+    runState: string;
+    loading: boolean;
+    hasPendingApproval: boolean;
+}
+
+export type PlaygroundMessagePartKind =
+    | "text"
+    | "thinking"
+    | "image"
+    | "video"
+    | "audio"
+    | "attachment"
+    | "tool"
+    | "transcript"
+    | "workspace_file"
+    | "workspace_interface"
+    | "compaction";
+
+export interface PlaygroundMessagePart {
+    kind: PlaygroundMessagePartKind;
+    text: string;
+    summary: string;
+    body: string;
+    open: boolean;
+    fileName: string;
+    url: string;
+    toolName: string;
+    status: string;
+    imageId: string;
+    imagePath: string;
+    modelName: string;
+    prompt: string;
+    revisedPrompt: string;
+    fileId: string;
+    filePath: string;
+    transcriptPath: string;
+    transcriptUrl: string;
+    transcriptionFormat: string;
+    audioMilliseconds: number;
+    workspacePath: string;
+    workspaceContainerPath: string;
+    workspaceMimeType: string;
+    interfaceName: string;
+    interfaceJobId: string;
+    interfacePort: number;
+    interfaceTls: boolean;
+    interfacePath: string;
+}
+
+export interface PlaygroundChatMessage {
+    role: string;
+    content: string;
+    synthetic: boolean;
+    reasoning: string;
+    parts: PlaygroundMessagePart[];
+    generatedAt: number;
+    modelName: string;
+    startedAt: number;
+    firstTokenAt: number;
+    finishedAt: number;
+    outputTokens: number;
+    generationMs: number;
+    messageIndex: number;
+    directImage: boolean;
+    directTranscription: boolean;
+}
+
+export interface PlaygroundCompactionRecord {
+    cutMessageIndex: number;
+    summary: string;
+    trigger: string;
+    createdAt: string;
+    tokensBefore: number;
+    tokensAfter: number;
+    usedPrecompaction: boolean;
+}
+
+export interface PlaygroundWorkspaceMount {
+    path: string;
+    mountPath: string;
+    readOnly: boolean;
+}
+
+export interface PlaygroundWorkspaceInterface {
+    name: string;
+    port: number;
+    tls: boolean;
+    hostname: string;
+}
+
+export interface PlaygroundWorkspaceStatus {
+    attached: boolean;
+    workbenchId: string;
+    workbenchName: string;
+    jobId: string;
+    jobName: string;
+    appName: string;
+    providerId: string;
+    state: string;
+    cpu: number;
+    memoryGb: number;
+    gpu: number;
+    timeRemainingSeconds: number;
+    dynamicFolderMounts: boolean;
+    folderPath: string;
+    mounts: PlaygroundWorkspaceMount[];
+    interfaces: PlaygroundWorkspaceInterface[];
+    error: string;
+}
+
+export interface PlaygroundQuestionOption {
+    label: string;
+    description: string;
+}
+
+export interface PlaygroundQuestionItem {
+    header: string;
+    question: string;
+    options: PlaygroundQuestionOption[];
+    multiple: boolean;
+    custom: boolean;
+}
+
+export interface PlaygroundQuestionAnswer {
+    question: string;
+    answers: string[];
+}
+
+export interface PlaygroundPendingApproval {
+    active: boolean;
+    kind: string;
+    threadId: string;
+    toolCallId: string;
+    title: string;
+    reason: string;
+    url: string;
+    workbenchId: string;
+    suggestedName: string;
+    suggestedDurationMinutes: number;
+    suggestedFoldersHint: string;
+    suggestedFolderName: string;
+    minCpu: number;
+    minMemoryGb: number;
+    currentInitScript: string;
+    suggestedInitScript: string;
+    restartWorkbench: boolean;
+    folderHint: string;
+    suggestedPath: string;
+    suggestedExtendMinutes: number;
+    exposePortName: string;
+    exposePort: number;
+    exposePortTls: boolean;
+    exposePortPath: string;
+    questions: PlaygroundQuestionItem[];
+}
+
+export interface PlaygroundInternetPermission {
+    active: boolean;
+    threadId: string;
+    url: string;
+    reason: string;
+}
+
+export interface PlaygroundTask {
+    id: string;
+    kind: "subagent" | "process" | string;
+    title: string;
+    status: string;
+    subtitle: string;
+    startedAt: number;
+    finishedAt: number;
+    exitCode: number;
+    subagentId: string;
+    pendingApproval: boolean;
+}
+
+export interface PlaygroundThreadDetail {
+    id: string;
+    title: string;
+    revision: number;
+    updatedAt: number;
+    workbenchId: string;
+    modelId: string;
+    runState: string;
+    loading: boolean;
+    sessionUsage: PlaygroundTokenUsage;
+    lastQuery: PlaygroundTokenUsage;
+    messages: PlaygroundChatMessage[];
+    compactions: PlaygroundCompactionRecord[];
+    compacting: boolean;
+    compactionStatus: string;
+    workspace: PlaygroundWorkspaceStatus;
+    pendingApproval: PlaygroundPendingApproval | null;
+    internetPermission: PlaygroundInternetPermission | null;
+    parentThreadId: string;
+    subagentMode: string;
+    subagentStatus: string;
+    tasks: PlaygroundTask[];
+}
+
+export interface PlaygroundHelloAck {
+    hubEpoch: string;
+    currentSeq: number;
+    replayed: boolean;
+    catalog: PlaygroundCatalog | null;
+    workbenches: PlaygroundWorkbench[];
+    threadSummaries: PlaygroundThreadSummary[];
+    activeThread: PlaygroundThreadDetail | null;
+    loadingThreadIds: string[];
+}
+
+export interface PlaygroundSendAttachment {
+    kind: string;
+    attachmentId: string;
+    fileName: string;
+    url: string;
+    text: string;
+}
+
+export interface PlaygroundApprovalDecisionPayload {
+    threadId: string;
+    toolCallId: string;
+    kind: string;
+    approved: boolean;
+    alwaysAllow?: boolean;
+    workbenchId?: string;
+    jobId?: string;
+    providerId?: string;
+    mountPath?: string;
+    folderPath?: string;
+    initScript?: string;
+    initScriptPath?: string;
+    extendedByMins?: number;
+    answers?: PlaygroundQuestionAnswer[];
+    error?: string;
+}
+
+export interface PlaygroundWorkbenchSavePayload {
+    id: string;
+    threadId: string;
+    name: string;
+    folderPath: string;
+    providerId: string;
+    appName: string;
+    appVersion: string;
+    minCpu: number;
+    minMemoryGb: number;
+    timeAllocationHours: number;
+    initScript: string;
+    internetAccess: "enabled" | "disabled";
+    allowExposePorts?: boolean;
+}
+
+export type PlaygroundCustomizationScope = "workbench" | "session" | "personal";
+export type PlaygroundCustomizationKind = "instruction" | "skill";
+
+export interface PlaygroundInstructionScopeInfo {
+    scope: PlaygroundCustomizationScope;
+    label: string;
+    available: boolean;
+    exists: boolean;
+    filename: string;
+    ucloudPath: string;
+}
+
+export interface PlaygroundSkillInfo {
+    name: string;
+    description: string;
+    scope: PlaygroundCustomizationScope;
+    scopeLabel: string;
+    ucloudPath: string;
+    dirUcloudPath: string;
+    overriddenBy: string;
+}
+
+export interface PlaygroundCustomizationOverview {
+    totalBytes: number;
+    maxTotalBytes: number;
+    instructions: PlaygroundInstructionScopeInfo[];
+    skills: PlaygroundSkillInfo[];
+}
+
+export interface PlaygroundCustomizationReadResult {
+    exists: boolean;
+    content: string;
+    ucloudPath: string;
+    filename: string;
+}
+
+export interface PlaygroundCustomizationSaveResult {
+    ucloudPath: string;
+    bytes: number;
+}
 
 export interface PlaygroundClientSyncState {
-    hubEpoch: bigint;
+    hubEpoch: string;
     lastSeq: number;
     activeThreadId: string;
-    activeThreadRev: bigint;
+    activeThreadRev: number;
     catalogHash: string;
 }
 
@@ -56,19 +436,18 @@ export interface PlaygroundClientCallbacks {
     onDisconnected(): void;
     onAuthError(statusCode: number, reason: string): void;
     onHelloAck(ack: PlaygroundHelloAck): void;
-    onTextDelta(threadId: string, msgIdx: number, partIdx: number, outputTokens: number, delta: string): void;
-    onReasoningDelta(threadId: string, msgIdx: number, partIdx: number, outputTokens: number, delta: string): void;
+    onDelta(kind: "text" | "reasoning", threadId: string, msgIdx: number, partIdx: number, outputTokens: number, delta: string): void;
     onThreadOpened(detail: PlaygroundThreadDetail): void;
     onThreadSummary(summary: PlaygroundThreadSummary): void;
     onThreadRemoved(threadId: string): void;
     onThreadLoading(threadId: string, loading: boolean): void;
-    onMessageAppend(threadId: string, rev: bigint, startIndex: number, messages: PlaygroundChatMessage[]): void;
+    onMessageAppend(threadId: string, rev: number, startIndex: number, messages: PlaygroundChatMessage[]): void;
     onMessagePart(threadId: string, msgIdx: number, partIdx: number, replace: boolean, part: PlaygroundMessagePart): void;
-    onMessageFinish(threadId: string, rev: bigint, msgIdx: number, content: string, reasoning: string, firstTokenAt: number, finishedAt: number, outputTokens: number, generationMs: number): void;
-    onMessagesTruncate(threadId: string, rev: bigint, newLen: number): void;
+    onMessageFinish(threadId: string, rev: number, msgIdx: number, content: string, reasoning: string, firstTokenAt: number, finishedAt: number, outputTokens: number, generationMs: number): void;
+    onMessagesTruncate(threadId: string, rev: number, newLen: number): void;
     onUsageUpdate(threadId: string, session: PlaygroundTokenUsage, lastQuery: PlaygroundTokenUsage): void;
     onCompactionStatus(threadId: string, compacting: boolean, status: string): void;
-    onCompactionAdded(threadId: string, rev: bigint, record: PlaygroundCompactionRecord): void;
+    onCompactionAdded(threadId: string, rev: number, record: PlaygroundCompactionRecord): void;
     onWorkspaceStatus(threadId: string, status: PlaygroundWorkspaceStatus): void;
     onApprovalUpdate(threadId: string, approval: PlaygroundPendingApproval | null): void;
     onInternetUpdate(threadId: string, permission: PlaygroundInternetPermission | null): void;
@@ -79,66 +458,51 @@ export interface PlaygroundClientCallbacks {
     onSeq(seq: number): void;
 }
 
-export interface PlaygroundClient {
-    updateToken(connectTo: string, sessionToken: string): void;
-    openThread(threadId: string, knownRev: bigint): void;
-    createThread(workbenchId: string): void;
-    renameThread(threadId: string, title: string): void;
-    deleteThread(threadId: string): void;
-    sendMessage(
-        threadId: string,
-        workbenchId: string,
-        modelId: string,
-        reasoningEffort: string,
-        prompt: string,
-        imageRef: string,
-        audioRef: string,
-        attachments: PlaygroundSendAttachment[],
-    ): void;
-    stopThread(threadId: string): void;
-    regenerateThread(threadId: string, modelId: string, messageIndex: number): void;
-    transcribeAttachment(threadId: string, fileId: string, format: string): void;
-    respondApproval(payload: PlaygroundApprovalDecisionPayload): void;
-    respondInternet(threadId: string, granted: boolean): void;
-    attachWorkspace(threadId: string, jobId: string, folderPath: string, workbenchId: string, newThread: boolean): void;
-    detachWorkspace(threadId: string): void;
-    refreshWorkspace(threadId: string): void;
-    stopTask(parentThreadId: string, kind: string, taskId: string): void;
-    refreshTasks(parentThreadId: string): void;
-
-    rpcCreateAttachment(filename: string): Promise<string>;
-    rpcAppendAttachmentChunk(attachmentId: string, chunk: Uint8Array): Promise<void>;
-    rpcDeleteAttachment(attachmentId: string): Promise<void>;
-    rpcConvertAttachment(attachmentId: string): Promise<string>;
-    rpcSuggestWorkspaceFolder(threadId: string, suggestedName: string): Promise<string>;
-    rpcProbeWorkspaceJob(jobId: string): Promise<{supported: boolean; reason: string}>;
-    rpcSaveWorkbench(payload: PlaygroundWorkbenchSavePayload): Promise<PlaygroundWorkbench>;
-    rpcDeleteWorkbench(workbenchId: string): Promise<void>;
-    rpcGetWorkbenchInitScript(workbenchId: string): Promise<string>;
-    rpcUpdateWorkbenchInitScript(workbenchId: string, initScript: string): Promise<{workbenchId: string; initScriptPath: string; initScript: string}>;
-    rpcExposeWorkspacePort(threadId: string, name: string, port: number, tls: boolean): Promise<{interface: PlaygroundWorkspaceInterface; warning: string}>;
-    rpcCloseWorkspacePort(threadId: string, name: string): Promise<void>;
-    rpcListCustomization(workbenchId: string): Promise<PlaygroundCustomizationOverview>;
-    rpcReadCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName?: string): Promise<PlaygroundCustomizationReadResult>;
-    rpcSaveCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName: string, content: string): Promise<PlaygroundCustomizationSaveResult>;
-    rpcDeleteCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName: string): Promise<void>;
-    rpcEnsureCustomizationSkillsDir(scope: PlaygroundCustomizationScope, workbenchId: string): Promise<{ucloudPath: string}>;
-
-    close(): void;
-}
-
 interface PendingRpc {
-    op: PlaygroundOp;
     resolve: (value: any) => void;
     reject: (reason: Error) => void;
     timer: number;
 }
 
-const utf8Decoder = new TextDecoder();
-const PING_INTERVAL_MS = 25_000;
-const PONG_TIMEOUT_MS = 10_000;
-const HANDSHAKE_TIMEOUT_MS = 15_000;
-const RPC_TIMEOUT_MS = 120_000;
+function encodeRawFrame(op: PlaygroundOp, reqId: number, payload?: Uint8Array | null): Uint8Array<ArrayBuffer> {
+    const out = new Uint8Array(new ArrayBuffer(PLAYGROUND_WIRE_HEADER_BYTES + (payload ? payload.byteLength : 0)));
+    const view = new DataView(out.buffer);
+    view.setUint8(0, op);
+    view.setUint32(1, 0, false);
+    view.setUint32(5, reqId, false);
+    if (payload && payload.byteLength > 0) out.set(payload, PLAYGROUND_WIRE_HEADER_BYTES);
+    return out;
+}
+
+function encodeJsonFrame(op: PlaygroundOp, reqId: number, payload?: unknown): Uint8Array<ArrayBuffer> {
+    return encodeRawFrame(op, reqId, payload === undefined ? null : wireEncoder.encode(JSON.stringify(payload)));
+}
+
+function decodeJsonPayload<T>(payload: Uint8Array): T {
+    if (payload.byteLength === 0) return {} as T;
+    return JSON.parse(wireDecoder.decode(payload)) as T;
+}
+
+function normalizeWorkspaceStatus(raw: any): PlaygroundWorkspaceStatus {
+    return {
+        ...raw,
+        mounts: Array.isArray(raw?.mounts) ? raw.mounts : [],
+        interfaces: Array.isArray(raw?.interfaces) ? raw.interfaces : [],
+    };
+}
+
+function normalizeThreadDetail(raw: any): PlaygroundThreadDetail {
+    return {
+        ...raw,
+        revision: Number(raw?.revision ?? 0),
+        messages: Array.isArray(raw?.messages) ? raw.messages : [],
+        compactions: Array.isArray(raw?.compactions) ? raw.compactions : [],
+        tasks: Array.isArray(raw?.tasks) ? raw.tasks : [],
+        workspace: normalizeWorkspaceStatus(raw?.workspace),
+        pendingApproval: raw?.pendingApproval?.active ? raw.pendingApproval : null,
+        internetPermission: raw?.internetPermission?.active ? raw.internetPermission : null,
+    };
+}
 
 function toWebSocketUrl(raw: string): string {
     if (raw.startsWith("ws://") || raw.startsWith("wss://")) return raw;
@@ -151,11 +515,12 @@ export function createPlaygroundClient(
     initialConnectTo: string,
     initialToken: string,
     callbacks: PlaygroundClientCallbacks,
-): PlaygroundClient {
+) {
     let connectTo = initialConnectTo;
     let sessionToken = initialToken;
     let ws: WebSocket | null = null;
     let handshakeComplete = false;
+    let authBlocked = false;
     let closed = false;
     let reconnectAttempt = 0;
     let reconnectTimer: number | null = null;
@@ -165,23 +530,18 @@ export function createPlaygroundClient(
     let nextReqId = 1;
     const pendingRpcs = new Map<number, PendingRpc>();
 
-    const clearTimers = () => {
-        if (reconnectTimer !== null) {
-            window.clearTimeout(reconnectTimer);
-            reconnectTimer = null;
+    const clearTimer = (id: number | null, isInterval = false): null => {
+        if (id !== null) {
+            if (isInterval) window.clearInterval(id);
+            else window.clearTimeout(id);
         }
-        if (handshakeTimer !== null) {
-            window.clearTimeout(handshakeTimer);
-            handshakeTimer = null;
-        }
-        if (pingTimer !== null) {
-            window.clearInterval(pingTimer);
-            pingTimer = null;
-        }
-        if (pongTimer !== null) {
-            window.clearTimeout(pongTimer);
-            pongTimer = null;
-        }
+        return null;
+    };
+
+    const clearConnectionTimers = () => {
+        handshakeTimer = clearTimer(handshakeTimer);
+        pingTimer = clearTimer(pingTimer, true);
+        pongTimer = clearTimer(pongTimer);
     };
 
     const failAllPendingRpcs = (message: string) => {
@@ -198,23 +558,26 @@ export function createPlaygroundClient(
         return true;
     };
 
+    const sendJson = (op: PlaygroundOp, payload?: unknown) => {
+        sendRaw(encodeJsonFrame(op, 0, payload));
+    };
+
     const startHeartbeat = () => {
-        if (pingTimer !== null) window.clearInterval(pingTimer);
+        pingTimer = clearTimer(pingTimer, true);
         pingTimer = window.setInterval(() => {
             if (!ws || ws.readyState !== WebSocket.OPEN) return;
-            const now = BigInt(Date.now());
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.Ping, 0, w => w.writeU64(now), 17));
-            if (pongTimer !== null) window.clearTimeout(pongTimer);
+            const w = new BinaryWriter(8);
+            w.writeS64(Date.now());
+            sendRaw(encodeRawFrame(PlaygroundOp.Ping, 0, w.toBytes()));
+            pongTimer = clearTimer(pongTimer);
             pongTimer = window.setTimeout(() => {
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.close();
-                }
+                if (ws && ws.readyState === WebSocket.OPEN) ws.close();
             }, PONG_TIMEOUT_MS);
         }, PING_INTERVAL_MS);
     };
 
     const scheduleReconnect = () => {
-        if (closed || reconnectTimer !== null) return;
+        if (closed || authBlocked || reconnectTimer !== null) return;
         const delay = Math.min(15_000, 250 * Math.pow(2, Math.min(reconnectAttempt, 6)));
         reconnectAttempt++;
         reconnectTimer = window.setTimeout(() => {
@@ -228,127 +591,60 @@ export function createPlaygroundClient(
         if (!pending) return;
         pendingRpcs.delete(reqId);
         window.clearTimeout(pending.timer);
-
-        const r = new BinaryReader(payload);
-        if (!ok) {
-            r.readU16();
-            const message = r.readString() || "Request failed";
-            pending.reject(new Error(message));
-            return;
-        }
         try {
-            switch (pending.op) {
-                case PlaygroundOp.RpcAttachmentCreate:
-                case PlaygroundOp.RpcAttachmentConvert:
-                case PlaygroundOp.RpcWorkspaceSuggestFolder:
-                    pending.resolve(r.readString());
-                    break;
-                case PlaygroundOp.RpcAttachmentChunk:
-                case PlaygroundOp.RpcAttachmentDelete:
-                case PlaygroundOp.RpcWorkbenchDelete:
-                case PlaygroundOp.RpcWorkspaceClosePort:
-                    pending.resolve(undefined);
-                    break;
-                case PlaygroundOp.RpcWorkspaceExposePort:
-                    pending.resolve({
-                        interface: {
-                            name: r.readString(),
-                            port: r.readS32(),
-                            tls: r.readBool(),
-                            hostname: r.readString(),
-                        },
-                        warning: r.readString(),
-                    });
-                    break;
-                case PlaygroundOp.RpcWorkspaceProbeJob:
-                    pending.resolve({supported: r.readBool(), reason: r.readString()});
-                    break;
-                case PlaygroundOp.RpcWorkbenchSave:
-                    pending.resolve(decodePlaygroundWorkbench(r));
-                    break;
-                case PlaygroundOp.RpcWorkbenchGetInitScript:
-                    pending.resolve(r.readString());
-                    break;
-                case PlaygroundOp.RpcWorkbenchUpdateInitScript:
-                    pending.resolve({
-                        workbenchId: r.readString(),
-                        initScriptPath: r.readString(),
-                        initScript: r.readString(),
-                    });
-                    break;
-                case PlaygroundOp.RpcCustomizationList:
-                    pending.resolve(JSON.parse(r.readString()) as PlaygroundCustomizationOverview);
-                    break;
-                case PlaygroundOp.RpcCustomizationReadFile:
-                    pending.resolve({
-                        exists: r.readBool(),
-                        content: r.readString(),
-                        ucloudPath: r.readString(),
-                        filename: r.readString(),
-                    } satisfies PlaygroundCustomizationReadResult);
-                    break;
-                case PlaygroundOp.RpcCustomizationSaveFile:
-                    pending.resolve({
-                        ucloudPath: r.readString(),
-                        bytes: r.readS64(),
-                    } satisfies PlaygroundCustomizationSaveResult);
-                    break;
-                case PlaygroundOp.RpcCustomizationEnsureSkillsDir:
-                    pending.resolve({
-                        ucloudPath: r.readString(),
-                    } satisfies {ucloudPath: string});
-                    break;
-                default:
-                    pending.resolve(undefined);
+            if (!ok) {
+                const err = decodeJsonPayload<{message?: string}>(payload);
+                pending.reject(new Error(err.message || "Request failed"));
+                return;
             }
+            pending.resolve(decodeJsonPayload<any>(payload));
         } catch (err) {
             pending.reject(err instanceof Error ? err : new Error("Failed to decode response"));
         }
     };
 
     const handleMessage = (data: ArrayBuffer) => {
-        const frame = decodePlaygroundFrame(data);
-        if (!frame) return;
+        if (data.byteLength < PLAYGROUND_WIRE_HEADER_BYTES) return;
+        const bytes = new Uint8Array(data);
+        const header = new BinaryReader(bytes);
+        const op = header.readU8() as PlaygroundOp;
+        const seq = header.readU32();
+        const reqId = header.readU32();
+        const payload = bytes.subarray(PLAYGROUND_WIRE_HEADER_BYTES);
 
-        if (frame.op === PlaygroundOp.Ping) {
-            const r = new BinaryReader(frame.payload);
-            const ts = r.readU64();
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.Pong, 0, w => w.writeU64(ts), 17));
+        if (op === PlaygroundOp.Ping) {
+            sendRaw(encodeRawFrame(PlaygroundOp.Pong, 0, payload));
             return;
         }
-        if (frame.op === PlaygroundOp.Pong) {
-            if (pongTimer !== null) {
-                window.clearTimeout(pongTimer);
-                pongTimer = null;
-            }
+        if (op === PlaygroundOp.Pong) {
+            pongTimer = clearTimer(pongTimer);
             return;
         }
-        if (frame.op === PlaygroundOp.AuthError) {
-            if (handshakeTimer !== null) {
-                window.clearTimeout(handshakeTimer);
-                handshakeTimer = null;
-            }
-            const r = new BinaryReader(frame.payload);
-            const code = r.readU16();
-            const reason = r.readString();
+        if (op === PlaygroundOp.AuthError) {
+            handshakeTimer = clearTimer(handshakeTimer);
+            const err = decodeJsonPayload<{statusCode?: number; reason?: string}>(payload);
             handshakeComplete = false;
-            callbacks.onAuthError(code, reason);
+            authBlocked = true;
+            callbacks.onAuthError(err.statusCode ?? 401, err.reason ?? "Unauthorized");
             return;
         }
-        if (frame.op === PlaygroundOp.RpcOk) {
-            handleRpcReply(frame.reqId, true, frame.payload);
+        if (op === PlaygroundOp.RpcOk || op === PlaygroundOp.RpcErr) {
+            handleRpcReply(reqId, op === PlaygroundOp.RpcOk, payload);
             return;
         }
-        if (frame.op === PlaygroundOp.RpcErr) {
-            handleRpcReply(frame.reqId, false, frame.payload);
-            return;
-        }
-        if (frame.op === PlaygroundOp.HelloAck) {
-            if (handshakeTimer !== null) {
-                window.clearTimeout(handshakeTimer);
-                handshakeTimer = null;
-            }
-            const ack = decodePlaygroundHelloAck(frame.seq, frame.payload);
+        if (op === PlaygroundOp.HelloAck) {
+            handshakeTimer = clearTimer(handshakeTimer);
+            const raw = decodeJsonPayload<any>(payload);
+            const ack: PlaygroundHelloAck = {
+                hubEpoch: String(raw?.hubEpoch || ""),
+                currentSeq: raw?.currentSeq ?? seq,
+                replayed: Boolean(raw?.replayed),
+                catalog: raw?.catalog ?? null,
+                workbenches: Array.isArray(raw?.workbenches) ? raw.workbenches : [],
+                threadSummaries: Array.isArray(raw?.threadSummaries) ? raw.threadSummaries : [],
+                activeThread: raw?.activeThread ? normalizeThreadDetail(raw.activeThread) : null,
+                loadingThreadIds: Array.isArray(raw?.loadingThreadIds) ? raw.loadingThreadIds : [],
+            };
             handshakeComplete = true;
             reconnectAttempt = 0;
             startHeartbeat();
@@ -357,132 +653,81 @@ export function createPlaygroundClient(
             return;
         }
 
-        if (frame.seq > 0) {
-            callbacks.onSeq(frame.seq);
+        if (op === PlaygroundOp.TextDelta || op === PlaygroundOp.ReasoningDelta) {
+            const r = new BinaryReader(payload);
+            const threadId = r.readString();
+            const msgIdx = r.readUvarint();
+            const partIdx = r.readUvarint();
+            const outputTokens = r.readUvarint();
+            const delta = r.readString();
+            if (seq > 0) callbacks.onSeq(seq);
+            callbacks.onDelta(op === PlaygroundOp.TextDelta ? "text" : "reasoning", threadId, msgIdx, partIdx, outputTokens, delta);
+            return;
         }
 
-        const r = new BinaryReader(frame.payload);
-        switch (frame.op) {
-            case PlaygroundOp.TextDelta: {
-                const threadId = r.readString();
-                const msgIdx = r.readUvarint();
-                const partIdx = r.readUvarint();
-                const outputTokens = r.readUvarint();
-                const delta = utf8Decoder.decode(r.readBytesPrefixed());
-                callbacks.onTextDelta(threadId, msgIdx, partIdx, outputTokens, delta);
-                break;
-            }
-            case PlaygroundOp.ReasoningDelta: {
-                const threadId = r.readString();
-                const msgIdx = r.readUvarint();
-                const partIdx = r.readUvarint();
-                const outputTokens = r.readUvarint();
-                const delta = utf8Decoder.decode(r.readBytesPrefixed());
-                callbacks.onReasoningDelta(threadId, msgIdx, partIdx, outputTokens, delta);
-                break;
-            }
+        const msg = decodeJsonPayload<any>(payload);
+        if (seq > 0) callbacks.onSeq(seq);
+        switch (op) {
             case PlaygroundOp.ThreadOpened:
-                callbacks.onThreadOpened(decodePlaygroundThreadDetail(r));
+                callbacks.onThreadOpened(normalizeThreadDetail(msg));
                 break;
             case PlaygroundOp.ThreadSummary:
-                callbacks.onThreadSummary(decodePlaygroundThreadSummary(r));
+                callbacks.onThreadSummary(msg as PlaygroundThreadSummary);
                 break;
             case PlaygroundOp.ThreadRemoved:
-                callbacks.onThreadRemoved(r.readString());
+                callbacks.onThreadRemoved(msg.threadId ?? "");
                 break;
             case PlaygroundOp.ThreadLoading:
-                callbacks.onThreadLoading(r.readString(), r.readBool());
+                callbacks.onThreadLoading(msg.threadId ?? "", Boolean(msg.loading));
                 break;
-            case PlaygroundOp.MessageAppend: {
-                const threadId = r.readString();
-                const rev = r.readU64();
-                const startIndex = r.readUvarint();
-                const count = r.readUvarint();
-                const messages: PlaygroundChatMessage[] = [];
-                for (let i = 0; i < count; i++) messages.push(decodePlaygroundMessage(r));
-                callbacks.onMessageAppend(threadId, rev, startIndex, messages);
+            case PlaygroundOp.MessageAppend:
+                callbacks.onMessageAppend(msg.threadId, Number(msg.rev ?? 0), msg.startIndex ?? 0, Array.isArray(msg.messages) ? msg.messages : []);
                 break;
-            }
-            case PlaygroundOp.MessagePart: {
-                const threadId = r.readString();
-                const msgIdx = r.readUvarint();
-                const partIdx = r.readUvarint();
-                const replace = r.readU8() === 1;
-                const part = decodePlaygroundMessagePart(r);
-                callbacks.onMessagePart(threadId, msgIdx, partIdx, replace, part);
+            case PlaygroundOp.MessagePart:
+                callbacks.onMessagePart(msg.threadId, msg.msgIdx ?? 0, msg.partIdx ?? 0, Boolean(msg.replace), msg.part);
                 break;
-            }
-            case PlaygroundOp.MessageFinish: {
-                const threadId = r.readString();
-                const rev = r.readU64();
-                const msgIdx = r.readUvarint();
-                const content = r.readString();
-                const reasoning = r.readString();
-                const firstTokenAt = r.readS64();
-                const finishedAt = r.readS64();
-                const outputTokens = r.readS64();
-                const generationMs = r.readS64();
-                callbacks.onMessageFinish(threadId, rev, msgIdx, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs);
+            case PlaygroundOp.MessageFinish:
+                callbacks.onMessageFinish(msg.threadId, Number(msg.rev ?? 0), msg.msgIdx ?? 0, msg.content ?? "", msg.reasoning ?? "", msg.firstTokenAt ?? 0, msg.finishedAt ?? 0, msg.outputTokens ?? 0, msg.generationMs ?? 0);
                 break;
-            }
-            case PlaygroundOp.MessagesTruncate: {
-                const threadId = r.readString();
-                const rev = r.readU64();
-                const newLen = r.readUvarint();
-                callbacks.onMessagesTruncate(threadId, rev, newLen);
+            case PlaygroundOp.MessagesTruncate:
+                callbacks.onMessagesTruncate(msg.threadId, Number(msg.rev ?? 0), msg.newLen ?? 0);
                 break;
-            }
-            case PlaygroundOp.UsageUpdate: {
-                const threadId = r.readString();
-                const session = decodePlaygroundUsage(r);
-                const lastQuery = decodePlaygroundUsage(r);
-                callbacks.onUsageUpdate(threadId, session, lastQuery);
+            case PlaygroundOp.UsageUpdate:
+                callbacks.onUsageUpdate(msg.threadId, msg.session, msg.lastQuery);
                 break;
-            }
             case PlaygroundOp.CompactionStatus:
-                callbacks.onCompactionStatus(r.readString(), r.readBool(), r.readString());
+                callbacks.onCompactionStatus(msg.threadId, Boolean(msg.compacting), msg.status ?? "");
                 break;
-            case PlaygroundOp.CompactionAdded: {
-                const threadId = r.readString();
-                const rev = r.readU64();
-                const record = decodePlaygroundCompaction(r);
-                callbacks.onCompactionAdded(threadId, rev, record);
+            case PlaygroundOp.CompactionAdded:
+                callbacks.onCompactionAdded(msg.threadId, Number(msg.rev ?? 0), msg.record);
                 break;
-            }
             case PlaygroundOp.WorkspaceStatus:
-                callbacks.onWorkspaceStatus(r.readString(), decodePlaygroundWorkspaceStatus(r));
+                callbacks.onWorkspaceStatus(msg.threadId, normalizeWorkspaceStatus(msg.status));
                 break;
             case PlaygroundOp.ApprovalUpdate:
-                callbacks.onApprovalUpdate(r.readString(), decodePlaygroundApproval(r));
+                callbacks.onApprovalUpdate(msg.threadId, msg.approval?.active ? msg.approval : null);
                 break;
             case PlaygroundOp.InternetUpdate:
-                callbacks.onInternetUpdate(r.readString(), decodePlaygroundInternetPermission(r));
+                callbacks.onInternetUpdate(msg.threadId, msg.permission?.active ? msg.permission : null);
                 break;
             case PlaygroundOp.WorkbenchUpsert:
-                callbacks.onWorkbenchUpsert(decodePlaygroundWorkbench(r));
+                callbacks.onWorkbenchUpsert(msg as PlaygroundWorkbench);
                 break;
             case PlaygroundOp.WorkbenchRemoved:
-                callbacks.onWorkbenchRemoved(r.readString());
+                callbacks.onWorkbenchRemoved(msg.workbenchId ?? "");
                 break;
             case PlaygroundOp.ThreadNotice:
-                callbacks.onThreadNotice(r.readString(), r.readU8(), r.readString());
+                callbacks.onThreadNotice(msg.threadId, msg.severity ?? 0, msg.message ?? "");
                 break;
-            case PlaygroundOp.TasksUpdate: {
-                const parentThreadId = r.readString();
-                const count = r.readUvarint();
-                const tasks: PlaygroundTask[] = [];
-                for (let i = 0; i < count; i++) tasks.push(decodePlaygroundTask(r));
-                callbacks.onTasksUpdate(parentThreadId, tasks);
+            case PlaygroundOp.TasksUpdate:
+                callbacks.onTasksUpdate(msg.parentThreadId, Array.isArray(msg.tasks) ? msg.tasks : []);
                 break;
-            }
         }
     };
 
     const connect = () => {
         if (closed || !connectTo || !sessionToken) return;
-        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-            return;
-        }
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
         const socket = new WebSocket(toWebSocketUrl(connectTo));
         socket.binaryType = "arraybuffer";
         ws = socket;
@@ -492,22 +737,21 @@ export function createPlaygroundClient(
                 socket.close();
                 return;
             }
-            if (handshakeTimer !== null) window.clearTimeout(handshakeTimer);
+            handshakeTimer = clearTimer(handshakeTimer);
             handshakeTimer = window.setTimeout(() => {
                 handshakeTimer = null;
-                if (ws === socket && !handshakeComplete) {
-                    socket.close();
-                }
+                if (ws === socket && !handshakeComplete) socket.close();
             }, HANDSHAKE_TIMEOUT_MS);
             const sync = callbacks.getSyncState();
-            socket.send(encodePlaygroundHello(
+            socket.send(encodeJsonFrame(PlaygroundOp.Hello, 0, {
+                version: PLAYGROUND_WIRE_VERSION,
                 sessionToken,
-                sync.hubEpoch,
-                sync.lastSeq,
-                sync.activeThreadId,
-                sync.activeThreadRev,
-                sync.catalogHash,
-            ));
+                hubEpoch: sync.hubEpoch,
+                lastSeq: sync.lastSeq,
+                activeThreadId: sync.activeThreadId,
+                activeThreadRev: sync.activeThreadRev,
+                catalogHash: sync.catalogHash,
+            }));
         };
 
         socket.onmessage = ev => {
@@ -527,56 +771,34 @@ export function createPlaygroundClient(
             ws = null;
             const wasConnected = handshakeComplete;
             handshakeComplete = false;
-            if (handshakeTimer !== null) {
-                window.clearTimeout(handshakeTimer);
-                handshakeTimer = null;
-            }
-            if (pingTimer !== null) {
-                window.clearInterval(pingTimer);
-                pingTimer = null;
-            }
-            if (pongTimer !== null) {
-                window.clearTimeout(pongTimer);
-                pongTimer = null;
-            }
+            clearConnectionTimers();
             failAllPendingRpcs("Connection closed");
-            if (wasConnected) {
-                callbacks.onDisconnected();
-            }
-            if (!closed) {
-                scheduleReconnect();
-            }
+            if (wasConnected) callbacks.onDisconnected();
+            scheduleReconnect();
         };
 
         socket.onerror = () => {
-            if (ws === socket && socket.readyState === WebSocket.OPEN) {
-                socket.close();
-            }
+            if (ws === socket && socket.readyState === WebSocket.OPEN) socket.close();
         };
     };
 
     const handleOnline = () => {
-        if (closed) return;
+        if (closed || authBlocked) return;
         if (!ws || ws.readyState === WebSocket.CLOSED) {
-            if (reconnectTimer !== null) {
-                window.clearTimeout(reconnectTimer);
-                reconnectTimer = null;
-            }
+            reconnectTimer = clearTimer(reconnectTimer);
             reconnectAttempt = 0;
             connect();
         }
     };
 
     const handleVisibility = () => {
-        if (document.visibilityState === "visible") {
-            handleOnline();
-        }
+        if (document.visibilityState === "visible") handleOnline();
     };
 
     window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleVisibility);
 
-    const callRpc = <T,>(op: PlaygroundOp, frameBuilder: (reqId: number) => Uint8Array<ArrayBuffer>): Promise<T> => {
+    const callRpc = <T,>(frameBuilder: (reqId: number) => Uint8Array<ArrayBuffer>): Promise<T> => {
         return new Promise<T>((resolve, reject) => {
             if (!handshakeComplete || !ws || ws.readyState !== WebSocket.OPEN) {
                 reject(new Error("Not connected to the inference playground"));
@@ -585,11 +807,9 @@ export function createPlaygroundClient(
             const reqId = nextReqId++;
             if (nextReqId >= 0x7fffffff) nextReqId = 1;
             const timer = window.setTimeout(() => {
-                if (pendingRpcs.delete(reqId)) {
-                    reject(new Error("Request timed out"));
-                }
+                if (pendingRpcs.delete(reqId)) reject(new Error("Request timed out"));
             }, RPC_TIMEOUT_MS);
-            pendingRpcs.set(reqId, {op, resolve, reject, timer});
+            pendingRpcs.set(reqId, {resolve, reject, timer});
             if (!sendRaw(frameBuilder(reqId))) {
                 pendingRpcs.delete(reqId);
                 window.clearTimeout(timer);
@@ -598,17 +818,21 @@ export function createPlaygroundClient(
         });
     };
 
+    const callJsonRpc = <T,>(op: PlaygroundOp, payload?: unknown): Promise<T> =>
+        callRpc<T>(reqId => encodeJsonFrame(op, reqId, payload));
+
     connect();
 
     return {
-        updateToken(nextConnectTo, nextToken) {
+        updateToken(nextConnectTo: string, nextToken: string) {
             connectTo = nextConnectTo;
             sessionToken = nextToken;
+            authBlocked = false;
             reconnectAttempt = 0;
-            if (reconnectTimer !== null) {
-                window.clearTimeout(reconnectTimer);
-                reconnectTimer = null;
-            }
+            reconnectTimer = clearTimer(reconnectTimer);
+            handshakeComplete = false;
+            clearConnectionTimers();
+            failAllPendingRpcs("Reconnecting");
             if (ws) {
                 const prev = ws;
                 ws = null;
@@ -616,199 +840,116 @@ export function createPlaygroundClient(
             }
             connect();
         },
-        openThread(threadId, knownRev) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadOpen, 0, w => {
-                w.writeString(threadId);
-                w.writeU64(knownRev);
-            }));
+        openThread(threadId: string, knownRev: number) {
+            sendJson(PlaygroundOp.ThreadOpen, {threadId, knownRev});
         },
-        createThread(workbenchId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadCreate, 0, w => {
-                w.writeString(workbenchId);
-            }));
+        createThread(workbenchId: string) {
+            sendJson(PlaygroundOp.ThreadCreate, {workbenchId});
         },
-        renameThread(threadId, title) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadRename, 0, w => {
-                w.writeString(threadId);
-                w.writeString(title);
-            }));
+        renameThread(threadId: string, title: string) {
+            sendJson(PlaygroundOp.ThreadRename, {threadId, title});
         },
-        deleteThread(threadId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadDelete, 0, w => {
-                w.writeString(threadId);
-            }));
+        deleteThread(threadId: string) {
+            sendJson(PlaygroundOp.ThreadDelete, {threadId});
         },
-        sendMessage(threadId, workbenchId, modelId, reasoningEffort, prompt, imageRef, audioRef, attachments) {
-            sendRaw(encodePlaygroundThreadSend(threadId, workbenchId, modelId, reasoningEffort, prompt, imageRef, audioRef, attachments));
+        sendMessage(
+            threadId: string,
+            workbenchId: string,
+            modelId: string,
+            reasoningEffort: string,
+            prompt: string,
+            imageRef: string,
+            audioRef: string,
+            attachments: PlaygroundSendAttachment[],
+        ) {
+            sendJson(PlaygroundOp.ThreadSend, {threadId, workbenchId, modelId, reasoningEffort, prompt, imageRef, audioRef, attachments});
         },
-        stopThread(threadId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadStop, 0, w => {
-                w.writeString(threadId);
-            }));
+        stopThread(threadId: string) {
+            sendJson(PlaygroundOp.ThreadStop, {threadId});
         },
-        regenerateThread(threadId, modelId, messageIndex) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadRegenerate, 0, w => {
-                w.writeString(threadId);
-                w.writeString(modelId);
-                w.writeS64(messageIndex);
-            }));
+        regenerateThread(threadId: string, modelId: string, messageIndex: number) {
+            sendJson(PlaygroundOp.ThreadRegenerate, {threadId, modelId, messageIndex});
         },
-        transcribeAttachment(threadId, fileId, format) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.ThreadTranscribeAttachment, 0, w => {
-                w.writeString(threadId);
-                w.writeString(fileId);
-                w.writeString(format);
-            }));
+        transcribeAttachment(threadId: string, fileId: string, format: string) {
+            sendJson(PlaygroundOp.ThreadTranscribeAttachment, {threadId, fileId, format});
         },
-        respondApproval(payload) {
-            sendRaw(encodePlaygroundApprovalRespond(payload));
+        respondApproval(payload: PlaygroundApprovalDecisionPayload) {
+            sendJson(PlaygroundOp.ApprovalRespond, payload);
         },
-        respondInternet(threadId, granted) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.InternetRespond, 0, w => {
-                w.writeString(threadId);
-                w.writeBool(granted);
-            }));
+        respondInternet(threadId: string, granted: boolean) {
+            sendJson(PlaygroundOp.InternetRespond, {threadId, granted});
         },
-        attachWorkspace(threadId, jobId, folderPath, workbenchId, newThread) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.WorkspaceAttach, 0, w => {
-                w.writeString(threadId);
-                w.writeString(jobId);
-                w.writeString(folderPath);
-                w.writeString(workbenchId);
-                w.writeBool(newThread);
-            }));
+        attachWorkspace(threadId: string, jobId: string, folderPath: string, workbenchId: string, newThread: boolean) {
+            sendJson(PlaygroundOp.WorkspaceAttach, {threadId, jobId, folderPath, workbenchId, newThread});
         },
-        detachWorkspace(threadId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.WorkspaceDetach, 0, w => {
-                w.writeString(threadId);
-            }));
+        refreshWorkspace(threadId: string) {
+            sendJson(PlaygroundOp.WorkspaceRefresh, {threadId});
         },
-        refreshWorkspace(threadId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.WorkspaceRefresh, 0, w => {
-                w.writeString(threadId);
-            }));
+        stopTask(parentThreadId: string, kind: string, taskId: string) {
+            sendJson(PlaygroundOp.TaskStop, {parentThreadId, kind, taskId});
         },
-        stopTask(parentThreadId, kind, taskId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.TaskStop, 0, w => {
-                w.writeString(parentThreadId);
-                w.writeString(kind);
-                w.writeString(taskId);
-            }));
-        },
-        refreshTasks(parentThreadId) {
-            sendRaw(encodePlaygroundFrame(PlaygroundOp.TasksRefresh, 0, w => {
-                w.writeString(parentThreadId);
-            }));
+        refreshTasks(parentThreadId: string) {
+            sendJson(PlaygroundOp.TasksRefresh, {parentThreadId});
         },
 
-        rpcCreateAttachment(filename) {
-            return callRpc<string>(PlaygroundOp.RpcAttachmentCreate, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcAttachmentCreate, reqId, w => w.writeString(filename)));
+        rpcCreateAttachment(filename: string): Promise<string> {
+            return callJsonRpc<{id?: string}>(PlaygroundOp.RpcAttachmentCreate, {filename}).then(d => d.id ?? "");
         },
-        rpcAppendAttachmentChunk(attachmentId, chunk) {
-            return callRpc<void>(PlaygroundOp.RpcAttachmentChunk, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcAttachmentChunk, reqId, w => {
-                    w.writeString(attachmentId);
-                    w.writeBytesPrefixed(chunk);
-                }, chunk.byteLength + attachmentId.length + 32));
+        rpcAppendAttachmentChunk(attachmentId: string, chunk: Uint8Array): Promise<void> {
+            return callRpc<unknown>(reqId => {
+                const w = new BinaryWriter(chunk.byteLength + attachmentId.length + 24);
+                w.writeString(attachmentId);
+                w.writeBytesPrefixed(chunk);
+                return encodeRawFrame(PlaygroundOp.RpcAttachmentChunk, reqId, w.toBytes());
+            }).then(() => undefined);
         },
-        rpcDeleteAttachment(attachmentId) {
-            return callRpc<void>(PlaygroundOp.RpcAttachmentDelete, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcAttachmentDelete, reqId, w => w.writeString(attachmentId)));
+        rpcDeleteAttachment(attachmentId: string): Promise<void> {
+            return callJsonRpc<unknown>(PlaygroundOp.RpcAttachmentDelete, {attachmentId}).then(() => undefined);
         },
-        rpcConvertAttachment(attachmentId) {
-            return callRpc<string>(PlaygroundOp.RpcAttachmentConvert, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcAttachmentConvert, reqId, w => w.writeString(attachmentId)));
+        rpcConvertAttachment(attachmentId: string): Promise<string> {
+            return callJsonRpc<{id?: string}>(PlaygroundOp.RpcAttachmentConvert, {attachmentId}).then(d => d.id ?? "");
         },
-        rpcSuggestWorkspaceFolder(threadId, suggestedName) {
-            return callRpc<string>(PlaygroundOp.RpcWorkspaceSuggestFolder, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkspaceSuggestFolder, reqId, w => {
-                    w.writeString(threadId);
-                    w.writeString(suggestedName);
-                }));
+        rpcSuggestWorkspaceFolder(threadId: string, suggestedName: string): Promise<string> {
+            return callJsonRpc<{path?: string}>(PlaygroundOp.RpcWorkspaceSuggestFolder, {threadId, suggestedName}).then(d => d.path ?? "");
         },
-        rpcProbeWorkspaceJob(jobId) {
-            return callRpc<{supported: boolean; reason: string}>(PlaygroundOp.RpcWorkspaceProbeJob, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkspaceProbeJob, reqId, w => w.writeString(jobId)));
+        rpcSaveWorkbench(payload: PlaygroundWorkbenchSavePayload): Promise<PlaygroundWorkbench> {
+            return callJsonRpc<PlaygroundWorkbench>(PlaygroundOp.RpcWorkbenchSave, payload);
         },
-        rpcSaveWorkbench(payload) {
-            return callRpc<PlaygroundWorkbench>(PlaygroundOp.RpcWorkbenchSave, reqId =>
-                encodePlaygroundWorkbenchSave(reqId, payload));
+        rpcDeleteWorkbench(workbenchId: string): Promise<void> {
+            return callJsonRpc<unknown>(PlaygroundOp.RpcWorkbenchDelete, {workbenchId}).then(() => undefined);
         },
-        rpcDeleteWorkbench(workbenchId) {
-            return callRpc<void>(PlaygroundOp.RpcWorkbenchDelete, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkbenchDelete, reqId, w => w.writeString(workbenchId)));
+        rpcGetWorkbenchInitScript(workbenchId: string): Promise<string> {
+            return callJsonRpc<{script?: string}>(PlaygroundOp.RpcWorkbenchGetInitScript, {workbenchId}).then(d => d.script ?? "");
         },
-        rpcGetWorkbenchInitScript(workbenchId) {
-            return callRpc<string>(PlaygroundOp.RpcWorkbenchGetInitScript, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkbenchGetInitScript, reqId, w => w.writeString(workbenchId)));
+        rpcUpdateWorkbenchInitScript(workbenchId: string, initScript: string): Promise<{workbenchId: string; initScriptPath: string; initScript: string}> {
+            return callJsonRpc(PlaygroundOp.RpcWorkbenchUpdateInitScript, {workbenchId, initScript});
         },
-        rpcUpdateWorkbenchInitScript(workbenchId, initScript) {
-            return callRpc<{workbenchId: string; initScriptPath: string; initScript: string}>(PlaygroundOp.RpcWorkbenchUpdateInitScript, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkbenchUpdateInitScript, reqId, w => {
-                    w.writeString(workbenchId);
-                    w.writeString(initScript);
-                }));
+        rpcExposeWorkspacePort(threadId: string, name: string, port: number, tls: boolean): Promise<{interface: PlaygroundWorkspaceInterface; warning: string}> {
+            return callJsonRpc(PlaygroundOp.RpcWorkspaceExposePort, {threadId, name, port, tls});
         },
-        rpcExposeWorkspacePort(threadId, name, port, tls) {
-            return callRpc<{interface: PlaygroundWorkspaceInterface; warning: string}>(PlaygroundOp.RpcWorkspaceExposePort, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkspaceExposePort, reqId, w => {
-                    w.writeString(threadId);
-                    w.writeString(name);
-                    w.writeS32(port);
-                    w.writeBool(tls);
-                }));
+        rpcCloseWorkspacePort(threadId: string, name: string): Promise<void> {
+            return callJsonRpc<unknown>(PlaygroundOp.RpcWorkspaceClosePort, {threadId, name}).then(() => undefined);
         },
-        rpcCloseWorkspacePort(threadId, name) {
-            return callRpc<void>(PlaygroundOp.RpcWorkspaceClosePort, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcWorkspaceClosePort, reqId, w => {
-                    w.writeString(threadId);
-                    w.writeString(name);
-                }));
+        rpcListCustomization(workbenchId: string): Promise<PlaygroundCustomizationOverview> {
+            return callJsonRpc(PlaygroundOp.RpcCustomizationList, {workbenchId});
         },
-        rpcListCustomization(workbenchId) {
-            return callRpc<PlaygroundCustomizationOverview>(PlaygroundOp.RpcCustomizationList, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationList, reqId, w => w.writeString(workbenchId)));
+        rpcReadCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName = ""): Promise<PlaygroundCustomizationReadResult> {
+            return callJsonRpc(PlaygroundOp.RpcCustomizationReadFile, {scope, workbenchId, kind, skillName});
         },
-        rpcReadCustomizationFile(scope, workbenchId, kind, skillName = "") {
-            return callRpc<PlaygroundCustomizationReadResult>(PlaygroundOp.RpcCustomizationReadFile, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationReadFile, reqId, w => {
-                    w.writeString(scope);
-                    w.writeString(workbenchId);
-                    w.writeString(kind);
-                    w.writeString(skillName);
-                }));
+        rpcSaveCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName: string, content: string): Promise<PlaygroundCustomizationSaveResult> {
+            return callJsonRpc(PlaygroundOp.RpcCustomizationSaveFile, {scope, workbenchId, kind, skillName, content});
         },
-        rpcSaveCustomizationFile(scope, workbenchId, kind, skillName, content) {
-            return callRpc<PlaygroundCustomizationSaveResult>(PlaygroundOp.RpcCustomizationSaveFile, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationSaveFile, reqId, w => {
-                    w.writeString(scope);
-                    w.writeString(workbenchId);
-                    w.writeString(kind);
-                    w.writeString(skillName);
-                    w.writeString(content);
-                }));
+        rpcDeleteCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName: string): Promise<void> {
+            return callJsonRpc<unknown>(PlaygroundOp.RpcCustomizationDeleteFile, {scope, workbenchId, kind, skillName}).then(() => undefined);
         },
-        rpcDeleteCustomizationFile(scope, workbenchId, kind, skillName) {
-            return callRpc<void>(PlaygroundOp.RpcCustomizationDeleteFile, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationDeleteFile, reqId, w => {
-                    w.writeString(scope);
-                    w.writeString(workbenchId);
-                    w.writeString(kind);
-                    w.writeString(skillName);
-                }));
-        },
-        rpcEnsureCustomizationSkillsDir(scope, workbenchId) {
-            return callRpc<{ucloudPath: string}>(PlaygroundOp.RpcCustomizationEnsureSkillsDir, reqId =>
-                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationEnsureSkillsDir, reqId, w => {
-                    w.writeString(scope);
-                    w.writeString(workbenchId);
-                }));
+        rpcEnsureCustomizationSkillsDir(scope: PlaygroundCustomizationScope, workbenchId: string): Promise<{ucloudPath: string}> {
+            return callJsonRpc(PlaygroundOp.RpcCustomizationEnsureSkillsDir, {scope, workbenchId});
         },
 
         close() {
             closed = true;
-            clearTimers();
+            reconnectTimer = clearTimer(reconnectTimer);
+            clearConnectionTimers();
             window.removeEventListener("online", handleOnline);
             document.removeEventListener("visibilitychange", handleVisibility);
             failAllPendingRpcs("Client closed");
@@ -820,3 +961,5 @@ export function createPlaygroundClient(
         },
     };
 }
+
+export type PlaygroundClient = ReturnType<typeof createPlaygroundClient>;

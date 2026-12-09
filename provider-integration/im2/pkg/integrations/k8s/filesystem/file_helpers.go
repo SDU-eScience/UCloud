@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -96,49 +97,7 @@ func metadataOpenSensitivityFile(path string) (*os.File, bool) {
 }
 
 func WriteFileAtomic(path string, data []byte, perm uint32) *util.HttpError {
-	if err := DoCreateFolder(filepath.Dir(path)); err != nil {
-		return err
-	}
-
-	_, statErr := os.Stat(path)
-	created := errors.Is(statErr, os.ErrNotExist)
-
-	tmpPath := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.tmp-%s", filepath.Base(path), util.RandomToken(16)))
-	tmpFile, ok := OpenFile(tmpPath, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, perm)
-	if !ok {
-		return util.UserHttpError("Could not create temporary file")
-	}
-
-	writeErr := error(nil)
-	if written, err := tmpFile.Write(data); err != nil {
-		writeErr = err
-	} else if written != len(data) {
-		writeErr = io.ErrShortWrite
-	}
-	if writeErr == nil {
-		writeErr = tmpFile.Sync()
-	}
-	closeErr := tmpFile.Close()
-	if writeErr != nil || closeErr != nil {
-		deleteTemporaryFile(tmpPath)
-		return util.UserHttpError("Could not write file")
-	}
-
-	parent, ok := OpenFile(filepath.Dir(path), unix.O_RDONLY, 0)
-	if !ok {
-		deleteTemporaryFile(tmpPath)
-		return util.UserHttpError("Could not write file")
-	}
-	defer util.SilentClose(parent)
-
-	if err := unix.Renameat(int(parent.Fd()), filepath.Base(tmpPath), int(parent.Fd()), filepath.Base(path)); err != nil {
-		deleteTemporaryFile(tmpPath)
-		return util.UserHttpError("Could not write file")
-	}
-	if created {
-		activityRecordCreatedPath(path)
-	}
-	return nil
+	return WriteFileAtomicFromReader(path, bytes.NewReader(data), 0, perm)
 }
 
 func WriteFileAtomicFromReader(path string, src io.Reader, maxBytes int64, perm uint32) *util.HttpError {

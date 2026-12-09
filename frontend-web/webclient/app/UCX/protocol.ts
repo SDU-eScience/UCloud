@@ -172,12 +172,11 @@ export function encodeFrame(frame: Frame): Uint8Array {
 
     switch (frame.opcode) {
         case Opcode.SysHello: {
-            const payload = frame.sysHello ?? "";
-            const payloadBytes = w.stringByteLength(payload);
-            if (payloadBytes >= 64 * 1024) {
-                throw new Error(`sys hello payload too large (${payloadBytes} bytes)`);
+            const encoded = new TextEncoder().encode(frame.sysHello ?? "");
+            if (encoded.byteLength >= 64 * 1024) {
+                throw new Error(`sys hello payload too large (${encoded.byteLength} bytes)`);
             }
-            w.writeString(payload);
+            w.writeBytesPrefixed(encoded);
             break;
         }
         case Opcode.Ping:

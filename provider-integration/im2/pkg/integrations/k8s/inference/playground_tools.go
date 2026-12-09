@@ -1,74 +1,504 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
-	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
+	"golang.org/x/sys/unix"
+	ctrl "ucloud.dk/pkg/controller"
+	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	inferencetools "ucloud.dk/pkg/integrations/k8s/inference/tools"
+	job_introspection "ucloud.dk/pkg/integrations/k8s/job-introspection"
+	"ucloud.dk/pkg/integrations/k8s/shared"
+	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
 
 const (
-	playgroundToolMaxIterations        = agentloop.AgentDefaultMaxIterationsTier1
-	playgroundWebFetchDefaultTimeoutMs = agentloop.AgentWebFetchDefaultMs
-	playgroundWebFetchMaxTimeoutMs     = agentloop.AgentWebFetchMaxMs
+	playgroundToolNameBash                    = "bash"
+	playgroundToolNameProcess                 = "process"
+	playgroundToolNameRead                    = "read"
+	playgroundToolNameWrite                   = "write"
+	playgroundToolNameEdit                    = "edit"
+	playgroundToolNameGlob                    = "glob"
+	playgroundToolNameGrep                    = "grep"
+	playgroundToolNameWebFetch                = "web_fetch"
+	playgroundToolNameRequestInternetAccess   = "request_internet_access"
+	playgroundToolNameProposeWorkbench        = "propose_workbench"
+	playgroundToolNameProposeInitScriptUpdate = "propose_init_script_update"
+	playgroundToolNameTestInitScript          = "test_init_script"
+	playgroundToolNameRequestFolderMount      = "request_folder_mount"
+	playgroundToolNameRequestExtendTime       = "request_extend_time"
+	playgroundToolNameAttachJobFile           = "attach_job_file"
+	playgroundToolNameExposePort              = "expose_port"
+	playgroundToolNameClosePort               = "close_port"
+	playgroundToolNameSpawnSubagent           = "spawn_subagent"
+	playgroundToolNameSubagent                = "subagent"
+	playgroundToolNameQuestion                = "question"
+	playgroundToolNameSkill                   = "skill"
+
+	playgroundWebFetchDefaultMs = 15000
+	playgroundWebFetchMaxMs     = 30000
 )
 
 type playgroundToolResult struct {
 	Message            InferenceChatMessage
 	Output             string
 	Error              string
+	Parts              []playgroundChatMessagePart
+	NestedInstructions []job_introspection.AgentNestedInstruction
 	HandoffToWorkspace bool
 }
 
-const playgroundInternetToolWebFetch = agentloop.AgentToolNameWebFetch
-const playgroundInternetToolRequestAccess = agentloop.AgentToolNameRequestInternetAccess
-const playgroundWorkbenchToolPropose = agentloop.AgentToolNameProposeWorkbench
-const playgroundWorkbenchToolProposeInitScript = agentloop.AgentToolNameProposeInitScriptUpdate
+func playgroundPropStr(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
 
-func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(threadId string) []InferenceChatTool {
-	if app == nil {
-		return nil
+func playgroundPropInt(desc string, def int, minVal int, maxVal int) map[string]any {
+	m := map[string]any{"type": "integer", "description": desc}
+	if def > 0 {
+		m["default"] = def
 	}
-
-	isSubagent := false
-	if thread, ok := app.threadByIdLocked(threadId); ok && thread.ParentThreadId != "" {
-		isSubagent = true
+	if minVal > 0 {
+		m["minimum"] = minVal
 	}
-
-	var tools []InferenceChatTool
-	if !isSubagent {
-		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeWorkbench()))
-		if app.threadHasWorkbenchLocked(threadId) {
-			tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeInitScriptUpdate(true)))
-		}
-		tools = append(tools,
-			playgroundToolFromAgentLoop(agentloop.AgentToolDefQuestion()),
-			playgroundToolFromAgentLoop(agentloop.AgentToolDefSpawnSubagent()),
-			playgroundToolFromAgentLoop(agentloop.AgentToolDefSubagent()),
-		)
+	if maxVal > 0 {
+		m["maximum"] = maxVal
 	}
+	return m
+}
 
-	if app.threadInternetDeniedLocked(threadId) {
-		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefRequestInternetAccess()))
-	} else {
-		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefWebFetch()))
+func playgroundPropBool(desc string, def bool) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc, "default": def}
+}
+
+func playgroundPropEnum(desc string, values []string, def string) map[string]any {
+	m := map[string]any{"type": "string", "description": desc, "enum": values}
+	if def != "" {
+		m["default"] = def
 	}
+	return m
+}
 
-	resolved := playgroundResolveInstructionsAndSkills(
-		app.Owner.CreatedBy,
-		app.Owner.Project,
-		app.playgroundThreadWorkbenchFolderLocked(threadId),
-		"",
+func playgroundToolDefinition(name string, description string, properties map[string]any, required []string) InferenceChatTool {
+	return InferenceChatTool{
+		Type: "function",
+		Function: InferenceChatToolFunction{
+			Name:        name,
+			Description: description,
+			Strict:      util.OptValue(true),
+			Parameters: map[string]any{
+				"type":                 "object",
+				"properties":           properties,
+				"required":             required,
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func playgroundToolDefinitionOptional(name string, description string, properties map[string]any, required []string) InferenceChatTool {
+	t := playgroundToolDefinition(name, description, properties, required)
+	t.Function.Strict = util.OptValue(false)
+	return t
+}
+
+func playgroundToolDecodeArgs(call InferenceChatToolCall, target any) string {
+	raw := strings.TrimSpace(call.Function.Arguments)
+	if raw == "" {
+		raw = "{}"
+	}
+	if err := json.Unmarshal([]byte(raw), target); err != nil {
+		return "tool arguments must be valid JSON"
+	}
+	return ""
+}
+
+func playgroundToolJSON(value any) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "{}"
+	}
+	return string(encoded)
+}
+
+func playgroundToolMessage(callId string, content string) InferenceChatMessage {
+	return InferenceChatMessage{
+		Role:       "tool",
+		ToolCallID: callId,
+		Content:    inferenceChatTextContent(content),
+	}
+}
+
+func playgroundToolError(callId string, message string) InferenceChatMessage {
+	return playgroundToolMessage(callId, playgroundToolJSON(map[string]string{"error": message}))
+}
+
+func playgroundToolOK(callId string, value any) playgroundToolResult {
+	out := playgroundToolJSON(value)
+	return playgroundToolResult{Message: playgroundToolMessage(callId, out), Output: out}
+}
+
+func playgroundToolFail(callId string, message string) playgroundToolResult {
+	return playgroundToolResult{Message: playgroundToolError(callId, message), Error: message}
+}
+
+func playgroundToolDefWebFetch() InferenceChatTool {
+	return playgroundToolDefinitionOptional(
+		playgroundToolNameWebFetch,
+		"Fetch a public URL or read a cached document (10-minute TTL). Returns clean content, estimated token counts, download_truncated, and next_cursor. Batch up to 3 independent URLs concurrently. Reuse document_id with next_cursor instead of re-fetching.",
+		map[string]any{
+			"url":         playgroundPropStr("Public http or https URL. Required unless document_id is supplied."),
+			"format":      playgroundPropEnum("Output format: markdown (preferred) or html.", []string{"markdown", "html"}, "markdown"),
+			"timeout_ms":  playgroundPropInt("Optional timeout in milliseconds, capped server-side.", playgroundWebFetchDefaultMs, 1000, playgroundWebFetchMaxMs),
+			"max_tokens":  playgroundPropInt("Estimated content token budget (default 8000, max 24000).", inferencetools.WebFetchDefaultTokens, 1, inferencetools.WebFetchMaxTokens),
+			"query":       playgroundPropStr("Optional search terms to rank matching sections. Keep unchanged when continuing."),
+			"document_id": playgroundPropStr("Cached document ID from a previous fetch."),
+			"cursor":      playgroundPropStr("Pass next_cursor with the same document_id and query to continue reading."),
+		},
+		[]string{},
 	)
-	if playgroundHasModelInvocableSkills(playgroundSkillSummaries(resolved.Skills)) {
-		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefSkill()))
+}
+
+func playgroundToolDefRequestInternet() InferenceChatTool {
+	return playgroundToolDefinition(
+		playgroundToolNameRequestInternetAccess,
+		"Ask the user for permission to access the internet. Call this tool when answering the question requires internet access.",
+		map[string]any{"reason": playgroundPropStr("Short explanation of why internet access is needed.")},
+		[]string{"reason"},
+	)
+}
+
+func playgroundToolDefProposeWorkbench() InferenceChatTool {
+	return playgroundToolDefinitionOptional(
+		playgroundToolNameProposeWorkbench,
+		"Propose creating a persistent UCloud workbench so you can run bash commands, install packages, and work directly in a user folder. The user will review and confirm the workbench before it starts.",
+		map[string]any{
+			"reason":                     playgroundPropStr("Clear, concise explanation of why a workbench is needed."),
+			"name":                       playgroundPropStr("Short human-readable workbench name."),
+			"min_cpu":                    map[string]any{"type": "number", "description": "Minimum CPU cores.", "default": 1},
+			"min_memory_gb":              map[string]any{"type": "number", "description": "Minimum RAM in GB.", "default": 2},
+			"suggested_duration_minutes": playgroundPropInt("Suggested job duration in minutes.", 60, 0, 0),
+			"suggested_folder_name":      playgroundPropStr("Short lowercase dash-separated working folder name."),
+			"suggested_folders_hint":     playgroundPropStr("Optional hint describing which existing user folder to use."),
+			"init_script":                playgroundPropStr("Optional bash initialization script for container-level packages (no /work, /mnt/ucloud, or EasyBuild references)."),
+		},
+		[]string{"reason"},
+	)
+}
+
+func playgroundToolDefProposeInitScript(restartMode bool) InferenceChatTool {
+	desc := "Propose updating the current workbench's initialization script (init.sh). The user will review and confirm before it is saved."
+	if restartMode {
+		desc = "Propose updating the current workbench's initialization script (init.sh) and restarting the workbench in-place. Pass the complete corrected bash script (or empty string to remove it)."
+	}
+	return playgroundToolDefinition(
+		playgroundToolNameProposeInitScriptUpdate,
+		desc,
+		map[string]any{
+			"reason":      playgroundPropStr("Clear explanation of what changed and why."),
+			"init_script": playgroundPropStr("Complete bash initialization script to save as init.sh (or empty string to clear it)."),
+		},
+		[]string{"reason", "init_script"},
+	)
+}
+
+func playgroundToolDefTestInitScript(canBuildCache bool) InferenceChatTool {
+	modes := []string{"local"}
+	modeDesc := "Test mode: \"local\" runs syntax/lint checks and executes inside this container with cwd=/ and minimal env."
+	if canBuildCache {
+		modes = []string{"local", "build"}
+		modeDesc = "Test mode: \"local\" runs fast syntax/lint + container test; \"build\" runs the clean UCloud preparation pod on the base image and caches the image on success."
+	}
+	return playgroundToolDefinitionOptional(
+		playgroundToolNameTestInitScript,
+		"Validate and test a candidate workbench initialization script (or the saved init.sh).",
+		map[string]any{
+			"mode":       playgroundPropEnum(modeDesc, modes, "local"),
+			"script":     playgroundPropStr("Optional bash script content. If omitted, tests the saved init.sh."),
+			"timeout_ms": playgroundPropInt("Optional timeout in milliseconds for local mode.", 120000, 1000, 300000),
+		},
+		[]string{},
+	)
+}
+
+func playgroundToolDefQuestion() InferenceChatTool {
+	return playgroundToolDefinitionOptional(
+		playgroundToolNameQuestion,
+		"Ask the user one or more structured questions to gather preferences or clarify ambiguous requirements. Put the recommended option first with '(Recommended)'. A free-text custom answer is shown automatically unless custom=false.",
+		map[string]any{
+			"questions": map[string]any{
+				"type": "array", "description": "Questions to ask (1 to 6).", "minItems": 1, "maxItems": 6,
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"question": playgroundPropStr("Complete question text."),
+						"header":   playgroundPropStr("Short chip title (max 30 chars)."),
+						"options": map[string]any{
+							"type": "array", "description": "Available choices.",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"label":       playgroundPropStr("Concise option label."),
+									"description": playgroundPropStr("Optional brief explanation."),
+								},
+								"required": []string{"label"},
+							},
+						},
+						"multiple": playgroundPropBool("Allow selecting multiple options.", false),
+						"custom":   playgroundPropBool("Allow typing a custom free-text answer.", true),
+					},
+					"required": []string{"question", "header", "options"},
+				},
+			},
+		},
+		[]string{"questions"},
+	)
+}
+
+func playgroundToolDefSkill() InferenceChatTool {
+	return playgroundToolDefinition(
+		playgroundToolNameSkill,
+		"Load the full instructions for one of the available skills listed in the system prompt.",
+		map[string]any{"name": playgroundPropStr("Exact skill name from the Available skills list.")},
+		[]string{"name"},
+	)
+}
+
+func playgroundToolDefsPod(readOnly bool) []InferenceChatTool {
+	tools := []InferenceChatTool{
+		playgroundToolDefinitionOptional(
+			playgroundToolNameRead,
+			"Read a file with line numbers, or list directory entries. Capped at 50 KB or 2000 lines per call.",
+			map[string]any{
+				"path":   playgroundPropStr("Relative or absolute file or directory path."),
+				"offset": playgroundPropInt("1-based line or entry number to start from.", 1, 1, 0),
+				"limit":  playgroundPropInt("Maximum lines or entries (default 2000, max 2000).", 2000, 1, 2000),
+			},
+			[]string{"path"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameGlob,
+			"Find files by glob pattern relative to the workspace (supports **).",
+			map[string]any{
+				"pattern": playgroundPropStr("Glob pattern such as **/*.go."),
+				"path":    playgroundPropStr("Optional base directory."),
+				"limit":   playgroundPropInt("Maximum matches (default 200, max 1000).", 200, 1, 1000),
+			},
+			[]string{"pattern"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameGrep,
+			"Search file contents with a Go regular expression.",
+			map[string]any{
+				"pattern":        playgroundPropStr("Go regular expression."),
+				"path":           playgroundPropStr("Optional base directory."),
+				"glob":           playgroundPropStr("Optional glob filter for file paths."),
+				"case_sensitive": playgroundPropBool("Match case-sensitively.", true),
+				"limit":          playgroundPropInt("Maximum matching lines (default 100, max 500).", 100, 1, 500),
+			},
+			[]string{"pattern"},
+		),
+	}
+	if readOnly {
+		return tools
+	}
+	return append(tools,
+		playgroundToolDefinition(
+			playgroundToolNameWrite,
+			"Create or overwrite a file. Parent directories are created automatically. Prefer edit for existing files.",
+			map[string]any{
+				"path":    playgroundPropStr("Relative or absolute file path."),
+				"content": playgroundPropStr("Complete file content to write."),
+			},
+			[]string{"path", "content"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameEdit,
+			"Replace exact text in an existing file. Pass old_string/new_string for a single edit, or edits[] for disjoint atomic edits.",
+			map[string]any{
+				"path":        playgroundPropStr("Relative or absolute file path."),
+				"old_string":  playgroundPropStr("Exact text to replace."),
+				"new_string":  playgroundPropStr("Replacement text."),
+				"replace_all": playgroundPropBool("Replace every occurrence.", false),
+				"edits": map[string]any{
+					"type": "array", "description": "Disjoint replacements applied atomically.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"old_string":  playgroundPropStr("Exact text to replace."),
+							"new_string":  playgroundPropStr("Replacement text."),
+							"replace_all": playgroundPropBool("Replace every occurrence.", false),
+						},
+						"required":             []string{"old_string", "new_string"},
+						"additionalProperties": false,
+					},
+				},
+			},
+			[]string{"path"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameBash,
+			"Run a shell command inside the attached UCloud workbench job. Set background=true for servers/watchers to get a process_id managed with the process tool.",
+			map[string]any{
+				"command":    playgroundPropStr("Shell command to execute."),
+				"cwd":        playgroundPropStr("Optional absolute working directory."),
+				"timeout_ms": playgroundPropInt("Foreground timeout in ms (default 30000, max 300000).", 30000, 1000, 300000),
+				"background": playgroundPropBool("Run in background and return process_id.", false),
+			},
+			[]string{"command"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameProcess,
+			"Manage background processes started with bash background=true (list, output, wait, kill).",
+			map[string]any{
+				"action":        playgroundPropEnum("Action to perform.", []string{"list", "output", "wait", "kill"}, ""),
+				"process_id":    playgroundPropStr("Process ID returned by background bash."),
+				"timeout_ms":    playgroundPropInt("Wait timeout in ms (default 10000, max 60000).", 10000, 1, 60000),
+				"max_bytes":     playgroundPropInt("Max combined stdout/stderr bytes (default 65536, max 262144).", 65536, 1, 262144),
+				"stdout_cursor": map[string]any{"type": "integer", "description": "Stdout byte cursor from previous result."},
+				"stderr_cursor": map[string]any{"type": "integer", "description": "Stderr byte cursor from previous result."},
+			},
+			[]string{"action"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameAttachJobFile,
+			"Attach a file from the job working folder or a mounted UCloud folder to the current chat reply. Supported images and videos are snapshotted and return a markdown embed.",
+			map[string]any{
+				"path":  playgroundPropStr("Absolute path inside the job working folder or mounted UCloud folder."),
+				"label": playgroundPropStr("Optional display label."),
+			},
+			[]string{"path"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameExposePort,
+			"Expose an HTTP/HTTPS/WebSocket server running in the workbench job on a private UCloud-authenticated web link. Server must listen on 0.0.0.0.",
+			map[string]any{
+				"port":   playgroundPropInt("TCP port (1-65535).", 0, 1, 65535),
+				"name":   playgroundPropStr("Optional short hostname-safe label."),
+				"reason": playgroundPropStr("Brief explanation of what is running on this port."),
+				"tls":    playgroundPropBool("Set true only if server speaks HTTPS/TLS.", false),
+				"path":   playgroundPropStr("Optional relative URL path starting with /."),
+			},
+			[]string{"port", "reason"},
+		),
+		playgroundToolDefinition(
+			playgroundToolNameClosePort,
+			"Remove a previously exposed private web interface on the workbench job.",
+			map[string]any{"name": playgroundPropStr("Name of the exposed interface to close.")},
+			[]string{"name"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameRequestFolderMount,
+			"Ask the user to mount an additional UCloud folder into the running compute job.",
+			map[string]any{
+				"reason":         playgroundPropStr("Why this folder is needed."),
+				"folder_hint":    playgroundPropStr("Short description of which folder to select."),
+				"suggested_path": playgroundPropStr("Optional UCloud folder path if known."),
+			},
+			[]string{"reason"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameRequestExtendTime,
+			"Ask the user to extend the time allocation of the attached compute job.",
+			map[string]any{
+				"reason":         playgroundPropStr("Why more time is needed."),
+				"extend_minutes": playgroundPropInt("Suggested additional minutes.", 60, 1, 0),
+			},
+			[]string{"reason"},
+		),
+	)
+}
+
+func playgroundToolDefsSubagents() []InferenceChatTool {
+	return []InferenceChatTool{
+		playgroundToolDefinitionOptional(
+			playgroundToolNameSpawnSubagent,
+			"Spawn an asynchronous background sub-agent with an isolated context window. Returns subagent_id immediately.",
+			map[string]any{
+				"title":  playgroundPropStr("Short 3-6 word task title."),
+				"prompt": playgroundPropStr("Complete, self-contained task instructions and context."),
+				"mode":   playgroundPropEnum("Execution mode: explore (read-only) or general (full tools).", []string{"general", "explore"}, "general"),
+			},
+			[]string{"title", "prompt"},
+		),
+		playgroundToolDefinitionOptional(
+			playgroundToolNameSubagent,
+			"Inspect, wait for, or stop background sub-agents started with spawn_subagent.",
+			map[string]any{
+				"action":          playgroundPropEnum("Operation to perform.", []string{"list", "status", "wait", "stop"}, ""),
+				"subagent_id":     playgroundPropStr("ID returned by spawn_subagent."),
+				"timeout_seconds": playgroundPropInt("Maximum seconds to wait (default 30, max 120).", 30, 1, 120),
+			},
+			[]string{"action"},
+		),
+	}
+}
+
+func (app *InferencePlaygroundApp) playgroundToolsForRun(threadId string, wsCtx *playgroundWorkspaceContext, hasSkills bool) []InferenceChatTool {
+	app.mu.Lock()
+	isSubagent := false
+	subagentMode := ""
+	hasWorkbench := false
+	internetDenied := app.threadInternetDeniedLocked(threadId)
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		isSubagent = thread.ParentThreadId != ""
+		subagentMode = thread.SubagentMode
+		hasWorkbench = thread.WorkbenchId != ""
+	}
+	app.mu.Unlock()
+
+	isExplore := isSubagent && subagentMode == "explore"
+	var tools []InferenceChatTool
+
+	if wsCtx != nil {
+		tools = append(tools, playgroundToolDefsPod(isExplore)...)
+		wsInternetEnabled := wsCtx.InternetAccess == playgroundWorkbenchInternetEnabled
+		if wsInternetEnabled {
+			tools = append(tools, playgroundToolDefWebFetch())
+		} else if !isSubagent && !wsCtx.InternetAccessRequested && !shared.IsSensitiveProject(app.Owner.Project.Value) {
+			tools = append(tools, playgroundToolDefRequestInternet())
+		}
+		if !isExplore && wsCtx.WorkbenchId != "" {
+			tools = append(tools, playgroundToolDefTestInitScript(wsCtx.InitScriptCacheEnabled))
+			if !isSubagent {
+				tools = append(tools, playgroundToolDefProposeInitScript(false))
+			}
+		}
+	} else {
+		if internetDenied {
+			if !isSubagent {
+				tools = append(tools, playgroundToolDefRequestInternet())
+			}
+		} else {
+			tools = append(tools, playgroundToolDefWebFetch())
+		}
+		if !isSubagent {
+			if hasWorkbench {
+				tools = append(tools, playgroundToolDefProposeInitScript(true))
+			} else {
+				tools = append(tools, playgroundToolDefProposeWorkbench())
+			}
+		}
 	}
 
+	if hasSkills {
+		tools = append(tools, playgroundToolDefSkill())
+	}
 	if !isSubagent {
+		tools = append(tools, playgroundToolDefQuestion())
+		tools = append(tools, playgroundToolDefsSubagents()...)
+	}
+	if !isExplore {
 		tools = append(tools, playgroundImageToolDefinitions(app.ImageGenerationModel != "", app.ImageEditModel != "")...)
 		if app.TranscriptionModel != "" {
 			tools = append(tools, app.playgroundTranscriptionToolDefinition())
@@ -77,431 +507,973 @@ func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(thre
 	return tools
 }
 
-func (app *InferencePlaygroundApp) threadHasWorkbenchLocked(threadId string) bool {
-	workbenchId := ""
-	if thread, ok := app.threadByIdLocked(threadId); ok {
-		workbenchId = strings.TrimSpace(thread.WorkbenchId)
+func playgroundParseQuestionArgs(call InferenceChatToolCall) ([]playgroundQuestionItem, string) {
+	var raw struct {
+		Questions []struct {
+			Header   string `json:"header"`
+			Question string `json:"question"`
+			Options  []struct {
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"options"`
+			Multiple bool  `json:"multiple"`
+			Custom   *bool `json:"custom"`
+		} `json:"questions"`
 	}
-	if workbenchId == "" {
-		return false
+	if errMsg := playgroundToolDecodeArgs(call, &raw); errMsg != "" {
+		return nil, errMsg
 	}
-	_, exists := app.workbenchIndexLocked(workbenchId)
-	return exists
+	if len(raw.Questions) == 0 {
+		return nil, "questions must contain at least one question"
+	}
+	if len(raw.Questions) > 6 {
+		raw.Questions = raw.Questions[:6]
+	}
+	items := make([]playgroundQuestionItem, 0, len(raw.Questions))
+	for i, q := range raw.Questions {
+		questionText := strings.TrimSpace(q.Question)
+		if questionText == "" {
+			return nil, fmt.Sprintf("questions[%d].question must not be empty", i)
+		}
+		header := strings.TrimSpace(q.Header)
+		if header == "" {
+			header = fmt.Sprintf("Question %d", i+1)
+		}
+		if len(header) > 40 {
+			header = header[:40]
+		}
+		customAllowed := q.Custom == nil || *q.Custom
+		options := make([]playgroundQuestionOption, 0, len(q.Options))
+		for _, opt := range q.Options {
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				continue
+			}
+			options = append(options, playgroundQuestionOption{Label: label, Description: strings.TrimSpace(opt.Description)})
+			if len(options) >= 12 {
+				break
+			}
+		}
+		if len(options) == 0 && !customAllowed {
+			return nil, fmt.Sprintf("questions[%d] must provide at least one option or allow custom answers", i)
+		}
+		items = append(items, playgroundQuestionItem{
+			Header:   header,
+			Question: questionText,
+			Options:  options,
+			Multiple: q.Multiple,
+			Custom:   customAllowed,
+		})
+	}
+	return items, ""
 }
 
-func playgroundToolFromAgentLoop(t agentloop.AgentChatTool) InferenceChatTool {
-	strict := util.OptNone[bool]()
-	if t.Function.Strict != nil {
-		strict = util.OptValue(*t.Function.Strict)
+func playgroundFormatQuestionResult(callId string, questions []playgroundQuestionItem, decision playgroundApprovalDecision) playgroundToolResult {
+	if !decision.Approved {
+		reason := strings.TrimSpace(decision.Error)
+		if reason == "" {
+			reason = "user dismissed the questions without answering"
+		}
+		return playgroundToolOK(callId, map[string]any{"status": "dismissed", "reason": reason})
 	}
-	return InferenceChatTool{
-		Type: t.Type,
-		Function: InferenceChatToolFunction{
-			Name:        t.Function.Name,
-			Description: t.Function.Description,
-			Parameters:  t.Function.Parameters,
-			Strict:      strict,
-		},
+	answers := make([]playgroundQuestionAnswer, len(questions))
+	summaryParts := make([]string, 0, len(questions))
+	for i, q := range questions {
+		var vals []string
+		if i < len(decision.Answers) {
+			for _, a := range decision.Answers[i].Answers {
+				if trimmed := strings.TrimSpace(a); trimmed != "" {
+					vals = append(vals, trimmed)
+				}
+			}
+		}
+		answers[i] = playgroundQuestionAnswer{Question: q.Question, Answers: vals}
+		joined := "(unanswered)"
+		if len(vals) > 0 {
+			joined = strings.Join(vals, ", ")
+		}
+		summaryParts = append(summaryParts, fmt.Sprintf("%q=%q", q.Question, joined))
 	}
+	return playgroundToolOK(callId, map[string]any{
+		"status":  "answered",
+		"answers": answers,
+		"summary": "User answered: " + strings.Join(summaryParts, ", "),
+	})
 }
 
-func playgroundToolDefinition(name string, description string, properties map[string]any, required []string) InferenceChatTool {
-	return InferenceChatTool{Type: "function", Function: InferenceChatToolFunction{Name: name, Description: description, Strict: util.OptValue(true), Parameters: map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}}}
-}
-
-func playgroundToolDefinitionWithOptionalFields(name string, description string, properties map[string]any, required []string) InferenceChatTool {
-	tool := playgroundToolDefinition(name, description, properties, required)
-	tool.Function.Strict = util.OptValue(false)
-	return tool
-}
-
-func (app *InferencePlaygroundApp) playgroundToolDispatch(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+func (app *InferencePlaygroundApp) playgroundExecuteTool(
+	ctx context.Context,
+	turn *playgroundTurn,
+	wsCtx *playgroundWorkspaceContext,
+	call InferenceChatToolCall,
+	seenNested map[string]bool,
+) playgroundToolResult {
 	name := strings.TrimSpace(call.Function.Name)
-	if call.Id == "" {
-		call.Id = name
-	}
-	if !app.playgroundToolAvailableForThread(threadId, name) {
-		return playgroundToolResult{Message: playgroundToolError(call.Id, fmt.Sprintf("tool %q is not available", name)), Error: "tool is not available"}
-	}
-
-	if name == playgroundInternetToolRequestAccess {
-		return app.inferenceToolRequestInternetAccess(ctx, threadId, call)
-	}
-	if name == playgroundInternetToolWebFetch {
-		var args struct {
-			URL string `json:"url"`
-		}
-		_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
-		if message := app.ensureInternetAccessForTool(ctx, threadId, strings.TrimSpace(args.URL)); message != "" {
-			return playgroundToolResult{Message: playgroundToolError(call.Id, message), Error: message}
-		}
-	}
-
 	switch name {
-	case "transcribe_file":
-		return app.playgroundTranscribeTool(ctx, call)
+	case playgroundToolNameRead, playgroundToolNameWrite, playgroundToolNameEdit,
+		playgroundToolNameGlob, playgroundToolNameGrep, playgroundToolNameBash, playgroundToolNameProcess:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		return app.playgroundExecPodTool(ctx, turn.ThreadId, wsCtx, call, seenNested)
+
+	case playgroundToolNameWebFetch:
+		if wsCtx != nil {
+			return app.playgroundExecPodTool(ctx, turn.ThreadId, wsCtx, call, seenNested)
+		}
+		return app.playgroundRunTier1WebFetch(ctx, turn.ThreadId, call)
+
+	case playgroundToolNameTestInitScript:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		var modeArgs struct {
+			Mode string `json:"mode"`
+		}
+		_ = playgroundToolDecodeArgs(call, &modeArgs)
+		if strings.EqualFold(strings.TrimSpace(modeArgs.Mode), "build") {
+			return app.playgroundRunTestInitScriptBuild(ctx, turn.ThreadId, wsCtx, call)
+		}
+		return app.playgroundExecPodTool(ctx, turn.ThreadId, wsCtx, call, seenNested)
+
+	case playgroundToolNameAttachJobFile:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		return app.playgroundToolAttachJobFile(turn.ThreadId, wsCtx.JobId, call)
+
+	case playgroundToolNameExposePort:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		return app.playgroundToolExposePort(ctx, turn.ThreadId, wsCtx, call)
+
+	case playgroundToolNameClosePort:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		return app.playgroundToolClosePort(wsCtx.JobId, call)
+
+	case playgroundToolNameRequestInternetAccess:
+		return app.playgroundToolRequestInternet(ctx, turn.ThreadId, wsCtx, call)
+
+	case playgroundToolNameProposeWorkbench:
+		return app.playgroundToolProposeWorkbench(ctx, turn.ThreadId, call)
+
+	case playgroundToolNameProposeInitScriptUpdate:
+		return app.playgroundToolProposeInitScript(ctx, turn.ThreadId, wsCtx, call)
+
+	case playgroundToolNameRequestFolderMount:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		return app.playgroundToolRequestFolderMount(ctx, turn.ThreadId, call)
+
+	case playgroundToolNameRequestExtendTime:
+		if wsCtx == nil {
+			return playgroundToolFail(call.Id, "no workbench job is attached")
+		}
+		return app.playgroundToolRequestExtendTime(ctx, turn.ThreadId, call)
+
+	case playgroundToolNameQuestion:
+		return app.playgroundToolQuestion(ctx, turn.ThreadId, call)
+
+	case playgroundToolNameSkill:
+		return app.playgroundToolSkill(ctx, turn.ThreadId, wsCtx, call)
+
+	case playgroundToolNameSpawnSubagent:
+		return app.playgroundToolSpawnSubagent(ctx, turn.ThreadId, turn.ChatModel, call)
+
+	case playgroundToolNameSubagent:
+		return app.playgroundToolManageSubagent(ctx, turn.ThreadId, call)
+
 	case "generate_image", "edit_image":
 		return app.playgroundImageTool(ctx, call)
-	case agentloop.AgentToolNameQuestion:
-		return app.inferenceToolQuestion(ctx, threadId, call)
-	case agentloop.AgentToolNameSkill:
-		return app.inferenceToolSkill(threadId, call)
-	case playgroundWorkbenchToolPropose:
-		return app.inferenceToolProposeWorkbench(ctx, threadId, call)
-	case playgroundWorkbenchToolProposeInitScript:
-		return app.inferenceToolProposeInitScriptUpdate(ctx, threadId, call)
-	case playgroundInternetToolWebFetch:
-		return app.inferenceToolWebFetch(ctx, call)
-	case agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
-		modelId := ""
-		if turn, ok := ctx.Value(playgroundTurnKey{}).(*playgroundTurn); ok && turn != nil {
-			modelId = turn.ChatModel
-		}
-		resp := app.playgroundHandleSubagentToolProxy(ctx, threadId, modelId, agentloop.AgentChatToolCall{
-			Id:   call.Id,
-			Type: call.Type,
-			Function: agentloop.AgentChatToolCallFunction{
-				Name:      call.Function.Name,
-				Arguments: call.Function.Arguments,
-			},
-		})
-		if resp.Error != "" {
-			return playgroundToolResult{Message: playgroundToolError(call.Id, resp.Error), Output: resp.Output, Error: resp.Error}
-		}
-		return playgroundToolResult{Message: playgroundToolMessage(call.Id, resp.Output), Output: resp.Output}
+
+	case "transcribe_file":
+		return app.playgroundTranscribeTool(ctx, call)
+
 	default:
-		return playgroundToolResult{Message: playgroundToolError(call.Id, fmt.Sprintf("tool %q is not supported", name)), Error: "tool is not supported"}
+		return playgroundToolFail(call.Id, "unknown tool: "+name)
 	}
 }
 
-func (app *InferencePlaygroundApp) inferenceToolWebFetch(ctx context.Context, call InferenceChatToolCall) playgroundToolResult {
-	agentCall := agentloop.AgentChatToolCall{
-		Id:   call.Id,
-		Type: call.Type,
-		Function: agentloop.AgentChatToolCallFunction{
-			Name:      call.Function.Name,
-			Arguments: call.Function.Arguments,
-		},
+func (app *InferencePlaygroundApp) playgroundRunTier1WebFetch(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		URL        string `json:"url"`
+		Format     string `json:"format"`
+		TimeoutMs  int    `json:"timeout_ms"`
+		MaxTokens  int    `json:"max_tokens"`
+		Query      string `json:"query"`
+		DocumentID string `json:"document_id"`
+		Cursor     string `json:"cursor"`
 	}
-	res := agentloop.AgentWebFetchRun(ctx, agentCall, playgroundWebFetchCacheDir(app.Owner), playgroundHardenedWebFetchTransport())
-	if res.Error != "" {
-		return playgroundToolResult{
-			Message: playgroundToolError(call.Id, res.Error),
-			Output:  res.Output,
-			Error:   res.Error,
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	if !app.ensureInternetPermission(ctx, threadId, args.URL, "") {
+		return playgroundToolFail(call.Id, "Internet access was declined by the user.")
+	}
+	args.URL = strings.TrimSpace(args.URL)
+	if args.URL == "" && args.DocumentID == "" {
+		return playgroundToolFail(call.Id, "url or document_id is required")
+	}
+	args.Format = strings.ToLower(strings.TrimSpace(args.Format))
+	if args.Format == "" {
+		args.Format = "markdown"
+	}
+	if args.Format != "markdown" && args.Format != "html" {
+		return playgroundToolFail(call.Id, "format must be markdown or html")
+	}
+	if args.TimeoutMs <= 0 {
+		args.TimeoutMs = playgroundWebFetchDefaultMs
+	}
+	args.TimeoutMs = min(max(args.TimeoutMs, 1000), playgroundWebFetchMaxMs)
+	if args.MaxTokens <= 0 {
+		args.MaxTokens = inferencetools.WebFetchDefaultTokens
+	}
+	args.MaxTokens = min(args.MaxTokens, inferencetools.WebFetchMaxTokens)
+
+	output, err := inferencetools.WebFetchExecute(ctx, playgroundToolJSON(args), playgroundWebFetchCacheDir(app.Owner), playgroundHardenedWebFetchTransport())
+	if err != nil {
+		return playgroundToolFail(call.Id, err.Error())
+	}
+	output = strings.TrimSpace(output)
+	if !json.Valid([]byte(output)) {
+		return playgroundToolFail(call.Id, "web fetch returned an invalid or incomplete result")
+	}
+	return playgroundToolResult{Message: playgroundToolMessage(call.Id, output), Output: output}
+}
+
+func (app *InferencePlaygroundApp) playgroundToolQuestion(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+	questions, errMsg := playgroundParseQuestionArgs(call)
+	if errMsg != "" {
+		return playgroundToolFail(call.Id, errMsg)
+	}
+	decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
+		Active:     true,
+		Kind:       playgroundApprovalQuestion,
+		ThreadId:   threadId,
+		ToolCallId: call.Id,
+		Title:      "Questions",
+		Questions:  questions,
+	})
+	return playgroundFormatQuestionResult(call.Id, questions, decision)
+}
+
+func (app *InferencePlaygroundApp) playgroundToolSkill(ctx context.Context, threadId string, wsCtx *playgroundWorkspaceContext, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Name string `json:"name"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	wbFolder, workDir := "", ""
+	if wsCtx != nil {
+		wbFolder = wsCtx.FolderPath
+		workDir = wsCtx.WorkDir
+	} else {
+		app.mu.Lock()
+		if thread, ok := app.threadByIdLocked(threadId); ok {
+			wbFolder = thread.WorkspaceFolder
+			if wb, has := app.workbenchByIdLocked(thread.WorkbenchId); has && wbFolder == "" {
+				wbFolder = wb.FolderPath
+			}
+		}
+		app.mu.Unlock()
+	}
+	loaded, ok := playgroundLoadSkillByName(app.Owner, wbFolder, workDir, args.Name, wsCtx != nil)
+	if !ok {
+		return playgroundToolFail(call.Id, fmt.Sprintf("skill %q not found", args.Name))
+	}
+	if wsCtx != nil && loaded.Scope != "workbench" {
+		if stagedDir, stageErr := app.playgroundStageSkillOnPod(ctx, wsCtx.JobId, loaded); stageErr == nil && stagedDir != "" {
+			loaded.BaseDir = stagedDir
 		}
 	}
-	return playgroundToolResult{
-		Message: playgroundToolMessage(call.Id, res.Output),
-		Output:  res.Output,
+	payload := map[string]any{
+		"name":        loaded.Name,
+		"description": loaded.Description,
+		"scope":       loaded.Scope,
+		"content":     loaded.Body,
 	}
+	if loaded.BaseDir != "" {
+		payload["base_dir"] = loaded.BaseDir
+	}
+	if len(loaded.Files) > 0 {
+		payload["files"] = loaded.Files
+	}
+	return playgroundToolOK(call.Id, payload)
 }
 
-func (app *InferencePlaygroundApp) inferenceToolProposeWorkbench(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+func (app *InferencePlaygroundApp) playgroundToolRequestInternet(ctx context.Context, threadId string, wsCtx *playgroundWorkspaceContext, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Reason string `json:"reason"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	if wsCtx == nil {
+		granted := app.ensureInternetPermission(ctx, threadId, "", args.Reason)
+		return playgroundToolOK(call.Id, map[string]any{"granted": granted})
+	}
+	if shared.IsSensitiveProject(app.Owner.Project.Value) {
+		return playgroundToolFail(call.Id, "Internet access cannot be enabled in a sensitive project.")
+	}
+	if wsCtx.InternetAccess == playgroundWorkbenchInternetEnabled {
+		return playgroundToolOK(call.Id, map[string]any{"granted": true, "already_enabled": true})
+	}
+	if wsCtx.InternetAccessRequested {
+		return playgroundToolFail(call.Id, "Internet access has already been requested for this workbench.")
+	}
+	decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
+		Active:      true,
+		Kind:        playgroundApprovalInternet,
+		ThreadId:    threadId,
+		ToolCallId:  call.Id,
+		WorkbenchId: wsCtx.WorkbenchId,
+		Title:       "Enable internet access",
+		Reason:      strings.TrimSpace(args.Reason),
+	})
+	app.mu.Lock()
+	var wbToSave *playgroundWorkbench
+	if wb, ok := app.workbenchByIdLocked(wsCtx.WorkbenchId); ok {
+		wb.InternetAccessRequested = true
+		if decision.Approved {
+			wb.InternetAccess = playgroundWorkbenchInternetEnabled
+		}
+		wb.UpdatedAt = time.Now().UnixMilli()
+		c := *wb
+		wbToSave = &c
+		app.hubBroadcastWorkbenchUpsertLocked(c)
+	}
+	app.mu.Unlock()
+	wsCtx.InternetAccessRequested = true
+	if wbToSave != nil {
+		owner := app.Owner
+		go func() { _, _ = inferencePlaygroundWorkbenchWrite(owner.CreatedBy, owner.Project, *wbToSave) }()
+	}
+	if !decision.Approved {
+		return playgroundToolOK(call.Id, map[string]any{"granted": false})
+	}
+	if applyErr := shared.JobApplyInternetAccess(wsCtx.JobId, true); applyErr != nil {
+		return playgroundToolFail(call.Id, applyErr.Why)
+	}
+	wsCtx.InternetAccess = playgroundWorkbenchInternetEnabled
+	return playgroundToolOK(call.Id, map[string]any{"granted": true})
+}
+
+func (app *InferencePlaygroundApp) playgroundToolProposeWorkbench(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
 	var args struct {
 		Reason                   string  `json:"reason"`
 		Name                     string  `json:"name"`
 		MinCpu                   float64 `json:"min_cpu"`
 		MinMemoryGb              float64 `json:"min_memory_gb"`
 		SuggestedDurationMinutes int     `json:"suggested_duration_minutes"`
-		SuggestedFoldersHint     string  `json:"suggested_folders_hint"`
 		SuggestedFolderName      string  `json:"suggested_folder_name"`
+		SuggestedFoldersHint     string  `json:"suggested_folders_hint"`
 		InitScript               string  `json:"init_script"`
 	}
-	if err := playgroundToolDecodeArgs(call, &args); err != "" {
-		return playgroundToolResult{Message: playgroundToolError(call.Id, err), Error: err}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
 	}
-	if args.SuggestedDurationMinutes <= 0 {
-		args.SuggestedDurationMinutes = 60
-	}
-	if args.MinCpu <= 0 {
-		args.MinCpu = 1
-	}
-	if args.MinMemoryGb <= 0 {
-		args.MinMemoryGb = 2
-	}
-	if len(args.InitScript) > playgroundWorkbenchMaxInitScript {
-		args.InitScript = args.InitScript[:playgroundWorkbenchMaxInitScript]
-	}
-
-	decision := app.requestWorkspaceProposal(ctx, threadId, agentloop.AgentPendingApproval{
+	decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
 		Active:                   true,
-		Kind:                     agentloop.AgentApprovalWorkbench,
+		Kind:                     playgroundApprovalWorkbench,
 		ThreadId:                 threadId,
 		ToolCallId:               call.Id,
-		Title:                    "Create a workbench?",
+		Title:                    "Start workbench",
 		Reason:                   strings.TrimSpace(args.Reason),
-		SuggestedName:            playgroundWorkbenchName(args.Name),
-		SuggestedDurationMinutes: args.SuggestedDurationMinutes,
-		SuggestedFoldersHint:     strings.TrimSpace(args.SuggestedFoldersHint),
-		SuggestedFolderName:      strings.TrimSpace(args.SuggestedFolderName),
+		SuggestedName:            strings.TrimSpace(args.Name),
 		MinCpu:                   args.MinCpu,
 		MinMemoryGb:              args.MinMemoryGb,
-		SuggestedInitScript:      strings.TrimSpace(args.InitScript),
+		SuggestedDurationMinutes: args.SuggestedDurationMinutes,
+		SuggestedFolderName:      strings.TrimSpace(args.SuggestedFolderName),
+		SuggestedFoldersHint:     strings.TrimSpace(args.SuggestedFoldersHint),
+		SuggestedInitScript:      args.InitScript,
 	})
-
-	if decision.Approved && strings.TrimSpace(decision.JobId) != "" {
-		output := playgroundToolJSON(map[string]any{
-			"status":       "attached",
-			"workbench_id": decision.WorkbenchId,
-			"job_id":       decision.JobId,
-			"folder":       decision.FolderPath,
-			"message":      "Workbench is attached. Continue executing the user's task using bash and job tools inside the workbench.",
-		})
-		return playgroundToolResult{
-			Message:            playgroundToolMessage(call.Id, output),
-			Output:             output,
-			HandoffToWorkspace: true,
-		}
+	if !decision.Approved {
+		return playgroundToolOK(call.Id, map[string]any{"approved": false, "reason": decision.Error})
 	}
-
-	msg := decision.Error
-	if msg == "" {
-		msg = "user declined the workbench"
-	}
-	output := playgroundToolJSON(map[string]any{
-		"status": "declined",
-		"reason": msg,
+	res := playgroundToolOK(call.Id, map[string]any{
+		"approved":     true,
+		"workbench_id": decision.WorkbenchId,
+		"job_id":       decision.JobId,
+		"folder_path":  decision.FolderPath,
 	})
-	return playgroundToolResult{
-		Message: playgroundToolMessage(call.Id, output),
-		Output:  output,
-	}
+	res.HandoffToWorkspace = decision.JobId != ""
+	return res
 }
 
-func (app *InferencePlaygroundApp) inferenceToolProposeInitScriptUpdate(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+func (app *InferencePlaygroundApp) playgroundToolProposeInitScript(ctx context.Context, threadId string, wsCtx *playgroundWorkspaceContext, call InferenceChatToolCall) playgroundToolResult {
 	var args struct {
 		Reason     string `json:"reason"`
 		InitScript string `json:"init_script"`
 	}
-	if err := playgroundToolDecodeArgs(call, &args); err != "" {
-		return playgroundToolResult{Message: playgroundToolError(call.Id, err), Error: err}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
 	}
-	if len(args.InitScript) > playgroundWorkbenchMaxInitScript {
-		args.InitScript = args.InitScript[:playgroundWorkbenchMaxInitScript]
-	}
-
+	wbId := ""
+	currentScript := ""
 	app.mu.Lock()
-	workbenchId := ""
 	if thread, ok := app.threadByIdLocked(threadId); ok {
-		workbenchId = strings.TrimSpace(thread.WorkbenchId)
+		wbId = thread.WorkbenchId
 	}
-	workbench, hasWorkbench := app.workbenchByIdLocked(workbenchId)
-	var wbCopy playgroundWorkbench
-	if hasWorkbench {
-		wbCopy = *workbench
+	var wbCopy *playgroundWorkbench
+	if wb, ok := app.workbenchByIdLocked(wbId); ok {
+		c := *wb
+		wbCopy = &c
 	}
+	owner := app.Owner
 	app.mu.Unlock()
-
-	if !hasWorkbench {
-		msg := "no workbench is attached to this thread"
-		return playgroundToolResult{Message: playgroundToolError(call.Id, msg), Error: msg}
+	if wbCopy != nil {
+		currentScript = inferencePlaygroundWorkbenchReadInitScriptFor(owner, *wbCopy)
 	}
-
-	currentScript := inferencePlaygroundWorkbenchReadInitScriptFor(app.Owner.CreatedBy, app.Owner.Project, wbCopy)
-	decision := app.requestWorkspaceProposal(ctx, threadId, agentloop.AgentPendingApproval{
+	restartMode := wsCtx == nil
+	decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
 		Active:              true,
-		Kind:                agentloop.AgentApprovalInitScriptUpdate,
+		Kind:                playgroundApprovalInitScriptUpdate,
 		ThreadId:            threadId,
 		ToolCallId:          call.Id,
-		Title:               "Update initialization script and restart workbench?",
+		WorkbenchId:         wbId,
+		Title:               "Update initialization script",
 		Reason:              strings.TrimSpace(args.Reason),
-		WorkbenchId:         wbCopy.Id,
-		SuggestedName:       wbCopy.Name,
 		CurrentInitScript:   currentScript,
-		SuggestedInitScript: strings.TrimSpace(args.InitScript),
-		RestartWorkbench:    true,
+		SuggestedInitScript: args.InitScript,
+		RestartWorkbench:    restartMode,
 	})
+	if !decision.Approved {
+		return playgroundToolOK(call.Id, map[string]any{"approved": false, "reason": decision.Error})
+	}
+	res := playgroundToolOK(call.Id, map[string]any{
+		"approved":         true,
+		"init_script_path": decision.InitScriptPath,
+		"job_id":           decision.JobId,
+	})
+	if restartMode && decision.JobId != "" {
+		res.HandoffToWorkspace = true
+	}
+	return res
+}
 
-	if decision.Approved && strings.TrimSpace(decision.JobId) != "" {
-		output := playgroundToolJSON(map[string]any{
-			"status":           "attached",
-			"workbench_id":     firstNonEmpty(decision.WorkbenchId, wbCopy.Id),
-			"job_id":           decision.JobId,
-			"folder":           firstNonEmpty(decision.FolderPath, wbCopy.FolderPath),
-			"init_script_path": decision.InitScriptPath,
-			"message":          "Initialization script updated and workbench restarted. Continue executing the user's task using bash and job tools inside the workbench.",
+func (app *InferencePlaygroundApp) playgroundToolRequestFolderMount(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Reason        string `json:"reason"`
+		FolderHint    string `json:"folder_hint"`
+		SuggestedPath string `json:"suggested_path"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
+		Active:        true,
+		Kind:          playgroundApprovalFolderMount,
+		ThreadId:      threadId,
+		ToolCallId:    call.Id,
+		Title:         "Mount folder",
+		Reason:        strings.TrimSpace(args.Reason),
+		FolderHint:    strings.TrimSpace(args.FolderHint),
+		SuggestedPath: strings.TrimSpace(args.SuggestedPath),
+	})
+	if !decision.Approved {
+		return playgroundToolOK(call.Id, map[string]any{"approved": false, "reason": decision.Error})
+	}
+	return playgroundToolOK(call.Id, map[string]any{
+		"approved":    true,
+		"mount_path":  decision.MountPath,
+		"folder_path": decision.FolderPath,
+	})
+}
+
+func (app *InferencePlaygroundApp) playgroundToolRequestExtendTime(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Reason        string `json:"reason"`
+		ExtendMinutes int    `json:"extend_minutes"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	if args.ExtendMinutes <= 0 {
+		args.ExtendMinutes = 60
+	}
+	decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
+		Active:                 true,
+		Kind:                   playgroundApprovalExtendTime,
+		ThreadId:               threadId,
+		ToolCallId:             call.Id,
+		Title:                  "Extend job time",
+		Reason:                 strings.TrimSpace(args.Reason),
+		SuggestedExtendMinutes: args.ExtendMinutes,
+	})
+	if !decision.Approved {
+		return playgroundToolOK(call.Id, map[string]any{"approved": false, "reason": decision.Error})
+	}
+	return playgroundToolOK(call.Id, map[string]any{"approved": true, "extended_by_minutes": decision.ExtendedByMins})
+}
+
+func (app *InferencePlaygroundApp) playgroundToolExposePort(ctx context.Context, threadId string, wsCtx *playgroundWorkspaceContext, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Port   int    `json:"port"`
+		Name   string `json:"name"`
+		Reason string `json:"reason"`
+		TLS    bool   `json:"tls"`
+		Path   string `json:"path"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	if args.Port < 1 || args.Port > 65535 {
+		return playgroundToolFail(call.Id, "port must be between 1 and 65535")
+	}
+	portPath := strings.TrimSpace(args.Path)
+	if portPath != "" && (!strings.HasPrefix(portPath, "/") || strings.HasPrefix(portPath, "//")) {
+		return playgroundToolFail(call.Id, "path must be a relative path starting with /")
+	}
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		name = fmt.Sprintf("port-%d", args.Port)
+	}
+	if !wsCtx.AllowExposePorts {
+		decision := app.requestApproval(ctx, threadId, playgroundPendingApproval{
+			Active:         true,
+			Kind:           playgroundApprovalExposePort,
+			ThreadId:       threadId,
+			ToolCallId:     call.Id,
+			WorkbenchId:    wsCtx.WorkbenchId,
+			Title:          "Expose web port",
+			Reason:         strings.TrimSpace(args.Reason),
+			ExposePortName: name,
+			ExposePort:     args.Port,
+			ExposePortTLS:  args.TLS,
+			ExposePortPath: portPath,
 		})
-		return playgroundToolResult{
-			Message:            playgroundToolMessage(call.Id, output),
-			Output:             output,
-			HandoffToWorkspace: true,
+		if !decision.Approved {
+			return playgroundToolOK(call.Id, map[string]any{"exposed": false, "reason": decision.Error})
+		}
+		if decision.AlwaysAllow && wsCtx.WorkbenchId != "" {
+			wsCtx.AllowExposePorts = true
+			app.mu.Lock()
+			if wb, ok := app.workbenchByIdLocked(wsCtx.WorkbenchId); ok {
+				wb.AllowExposePorts = true
+				wb.UpdatedAt = time.Now().UnixMilli()
+				wbCopy := *wb
+				app.hubBroadcastWorkbenchUpsertLocked(wbCopy)
+				owner := app.Owner
+				go func() { _, _ = inferencePlaygroundWorkbenchWrite(owner.CreatedBy, owner.Project, wbCopy) }()
+			}
+			app.mu.Unlock()
 		}
 	}
 
-	msg := decision.Error
-	if msg == "" {
-		msg = "user declined the initialization script update"
+	job, ok := ctrl.JobRetrieve(wsCtx.JobId)
+	if !ok || job == nil {
+		return playgroundToolFail(call.Id, "attached job not found")
 	}
-	output := playgroundToolJSON(map[string]any{
-		"status": "declined",
-		"reason": msg,
-	})
-	return playgroundToolResult{
-		Message: playgroundToolMessage(call.Id, output),
-		Output:  output,
+	dyn, hostname, regErr := ctrl.JobRegisterDynamicInterface(job, 0, name, args.Port, args.TLS)
+	if regErr != nil {
+		return playgroundToolFail(call.Id, regErr.Why)
 	}
+	reachable, probeStatus, warning := job_introspection.JobProbeDynamicPortWarning(job, uint16(dyn.Port))
+	part := playgroundChatMessagePart{
+		Kind:           "workspace_interface",
+		InterfaceName:  dyn.Target,
+		InterfaceJobId: job.Id,
+		InterfacePort:  dyn.Port,
+		InterfaceTLS:   dyn.TLS,
+		InterfacePath:  portPath,
+		Status:         "completed",
+	}
+	output := map[string]any{
+		"exposed":  true,
+		"name":     dyn.Target,
+		"port":     dyn.Port,
+		"tls":      dyn.TLS,
+		"hostname": hostname,
+	}
+	if portPath != "" {
+		output["path"] = portPath
+	}
+	if probeStatus != "" {
+		output["reachable"] = reachable
+		output["probe_status"] = probeStatus
+		if warning != "" {
+			output["warning"] = warning
+		}
+	}
+	res := playgroundToolOK(call.Id, output)
+	res.Parts = []playgroundChatMessagePart{part}
+	return res
 }
 
-func (app *InferencePlaygroundApp) inferenceToolQuestion(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
-	agentCall := agentloop.AgentChatToolCall{
-		Id:   call.Id,
-		Type: call.Type,
-		Function: agentloop.AgentChatToolCallFunction{
-			Name:      call.Function.Name,
-			Arguments: call.Function.Arguments,
-		},
-	}
-	questions, errMsg := agentloop.AgentParseQuestionArgs(agentCall)
-	if errMsg != "" {
-		return playgroundToolResult{Message: playgroundToolError(call.Id, errMsg), Error: errMsg}
-	}
-	title := questions[0].Header
-	if len(questions) > 1 {
-		title = fmt.Sprintf("%d questions", len(questions))
-	}
-	decision := app.requestWorkspaceProposal(ctx, threadId, agentloop.AgentPendingApproval{
-		Active:     true,
-		Kind:       agentloop.AgentApprovalQuestion,
-		ThreadId:   threadId,
-		ToolCallId: call.Id,
-		Title:      title,
-		Questions:  questions,
-	})
-	res := agentloop.AgentFormatQuestionResult(call.Id, questions, decision)
-	return playgroundToolResult{
-		Message: playgroundToolMessage(call.Id, res.Output),
-		Output:  res.Output,
-		Error:   res.Error,
-	}
-}
-
-func (app *InferencePlaygroundApp) inferenceToolSkill(threadId string, call InferenceChatToolCall) playgroundToolResult {
+func (app *InferencePlaygroundApp) playgroundToolClosePort(jobId string, call InferenceChatToolCall) playgroundToolResult {
 	var args struct {
 		Name string `json:"name"`
-		File string `json:"file"`
 	}
-	if err := playgroundToolDecodeArgs(call, &args); err != "" {
-		return playgroundToolResult{Message: playgroundToolError(call.Id, err), Error: err}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
 	}
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return playgroundToolFail(call.Id, "interface name is required")
+	}
+	job, ok := ctrl.JobRetrieve(jobId)
+	if !ok || job == nil {
+		return playgroundToolFail(call.Id, "attached job not found")
+	}
+	if remErr := ctrl.JobUnregisterDynamicInterface(job, 0, name); remErr != nil {
+		return playgroundToolFail(call.Id, remErr.Why)
+	}
+	return playgroundToolOK(call.Id, map[string]any{"closed": true, "name": name})
+}
+
+func (app *InferencePlaygroundApp) playgroundToolAttachJobFile(threadId string, jobId string, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Path  string `json:"path"`
+		Label string `json:"label"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	containerPath := strings.TrimSpace(args.Path)
+	if containerPath == "" || !filepath.IsAbs(containerPath) {
+		return playgroundToolFail(call.Id, "path must be an absolute container path")
+	}
+	job, ok := ctrl.JobRetrieve(jobId)
+	if !ok || job == nil {
+		return playgroundToolFail(call.Id, "attached job not found")
+	}
+	ucloudPath, ok := shared.ContainerPathToUCloudFileMount(job, containerPath)
+	if !ok {
+		return playgroundToolFail(call.Id, "path is not inside a mounted UCloud folder or the job working folder")
+	}
+	internalPath, _, ok := playgroundResolveAuthorizedUCloudPath(app.Owner, ucloudPath, true)
+	if !ok {
+		return playgroundToolFail(call.Id, "unable to resolve UCloud file path")
+	}
+	info, err := filesystem.Stat(internalPath)
+	if err != nil || info.IsDir() {
+		return playgroundToolFail(call.Id, "job file does not exist or is a directory")
+	}
+
+	label := strings.TrimSpace(args.Label)
+	if label == "" {
+		label = filepath.Base(containerPath)
+	}
+	ext := strings.ToLower(filepath.Ext(containerPath))
+	part := playgroundChatMessagePart{
+		Kind:                   "workspace_file",
+		FileName:               label,
+		FilePath:               ucloudPath,
+		WorkspacePath:          ucloudPath,
+		WorkspaceContainerPath: containerPath,
+		WorkspaceMimeType:      mime.TypeByExtension(ext),
+		Status:                 "completed",
+	}
+
 	app.mu.Lock()
-	wbFolder := app.playgroundThreadWorkbenchFolderLocked(threadId)
-	app.mu.Unlock()
-
-	loaded, fileContent, errMsg := playgroundLoadSkillForThread(
-		app.Owner.CreatedBy,
-		app.Owner.Project,
-		wbFolder,
-		"",
-		args.Name,
-		args.File,
-		false,
-	)
-	if errMsg != "" {
-		return playgroundToolResult{Message: playgroundToolError(call.Id, errMsg), Error: errMsg}
-	}
-	if strings.TrimSpace(args.File) != "" {
-		output := playgroundToolJSON(map[string]any{
-			"name":    strings.ToLower(strings.TrimSpace(args.Name)),
-			"file":    strings.TrimSpace(args.File),
-			"content": fileContent,
-		})
-		return playgroundToolResult{Message: playgroundToolMessage(call.Id, output), Output: output}
-	}
-	output := agentloop.AgentFormatSkillLoadedOutput(loaded)
-	return playgroundToolResult{Message: playgroundToolMessage(call.Id, output), Output: output}
-}
-
-func (app *InferencePlaygroundApp) inferenceToolRequestInternetAccess(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
-	granted := app.requestInternetPermission(ctx, threadId, "")
-	if granted {
-		return playgroundToolResult{Message: playgroundToolMessage(call.Id, playgroundToolJSON(map[string]any{"status": "granted"}))}
-	}
-	return playgroundToolResult{
-		Message: playgroundToolMessage(call.Id, playgroundToolJSON(map[string]any{"status": "denied"})),
-		Error:   "internet access was declined",
-	}
-}
-
-func playgroundToolDecodeArgs(call InferenceChatToolCall, target any) string {
-	if !json.Valid([]byte(call.Function.Arguments)) {
-		return "tool arguments must be valid JSON"
-	}
-	if err := json.Unmarshal([]byte(call.Function.Arguments), target); err != nil {
-		return "tool arguments do not match the expected schema"
-	}
-	return ""
-}
-
-func playgroundWebToolTimeoutMs(timeoutMs int) int {
-	return agentloop.AgentWebFetchTimeoutMs(timeoutMs)
-}
-
-func playgroundToolError(callId string, message string) InferenceChatMessage {
-	return playgroundToolMessage(callId, playgroundToolJSON(map[string]any{"error": message}))
-}
-
-func playgroundToolMessage(callId string, output string) InferenceChatMessage {
-	return InferenceChatMessage{Role: "tool", ToolCallID: callId, Content: inferenceChatTextContent(output)}
-}
-
-func playgroundToolJSON(value any) string {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return `{"error":"failed to encode tool result"}`
-	}
-	return string(data)
-}
-
-func (app *InferencePlaygroundApp) playgroundToolAvailableForThread(threadId string, name string) bool {
-	if app == nil {
-		return false
-	}
-	app.mu.Lock()
-	hasWorkbench := app.threadHasWorkbenchLocked(threadId)
-	wbFolder := app.playgroundThreadWorkbenchFolderLocked(threadId)
-	isSubagent := false
-	if thread, ok := app.threadByIdLocked(threadId); ok && thread.ParentThreadId != "" {
-		isSubagent = true
+	rootId := app.rootThreadIdLocked(threadId)
+	var rootThread playgroundChatThread
+	hasRoot := false
+	if t, found := app.threadByIdLocked(rootId); found {
+		rootThread = *t
+		hasRoot = true
 	}
 	app.mu.Unlock()
 
-	switch name {
-	case "transcribe_file":
-		return !isSubagent && playgroundDefaultModel(app.walletOwner(), InferenceSpeechToText) != ""
-	case "generate_image":
-		return !isSubagent && playgroundDefaultModel(app.walletOwner(), InferenceTextToImage) != ""
-	case "edit_image":
-		return !isSubagent && playgroundDefaultModel(app.walletOwner(), InferenceImageToImage) != ""
-	case playgroundWorkbenchToolProposeInitScript:
-		return !isSubagent && hasWorkbench
-	case agentloop.AgentToolNameQuestion, agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
-		return !isSubagent
-	case agentloop.AgentToolNameSkill:
-		resolved := playgroundResolveInstructionsAndSkills(app.Owner.CreatedBy, app.Owner.Project, wbFolder, "")
-		return len(resolved.Skills) > 0
-	case playgroundWorkbenchToolPropose:
-		return !isSubagent
-	case playgroundInternetToolRequestAccess, playgroundInternetToolWebFetch:
-	default:
-		return false
-	}
-
-	state := app.internetAccessState(threadId)
-	if state == "" {
-		app.mu.Lock()
-		if thread, ok := app.threadByIdLocked(threadId); ok {
-			state = thread.InternetAccess
+	previewErr, previewKind := "", ""
+	if hasRoot && slices.Contains([]string{".png", ".jpg", ".jpeg", ".webp", ".gif"}, ext) {
+		if info.Size() > playgroundImageMaxBytes {
+			previewErr = fmt.Sprintf("image exceeds %d byte inline preview limit", playgroundImageMaxBytes)
+		} else if data, readErr := filesystem.ReadFile(internalPath, playgroundImageMaxBytes); readErr != nil {
+			previewErr = "unable to read image file for inline preview"
+		} else {
+			detectedMime := http.DetectContentType(data)
+			normExt := map[string]string{
+				"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
+			}[detectedMime]
+			if normExt == "" {
+				previewErr = fmt.Sprintf("file is not a supported image format (%s)", detectedMime)
+			} else {
+				part.WorkspaceMimeType = detectedMime
+				rel, snapErr := playgroundSnapshotThreadAsset(app.Owner, rootThread, "job-file-", normExt, bytes.NewReader(data), playgroundImageMaxBytes)
+				if snapErr != "" {
+					previewErr = snapErr
+				} else {
+					part.ImagePath = rel
+					previewKind = "image"
+				}
+			}
 		}
-		app.mu.Unlock()
+	} else if hasRoot && slices.Contains([]string{".mp4", ".webm", ".mov", ".ogv"}, ext) {
+		if info.Size() > playgroundVideoMaxBytes {
+			previewErr = fmt.Sprintf("video exceeds %d byte inline preview limit", playgroundVideoMaxBytes)
+		} else if srcFile, opened := filesystem.OpenFile(internalPath, unix.O_RDONLY, 0); !opened {
+			previewErr = "unable to read video file for inline playback"
+		} else {
+			var header [512]byte
+			n, readErr := io.ReadFull(srcFile, header[:])
+			if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+				previewErr = "unable to read video file for inline playback"
+			} else if normExt, detectedMime := playgroundVideoDetectContentType(ext, header[:n]); normExt == "" {
+				previewErr = fmt.Sprintf("file is not a supported video format (%s)", http.DetectContentType(header[:n]))
+			} else {
+				part.WorkspaceMimeType = detectedMime
+				rel, snapErr := playgroundSnapshotThreadAsset(app.Owner, rootThread, "job-video-", normExt, io.MultiReader(bytes.NewReader(header[:n]), srcFile), playgroundVideoMaxBytes)
+				if snapErr != "" {
+					previewErr = snapErr
+				} else {
+					part.ImagePath = rel
+					previewKind = "video"
+				}
+			}
+			util.SilentClose(srcFile)
+		}
 	}
-	if state == playgroundInternetDenied && name == playgroundInternetToolWebFetch {
-		return false
+
+	out := map[string]any{
+		"attached":       true,
+		"container_path": containerPath,
+		"ucloud_path":    ucloudPath,
+		"file_name":      label,
+		"size_bytes":     info.Size(),
 	}
-	if state != playgroundInternetDenied && name == playgroundInternetToolRequestAccess {
-		return false
+	if part.ImagePath != "" {
+		if previewKind == "video" {
+			out["markdown"] = playgroundVideoMarkdown(label, part.ImagePath)
+		} else {
+			out["markdown"] = playgroundImageMarkdown(label, part.ImagePath)
+		}
+	} else if previewErr != "" {
+		out["preview_error"] = previewErr
 	}
-	return true
+	res := playgroundToolOK(call.Id, out)
+	res.Parts = []playgroundChatMessagePart{part}
+	return res
 }
 
-var _ = inferencetools.WebFetchDefaultTokens
+func playgroundSnapshotThreadAsset(owner orcapi.ResourceOwner, thread playgroundChatThread, prefix string, ext string, src io.Reader, maxBytes int64) (string, string) {
+	basePath, _, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project)
+	if err != nil {
+		return "", "unable to access chat media storage"
+	}
+	chatsRoot := playgroundChatsRoot(basePath)
+	dir := playgroundImagesDirectory(chatsRoot, thread)
+	if filesystem.DoCreateFolder(dir) != nil {
+		return "", "unable to create chat media directory"
+	}
+	token := util.SecureToken()
+	if len(token) > 16 {
+		token = token[:16]
+	}
+	target := filepath.Join(dir, prefix+token+ext)
+	if filesystem.WriteFileAtomicFromReader(target, src, maxBytes, 0o660) != nil {
+		return "", "unable to write inline media snapshot"
+	}
+	rel, relErr := filepath.Rel(chatsRoot, target)
+	if relErr != nil {
+		return "", "unable to resolve inline media path"
+	}
+	return filepath.ToSlash(rel), ""
+}
+
+func (app *InferencePlaygroundApp) playgroundRunTestInitScriptBuild(ctx context.Context, threadId string, wsCtx *playgroundWorkspaceContext, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Script string `json:"script"`
+	}
+	if msg := playgroundToolDecodeArgs(call, &args); msg != "" {
+		return playgroundToolFail(call.Id, msg)
+	}
+	if InferenceInitScriptTestBuild == nil || !shared.ServiceConfig.Registry.Enabled {
+		return playgroundToolFail(call.Id, "cached init-script test builds are not enabled on this provider")
+	}
+	job, ok := ctrl.JobRetrieve(wsCtx.JobId)
+	if !ok || job == nil {
+		return playgroundToolFail(call.Id, "attached job not found")
+	}
+
+	app.mu.Lock()
+	wb, hasWb := app.workbenchByIdLocked(wsCtx.WorkbenchId)
+	var wbCopy playgroundWorkbench
+	if hasWb {
+		wbCopy = *wb
+	}
+	owner := app.Owner
+	app.mu.Unlock()
+	if !hasWb {
+		return playgroundToolFail(call.Id, "no workbench is associated with this thread")
+	}
+
+	script := strings.TrimSpace(args.Script)
+	if script == "" {
+		script = strings.TrimSpace(inferencePlaygroundWorkbenchReadInitScriptFor(owner, wbCopy))
+	}
+	if script == "" {
+		return playgroundToolFail(call.Id, "no initialization script to test")
+	}
+	if len(script) > playgroundWorkbenchMaxInitScript {
+		return playgroundToolFail(call.Id, "initialization script exceeds maximum size")
+	}
+	analysis := job_introspection.AgentInitScriptAnalyze(script)
+	if analysis.SyntaxError != "" {
+		return playgroundToolOK(call.Id, map[string]any{
+			"mode":         "build",
+			"success":      false,
+			"stage":        "syntax",
+			"syntax_error": analysis.SyntaxError,
+			"warnings":     analysis.Warnings,
+			"error":        "bash syntax error: " + analysis.SyntaxError,
+		})
+	}
+
+	basePath, drive, err := playgroundMemberDriveWritable(owner.CreatedBy, owner.Project)
+	if err != nil || drive == nil {
+		return playgroundToolFail(call.Id, "unable to resolve workbench directory")
+	}
+	wbDir := filepath.Join(playgroundWorkbenchesRoot(basePath), wbCopy.Id)
+	canonicalPath := strings.TrimSpace(wbCopy.InitScriptPath)
+	if canonicalPath == "" {
+		canonicalPath, _ = filesystem.InternalToUCloudWithDrive(drive, filepath.Join(wbDir, playgroundWorkbenchInitScriptName))
+	}
+	if filesystem.DoCreateFolder(wbDir) != nil {
+		return playgroundToolFail(call.Id, "unable to prepare workbench directory")
+	}
+	tmpPath := filepath.Join(wbDir, ".init-test-"+util.SecureToken()+".sh")
+	if filesystem.WriteFileAtomic(tmpPath, []byte(script), 0o660) != nil {
+		return playgroundToolFail(call.Id, "unable to stage candidate initialization script")
+	}
+	defer func() { _ = filesystem.DoDeleteFile(tmpPath) }()
+
+	buildRes := InferenceInitScriptTestBuild(ctx, job, canonicalPath, tmpPath)
+	logs := strings.TrimSpace(strings.ToValidUTF8(buildRes.Logs, ""))
+	if len(logs) > playgroundJobFailureLogMaxBytes {
+		logs = "[earlier log output omitted]\n" + strings.ToValidUTF8(logs[len(logs)-playgroundJobFailureLogMaxBytes:], "")
+	}
+	payload := map[string]any{
+		"mode":    "build",
+		"success": buildRes.Success,
+		"cached":  buildRes.Cached,
+		"stage":   buildRes.Stage,
+	}
+	if buildRes.Image != "" {
+		payload["image"] = buildRes.Image
+	}
+	if logs != "" {
+		payload["logs"] = logs
+	}
+	if buildRes.Error != "" {
+		payload["error"] = buildRes.Error
+	}
+	if len(analysis.Warnings) > 0 {
+		payload["warnings"] = analysis.Warnings
+	}
+	return playgroundToolOK(call.Id, payload)
+}
+
+func playgroundToolHistoryJson(raw string) map[string]any {
+	var parsed map[string]any
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed) != nil {
+		return nil
+	}
+	return parsed
+}
+
+func playgroundToolHistoryRecord(raw string) (string, bool) {
+	parsed := playgroundToolHistoryJson(raw)
+	if len(parsed) == 0 {
+		return "", false
+	}
+	record := map[string]any{"output_omitted": true}
+	for _, key := range []string{
+		"document_id", "request_url", "url", "format", "status",
+		"file_id", "file_name", "model", "transcript_path", "path", "exit_code", "error",
+	} {
+		if val, ok := parsed[key]; ok {
+			record[key] = val
+		}
+	}
+	if len(record) == 1 {
+		return "", false
+	}
+	return playgroundToolJSON(record), true
+}
+
+func playgroundToolHistorySourceRecords(parts []playgroundChatMessagePart) string {
+	var records []string
+	for _, part := range parts {
+		if part.Kind != "tool" || strings.TrimSpace(part.Body) == "" || part.Status == "running" {
+			continue
+		}
+		raw := part.Body
+		if _, after, ok := strings.Cut(part.Body, "Result:\n"); ok {
+			raw, _, _ = strings.Cut(after, "\n\nError:\n")
+		}
+		if rec, ok := playgroundToolHistoryRecord(strings.TrimSpace(raw)); ok {
+			records = append(records, fmt.Sprintf("- %s: %s", part.ToolName, rec))
+		}
+	}
+	if len(records) == 0 {
+		return ""
+	}
+	return "\n\n[Prior tool records:\n" + strings.Join(records, "\n") + "\n]"
+}
+
+func playgroundPruneToolHistory(messages []InferenceChatMessage, keepRecent int) {
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
+	seen := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "tool" {
+			continue
+		}
+		seen++
+		if seen <= keepRecent {
+			continue
+		}
+		text := messages[i].Content.String()
+		if len(text) < 512 {
+			continue
+		}
+		if rec, ok := playgroundToolHistoryRecord(text); ok {
+			messages[i].Content = inferenceChatTextContent(rec)
+		} else {
+			messages[i].Content = inferenceChatTextContent(`{"output_omitted":true}`)
+		}
+	}
+}
+
+func playgroundToolChatPart(call InferenceChatToolCall, status string, body string) playgroundChatMessagePart {
+	name := strings.TrimSpace(call.Function.Name)
+	if len(body) > 64*1024 {
+		body = strings.ToValidUTF8(body[:64*1024], "") + "\n[output truncated]"
+	}
+	return playgroundChatMessagePart{
+		Kind:     "tool",
+		Summary:  name,
+		Text:     call.Function.Arguments,
+		Body:     body,
+		ToolName: name,
+		Status:   status,
+	}
+}
+
+func playgroundToolStatus(result playgroundToolResult) string {
+	if result.Error != "" {
+		return "error"
+	}
+	return "completed"
+}
+
+func playgroundToolPartBody(call InferenceChatToolCall, result playgroundToolResult) string {
+	var sections []string
+	if args := strings.TrimSpace(call.Function.Arguments); args != "" {
+		sections = append(sections, "Arguments:\n"+args)
+	}
+	if out := strings.TrimSpace(result.Output); out != "" {
+		sections = append(sections, "Result:\n"+out)
+	}
+	if result.Error != "" {
+		sections = append(sections, "Error:\n"+result.Error)
+	}
+	return strings.Join(sections, "\n\n")
+}

@@ -282,7 +282,7 @@ func (b *UBuffer) ReadBytesVarintLimited(maxBytes int) []byte {
 	if b.Error != nil || size == 0 {
 		return nil
 	}
-	if size > uint64(maxBytes) || b._buf.Len() < int(size) {
+	if maxBytes < 0 || size > uint64(maxBytes) || b._buf.Len() < int(size) {
 		b.Error = errors.New("binary payload exceeds bounds")
 		return nil
 	}

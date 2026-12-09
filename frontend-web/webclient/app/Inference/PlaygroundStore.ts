@@ -1,23 +1,21 @@
 import * as React from "react";
 import {sendFailureNotification} from "@/Notifications";
 import {inferenceThreadStore} from "./ThreadStore";
-import {PlaygroundClient, PlaygroundClientCallbacks} from "./PlaygroundProtocol";
 import {
     PlaygroundCatalog,
     PlaygroundChatMessage,
-    PlaygroundCompactionRecord,
+    PlaygroundClient,
+    PlaygroundClientCallbacks,
     PlaygroundCustomizationOverview,
     PlaygroundHelloAck,
-    PlaygroundInternetPermission,
     PlaygroundMessagePart,
     PlaygroundPendingApproval,
     PlaygroundTask,
     PlaygroundThreadDetail,
     PlaygroundThreadSummary,
-    PlaygroundTokenUsage,
     PlaygroundWorkbench,
     PlaygroundWorkspaceStatus,
-} from "./PlaygroundWire";
+} from "./PlaygroundProtocol";
 
 export interface PlaygroundConnectionState {
     connected: boolean;
@@ -59,85 +57,144 @@ export interface PlaygroundStoreState {
     workbenchFlow: PlaygroundWorkbenchFlow | null;
 }
 
-const EMPTY_USAGE: PlaygroundTokenUsage = {input: 0, cachedInput: 0, output: 0, reported: 0};
+const EMPTY_WORKSPACE_STATUS: PlaygroundWorkspaceStatus = Object.freeze({
+    attached: false,
+    workbenchId: "",
+    workbenchName: "",
+    jobId: "",
+    jobName: "",
+    appName: "",
+    providerId: "",
+    state: "",
+    cpu: 0,
+    memoryGb: 0,
+    gpu: 0,
+    timeRemainingSeconds: 0,
+    dynamicFolderMounts: false,
+    folderPath: "",
+    mounts: [],
+    interfaces: [],
+    error: "",
+});
+
+const EMPTY_MESSAGE_PART_BASE: Omit<PlaygroundMessagePart, "kind"> = Object.freeze({
+    text: "",
+    summary: "",
+    body: "",
+    open: false,
+    fileName: "",
+    url: "",
+    toolName: "",
+    status: "",
+    imageId: "",
+    imagePath: "",
+    modelName: "",
+    prompt: "",
+    revisedPrompt: "",
+    fileId: "",
+    filePath: "",
+    transcriptPath: "",
+    transcriptUrl: "",
+    transcriptionFormat: "",
+    audioMilliseconds: 0,
+    workspacePath: "",
+    workspaceContainerPath: "",
+    workspaceMimeType: "",
+    interfaceName: "",
+    interfaceJobId: "",
+    interfacePort: 0,
+    interfaceTls: false,
+    interfacePath: "",
+});
+
+const EMPTY_PENDING_APPROVAL: PlaygroundPendingApproval = Object.freeze({
+    active: true,
+    kind: "",
+    threadId: "",
+    toolCallId: "",
+    title: "",
+    reason: "",
+    url: "",
+    workbenchId: "",
+    suggestedName: "",
+    suggestedDurationMinutes: 0,
+    suggestedFoldersHint: "",
+    suggestedFolderName: "",
+    minCpu: 0,
+    minMemoryGb: 0,
+    currentInitScript: "",
+    suggestedInitScript: "",
+    restartWorkbench: false,
+    folderHint: "",
+    suggestedPath: "",
+    suggestedExtendMinutes: 0,
+    exposePortName: "",
+    exposePort: 0,
+    exposePortTls: false,
+    exposePortPath: "",
+    questions: [],
+});
 
 export function emptyWorkspaceStatus(providerId = "", workbenchId = ""): PlaygroundWorkspaceStatus {
-    return {
-        attached: false,
-        workbenchId,
-        workbenchName: "",
-        jobId: "",
-        jobName: "",
-        appName: "",
-        providerId,
-        state: "",
-        cpu: 0,
-        memoryGb: 0,
-        gpu: 0,
-        timeRemainingSeconds: 0,
-        dynamicFolderMounts: false,
-        folderPath: "",
-        mounts: [],
-        interfaces: [],
-        error: "",
-    };
+    return {...EMPTY_WORKSPACE_STATUS, providerId, workbenchId, mounts: [], interfaces: []};
 }
 
-export interface PlaygroundStore {
-    getState(): PlaygroundStoreState;
-    subscribe(listener: () => void): () => void;
-    setClient(client: PlaygroundClient | null): void;
-    getClient(): PlaygroundClient | null;
-    setConnectionPatch(patch: Partial<PlaygroundConnectionState>): void;
-    setSelectedModel(modelId: string, reasoningEffort?: string): void;
-    setSelectedReasoningEffort(effort: string): void;
-    setActiveThreadLocal(threadId: string, draftWorkbenchId?: string): void;
-    setDraftWorkbenchId(workbenchId: string): void;
-    createThread(workbenchId: string): void;
-    setComposerPrompt(threadId: string, text: string): void;
-    resetForProjectChange(): void;
-    getDraft(threadId: string): string;
-    setDraft(threadId: string, text: string): void;
-    setCustomization(overview: PlaygroundCustomizationOverview | null): void;
-    refreshCustomization(workbenchId?: string): Promise<PlaygroundCustomizationOverview | null>;
-    beginWorkbenchFlow(flow: PlaygroundWorkbenchFlow): void;
-    endWorkbenchFlow(): void;
-    buildCallbacks(onAuthError: (statusCode: number, reason: string) => void, onActiveThreadChange: (threadId: string) => void): PlaygroundClientCallbacks;
-    dispose(): void;
+export function emptyPlaygroundMessagePart(overrides: Partial<PlaygroundMessagePart> & {kind: PlaygroundMessagePart["kind"]}): PlaygroundMessagePart {
+    return {...EMPTY_MESSAGE_PART_BASE, ...overrides};
+}
+
+export function emptyPendingApproval(overrides: Partial<PlaygroundPendingApproval>): PlaygroundPendingApproval {
+    return {...EMPTY_PENDING_APPROVAL, questions: [], ...overrides};
+}
+
+export function selectActiveWorkbenchId(s: PlaygroundStoreState): string {
+    return s.activeThread?.workbenchId
+        || s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+        || s.draftWorkbenchId
+        || "";
+}
+
+export function selectActiveWorkspace(s: PlaygroundStoreState): PlaygroundWorkspaceStatus {
+    return s.activeThread?.workspace ?? EMPTY_WORKSPACE_STATUS;
+}
+
+export function selectIsConnected(s: PlaygroundStoreState): boolean {
+    const c = s.connection;
+    return c.connected && c.ready && c.error === "";
+}
+
+export function selectConnectionStatus(s: PlaygroundStoreState): string {
+    const c = s.connection;
+    if (c.loadingSession || !c.ready) return "Connecting...";
+    if (!c.connected) return "Reconnecting...";
+    if (c.error !== "") return "Connection issue";
+    return "Connected";
 }
 
 function defaultTextModel(catalog: PlaygroundCatalog | null): string {
     if (!catalog) return "";
-    const textModels = catalog.models
+    return catalog.models
         .filter(m => m.capabilities.includes("TextGeneration"))
         .map(m => m.name)
-        .sort();
-    return textModels[0] ?? "";
+        .sort()[0] ?? "";
 }
 
 function defaultEffortForModel(catalog: PlaygroundCatalog | null, modelId: string): string {
-    const model = catalog?.models.find(m => m.name === modelId);
-    return model?.defaultReasoningEffort ?? "";
+    return catalog?.models.find(m => m.name === modelId)?.defaultReasoningEffort ?? "";
 }
 
-function sortThreads(list: PlaygroundThreadSummary[]): PlaygroundThreadSummary[] {
+function sortByUpdatedAt<T extends {updatedAt: number}>(list: T[]): T[] {
     return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-function sortWorkbenches(list: PlaygroundWorkbench[]): PlaygroundWorkbench[] {
-    return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+function upsertByUpdatedAt<T extends {id: string; updatedAt: number}>(list: T[], item: T): T[] {
+    const idx = list.findIndex(x => x.id === item.id);
+    const next = idx >= 0 ? list.map((x, i) => (i === idx ? item : x)) : [item, ...list];
+    return sortByUpdatedAt(next);
 }
 
-export function createPlaygroundStore(initialThreadId: string, initialModelId: string): PlaygroundStore {
-    let client: PlaygroundClient | null = null;
-    let hubEpoch = 0n;
-    let lastSeq = 0;
-    let reconnectBannerTimer: number | null = null;
-    const threadCache = new Map<string, PlaygroundThreadDetail>();
-    const drafts = new Map<string, string>();
-    const listeners = new Set<() => void>();
-
-    let state: PlaygroundStoreState = {
+function initialStoreState(activeThreadId: string, selectedModelId: string): PlaygroundStoreState {
+    return {
         connection: {
             connected: false,
             ready: false,
@@ -154,9 +211,9 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         workbenches: [],
         threads: [],
         loadingThreadIds: [],
-        activeThreadId: initialThreadId,
+        activeThreadId,
         draftWorkbenchId: "",
-        selectedModelId: initialModelId,
+        selectedModelId,
         selectedReasoningEffort: "",
         activeThread: null,
         tasksByThread: {},
@@ -166,11 +223,40 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         customization: null,
         workbenchFlow: null,
     };
+}
 
+export function createPlaygroundStore(initialThreadId: string, initialModelId: string) {
+    let client: PlaygroundClient | null = null;
+    let hubEpoch = "";
+    let lastSeq = 0;
+    let reconnectBannerTimer: number | null = null;
+    let customizationReqSeq = 0;
     let pendingThreadCreation = false;
+    let onUrlThreadChange: ((threadId: string) => void) | null = null;
+    const threadCache = new Map<string, PlaygroundThreadDetail>();
+    const drafts = new Map<string, string>();
+    const listeners = new Set<() => void>();
+
+    let state: PlaygroundStoreState = initialStoreState(initialThreadId, initialModelId);
 
     const emit = () => {
         listeners.forEach(fn => fn());
+    };
+
+    const setState = (patch: Partial<PlaygroundStoreState>) => {
+        state = {...state, ...patch};
+        emit();
+    };
+
+    const setConnectionPatch = (patch: Partial<PlaygroundConnectionState>) => {
+        setState({connection: {...state.connection, ...patch}});
+    };
+
+    const clearReconnectTimer = () => {
+        if (reconnectBannerTimer !== null) {
+            window.clearTimeout(reconnectBannerTimer);
+            reconnectBannerTimer = null;
+        }
     };
 
     const syncGlobalThreadStore = (summaries: PlaygroundThreadSummary[]) => {
@@ -183,173 +269,148 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         })));
     };
 
-    const updateCachedThread = (threadId: string, updater: (detail: PlaygroundThreadDetail) => PlaygroundThreadDetail): PlaygroundThreadDetail | null => {
+    const updateCachedThread = (threadId: string, updater: (detail: PlaygroundThreadDetail) => PlaygroundThreadDetail, emitIfActive = true): PlaygroundThreadDetail | null => {
         const existing = threadCache.get(threadId) ?? (state.activeThread?.id === threadId ? state.activeThread : null);
         if (!existing) return null;
         const next = updater(existing);
+        if (next === existing) return existing;
         threadCache.set(threadId, next);
         if (state.activeThreadId === threadId) {
             state = {...state, activeThread: next};
+            if (emitIfActive) emit();
         }
         return next;
     };
 
+    const updateCachedMessage = (
+        threadId: string,
+        msgIdx: number,
+        updater: (msg: PlaygroundChatMessage) => PlaygroundChatMessage,
+        rev?: number,
+    ) => {
+        updateCachedThread(threadId, detail => {
+            if (msgIdx < 0 || msgIdx >= detail.messages.length) return detail;
+            const messages = [...detail.messages];
+            messages[msgIdx] = updater(messages[msgIdx]);
+            return rev !== undefined ? {...detail, revision: rev, messages} : {...detail, messages};
+        });
+    };
+
     const resolveSelectedModel = (catalog: PlaygroundCatalog | null, current: string, preferred?: string): {modelId: string; effort: string} => {
         const has = (id: string) => Boolean(id && catalog?.models.some(m => m.name === id && m.capabilities.includes("TextGeneration")));
-        let modelId = current;
-        if (preferred && has(preferred)) {
-            modelId = preferred;
-        } else if (!has(modelId)) {
-            modelId = defaultTextModel(catalog);
-        }
+        const modelId = preferred && has(preferred) ? preferred : has(current) ? current : defaultTextModel(catalog);
         const model = catalog?.models.find(m => m.name === modelId);
-        let effort = state.selectedReasoningEffort;
-        if (!model || !model.reasoningEfforts.some(e => e.value === effort)) {
-            effort = model?.defaultReasoningEffort ?? "";
-        }
+        const effort = model && model.reasoningEfforts.some(e => e.value === state.selectedReasoningEffort)
+            ? state.selectedReasoningEffort
+            : (model?.defaultReasoningEffort ?? "");
         return {modelId, effort};
+    };
+
+    const setDraft = (threadId: string, text: string) => {
+        const key = threadId || "__new__";
+        if (text === "") drafts.delete(key);
+        else drafts.set(key, text);
+    };
+
+    const setActiveThreadLocal = (threadId: string) => {
+        if (threadId === "") {
+            setState({activeThreadId: "", activeThread: null});
+            return;
+        }
+        const cached = threadCache.get(threadId) ?? null;
+        const resolved = cached?.modelId ? resolveSelectedModel(state.catalog, state.selectedModelId, cached.modelId) : null;
+        setState({
+            activeThreadId: threadId,
+            activeThread: cached,
+            draftWorkbenchId: cached?.workbenchId ?? state.draftWorkbenchId,
+            selectedModelId: resolved ? resolved.modelId : state.selectedModelId,
+            selectedReasoningEffort: resolved ? resolved.effort : state.selectedReasoningEffort,
+            unreadThreadIds: state.unreadThreadIds.filter(id => id !== threadId),
+        });
+    };
+
+    const openThread = (threadId: string) => {
+        setActiveThreadLocal(threadId);
+        const active = state.activeThread;
+        const rootId = active && active.id === threadId ? (active.parentThreadId || active.id) : threadId;
+        onUrlThreadChange?.(rootId);
+        if (client && threadId !== "") {
+            const knownRev = active && active.id === threadId ? active.revision : 0;
+            client.openThread(threadId, knownRev);
+        }
     };
 
     return {
         getState: () => state,
-        subscribe(listener) {
+        subscribe(listener: () => void) {
             listeners.add(listener);
             return () => listeners.delete(listener);
         },
-        setClient(next) {
+        setClient(next: PlaygroundClient | null) {
             client = next;
         },
         getClient: () => client,
-        setConnectionPatch(patch) {
-            state = {...state, connection: {...state.connection, ...patch}};
-            emit();
+        setConnectionPatch,
+        setSelectedModel(modelId: string) {
+            setState({selectedModelId: modelId, selectedReasoningEffort: defaultEffortForModel(state.catalog, modelId)});
         },
-        setSelectedModel(modelId, reasoningEffort) {
-            const nextEffort = reasoningEffort !== undefined ? reasoningEffort : defaultEffortForModel(state.catalog, modelId);
-            state = {...state, selectedModelId: modelId, selectedReasoningEffort: nextEffort};
-            emit();
+        setSelectedReasoningEffort(effort: string) {
+            setState({selectedReasoningEffort: effort});
         },
-        setSelectedReasoningEffort(effort) {
-            state = {...state, selectedReasoningEffort: effort};
-            emit();
-        },
-        setDraftWorkbenchId(workbenchId) {
-            state = {...state, draftWorkbenchId: workbenchId};
-            emit();
-        },
-        createThread(workbenchId) {
+        createThread(workbenchId: string) {
             if (!client) return;
             pendingThreadCreation = true;
             client.createThread(workbenchId);
         },
-        setComposerPrompt(threadId, text) {
-            const key = threadId || "__new__";
-            if (text === "") {
-                drafts.delete(key);
-            } else {
-                drafts.set(key, text);
-            }
-            state = {...state, composerPromptSeq: state.composerPromptSeq + 1};
-            emit();
+        setComposerPrompt(threadId: string, text: string) {
+            setDraft(threadId, text);
+            setState({composerPromptSeq: state.composerPromptSeq + 1});
         },
-        setActiveThreadLocal(threadId, draftWorkbenchId) {
-            if (threadId === "") {
-                state = {
-                    ...state,
-                    activeThreadId: "",
-                    activeThread: null,
-                    draftWorkbenchId: draftWorkbenchId !== undefined ? draftWorkbenchId : state.draftWorkbenchId,
-                };
-                emit();
-                return;
-            }
-            const cached = threadCache.get(threadId) ?? null;
-            const resolved = cached?.modelId ? resolveSelectedModel(state.catalog, state.selectedModelId, cached.modelId) : null;
-            state = {
-                ...state,
-                activeThreadId: threadId,
-                activeThread: cached,
-                draftWorkbenchId: cached?.workbenchId ?? state.draftWorkbenchId,
-                selectedModelId: resolved ? resolved.modelId : state.selectedModelId,
-                selectedReasoningEffort: resolved ? resolved.effort : state.selectedReasoningEffort,
-                unreadThreadIds: state.unreadThreadIds.filter(id => id !== threadId),
-            };
-            emit();
-        },
+        setActiveThreadLocal,
+        openThread,
         resetForProjectChange() {
-            hubEpoch = 0n;
+            clearReconnectTimer();
+            hubEpoch = "";
             lastSeq = 0;
+            customizationReqSeq++;
             pendingThreadCreation = false;
             threadCache.clear();
             drafts.clear();
-            state = {
-                ...state,
-                connection: {
-                    ...state.connection,
-                    connected: false,
-                    ready: false,
-                    showReconnecting: false,
-                    loadingSession: true,
-                    error: "",
-                    noAllocation: false,
-                    noStorage: false,
-                    connectTo: "",
-                    sessionToken: "",
-                    providerDomain: "",
-                },
-                catalog: null,
-                workbenches: [],
-                threads: [],
-                loadingThreadIds: [],
-                activeThreadId: "",
-                draftWorkbenchId: "",
-                activeThread: null,
-                tasksByThread: {},
-                unreadThreadIds: [],
-                customization: null,
-            };
-            emit();
+            setState({
+                ...initialStoreState("", state.selectedModelId),
+                selectedReasoningEffort: state.selectedReasoningEffort,
+                composerFocusSeq: state.composerFocusSeq,
+                composerPromptSeq: state.composerPromptSeq,
+            });
         },
-        getDraft(threadId) {
+        getDraft(threadId: string) {
             return drafts.get(threadId || "__new__") ?? "";
         },
-        setDraft(threadId, text) {
-            const key = threadId || "__new__";
-            if (text === "") {
-                drafts.delete(key);
-            } else {
-                drafts.set(key, text);
-            }
-        },
-        setCustomization(overview) {
-            state = {...state, customization: overview};
-            emit();
-        },
-        async refreshCustomization(workbenchId) {
+        setDraft,
+        async refreshCustomization(workbenchId?: string): Promise<PlaygroundCustomizationOverview | null> {
             const activeClient = client;
             if (!activeClient || !state.connection.ready) return null;
-            const targetWorkbenchId = workbenchId !== undefined
-                ? workbenchId
-                : (state.activeThread?.workbenchId || state.draftWorkbenchId || "");
+            const reqSeq = ++customizationReqSeq;
+            const targetWorkbenchId = workbenchId !== undefined ? workbenchId : selectActiveWorkbenchId(state);
             try {
                 const overview = await activeClient.rpcListCustomization(targetWorkbenchId);
-                state = {...state, customization: overview};
-                emit();
+                if (reqSeq === customizationReqSeq) setState({customization: overview});
                 return overview;
             } catch {
                 return null;
             }
         },
-        beginWorkbenchFlow(flow) {
-            state = {...state, workbenchFlow: flow};
-            emit();
+        beginWorkbenchFlow(flow: PlaygroundWorkbenchFlow) {
+            setState({workbenchFlow: flow});
         },
         endWorkbenchFlow() {
-            if (!state.workbenchFlow) return;
-            state = {...state, workbenchFlow: null};
-            emit();
+            if (state.workbenchFlow) setState({workbenchFlow: null});
         },
-        buildCallbacks(onAuthError, onActiveThreadChange): PlaygroundClientCallbacks {
+        buildCallbacks(
+            onAuthError: (statusCode: number, reason: string) => void,
+            onActiveThreadChange: (threadId: string) => void,
+        ): PlaygroundClientCallbacks {
+            onUrlThreadChange = onActiveThreadChange;
             return {
                 getSyncState: () => {
                     const active = state.activeThread;
@@ -357,55 +418,24 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         hubEpoch,
                         lastSeq,
                         activeThreadId: state.activeThreadId,
-                        activeThreadRev: active && active.id === state.activeThreadId ? active.revision : 0n,
+                        activeThreadRev: active && active.id === state.activeThreadId ? active.revision : 0,
                         catalogHash: state.catalog?.hash ?? "",
                     };
                 },
                 onConnected() {
-                    if (reconnectBannerTimer !== null) {
-                        window.clearTimeout(reconnectBannerTimer);
-                        reconnectBannerTimer = null;
-                    }
-                    state = {
-                        ...state,
-                        connection: {
-                            ...state.connection,
-                            connected: true,
-                            ready: true,
-                            showReconnecting: false,
-                            error: "",
-                        },
-                    };
-                    emit();
+                    clearReconnectTimer();
+                    setConnectionPatch({connected: true, ready: true, showReconnecting: false, error: ""});
                 },
                 onDisconnected() {
-                    state = {
-                        ...state,
-                        connection: {
-                            ...state.connection,
-                            connected: false,
-                        },
-                    };
-                    emit();
+                    setConnectionPatch({connected: false});
                     if (reconnectBannerTimer === null) {
                         reconnectBannerTimer = window.setTimeout(() => {
                             reconnectBannerTimer = null;
-                            if (!state.connection.connected) {
-                                state = {
-                                    ...state,
-                                    connection: {
-                                        ...state.connection,
-                                        showReconnecting: true,
-                                    },
-                                };
-                                emit();
-                            }
+                            if (!state.connection.connected) setConnectionPatch({showReconnecting: true});
                         }, 1200);
                     }
                 },
-                onAuthError(statusCode, reason) {
-                    onAuthError(statusCode, reason);
-                },
+                onAuthError,
                 onSeq(seq) {
                     if (seq > lastSeq) lastSeq = seq;
                 },
@@ -414,16 +444,19 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     lastSeq = ack.currentSeq;
                     const catalog = ack.catalog ?? state.catalog;
                     if (ack.replayed) {
-                        state = {
-                            ...state,
-                            catalog,
-                            loadingThreadIds: ack.loadingThreadIds,
-                        };
-                        emit();
+                        let activeThread = state.activeThread;
+                        if (activeThread) {
+                            const isLoading = ack.loadingThreadIds.includes(activeThread.id);
+                            if (activeThread.loading !== isLoading) {
+                                activeThread = {...activeThread, loading: isLoading};
+                                threadCache.set(activeThread.id, activeThread);
+                            }
+                        }
+                        setState({catalog, loadingThreadIds: ack.loadingThreadIds, activeThread});
                         return;
                     }
-                    const workbenches = sortWorkbenches(ack.workbenches);
-                    const threads = sortThreads(ack.threadSummaries);
+                    const workbenches = sortByUpdatedAt(ack.workbenches);
+                    const threads = sortByUpdatedAt(ack.threadSummaries);
                     let activeThread = state.activeThread;
                     let activeThreadId = state.activeThreadId;
                     if (ack.activeThread) {
@@ -435,8 +468,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         activeThread = null;
                         onActiveThreadChange("");
                     }
-                    const preferredModel = activeThread?.modelId || undefined;
-                    const {modelId, effort} = resolveSelectedModel(catalog, state.selectedModelId, preferredModel);
+                    const {modelId, effort} = resolveSelectedModel(catalog, state.selectedModelId, activeThread?.modelId || undefined);
                     let tasksByThread = state.tasksByThread;
                     if (activeThread) {
                         const rootId = activeThread.parentThreadId || activeThread.id;
@@ -462,11 +494,9 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     threadCache.set(detail.id, detail);
                     const createdThread = pendingThreadCreation;
                     pendingThreadCreation = false;
-                    const preferred = createdThread ? undefined : detail.modelId;
-                    const {modelId, effort} = resolveSelectedModel(state.catalog, state.selectedModelId, preferred);
+                    const {modelId, effort} = resolveSelectedModel(state.catalog, state.selectedModelId, createdThread ? undefined : detail.modelId);
                     const rootId = detail.parentThreadId || detail.id;
                     const prevRootId = state.activeThread?.parentThreadId || state.activeThreadId;
-                    const changedRoot = prevRootId !== rootId;
                     state = {
                         ...state,
                         activeThreadId: detail.id,
@@ -478,32 +508,26 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         composerFocusSeq: createdThread ? state.composerFocusSeq + 1 : state.composerFocusSeq,
                         unreadThreadIds: state.unreadThreadIds.filter(id => id !== detail.id),
                     };
-                    if (changedRoot) onActiveThreadChange(rootId);
+                    if (prevRootId !== rootId) onActiveThreadChange(rootId);
                     emit();
                 },
                 onThreadSummary(summary) {
-                    const existingIdx = state.threads.findIndex(t => t.id === summary.id);
-                    const nextThreads = existingIdx >= 0
-                        ? state.threads.map((t, i) => (i === existingIdx ? summary : t))
-                        : [summary, ...state.threads];
-                    const sorted = sortThreads(nextThreads);
-                    let nextActive = state.activeThread;
-                    if (nextActive && nextActive.id === summary.id) {
-                        nextActive = {
-                            ...nextActive,
-                            title: summary.title,
-                            updatedAt: summary.updatedAt,
-                            workbenchId: summary.workbenchId,
-                            runState: summary.runState,
-                            loading: summary.loading,
-                        };
-                        threadCache.set(summary.id, nextActive);
-                    }
+                    const prev = state.threads.find(t => t.id === summary.id);
+                    const sorted = upsertByUpdatedAt(state.threads, summary);
+                    updateCachedThread(summary.id, d => ({
+                        ...d,
+                        title: summary.title,
+                        updatedAt: summary.updatedAt,
+                        workbenchId: summary.workbenchId,
+                        runState: summary.runState,
+                        loading: summary.loading,
+                    }), false);
                     let unreadThreadIds = state.unreadThreadIds;
-                    if (summary.id !== state.activeThreadId && !unreadThreadIds.includes(summary.id)) {
+                    const updatedNewer = !prev || summary.updatedAt > prev.updatedAt;
+                    if (updatedNewer && summary.id !== state.activeThreadId && !unreadThreadIds.includes(summary.id)) {
                         unreadThreadIds = [...unreadThreadIds, summary.id];
                     }
-                    state = {...state, threads: sorted, activeThread: nextActive, unreadThreadIds};
+                    state = {...state, threads: sorted, unreadThreadIds};
                     syncGlobalThreadStore(sorted);
                     emit();
                 },
@@ -512,11 +536,17 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     drafts.delete(threadId);
                     const nextThreads = state.threads.filter(t => t.id !== threadId);
                     const nextLoading = state.loadingThreadIds.filter(id => id !== threadId);
-                    const wasActive = state.activeThreadId === threadId;
+                    const wasActive = state.activeThreadId === threadId || state.activeThread?.parentThreadId === threadId;
+                    let tasksByThread = state.tasksByThread;
+                    if (threadId in tasksByThread) {
+                        const {[threadId]: _, ...rest} = tasksByThread;
+                        tasksByThread = rest;
+                    }
                     state = {
                         ...state,
                         threads: nextThreads,
                         loadingThreadIds: nextLoading,
+                        tasksByThread,
                         activeThreadId: wasActive ? "" : state.activeThreadId,
                         activeThread: wasActive ? null : state.activeThread,
                         unreadThreadIds: state.unreadThreadIds.filter(id => id !== threadId),
@@ -527,193 +557,61 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 },
                 onThreadLoading(threadId, loading) {
                     const has = state.loadingThreadIds.includes(threadId);
-                    let nextLoading = state.loadingThreadIds;
-                    if (loading && !has) nextLoading = [...state.loadingThreadIds, threadId];
-                    else if (!loading && has) nextLoading = state.loadingThreadIds.filter(id => id !== threadId);
-                    updateCachedThread(threadId, d => ({...d, loading}));
-                    state = {...state, loadingThreadIds: nextLoading};
-                    emit();
+                    const nextLoading = loading && !has
+                        ? [...state.loadingThreadIds, threadId]
+                        : !loading && has
+                            ? state.loadingThreadIds.filter(id => id !== threadId)
+                            : state.loadingThreadIds;
+                    updateCachedThread(threadId, d => ({...d, loading}), false);
+                    setState({loadingThreadIds: nextLoading});
                 },
                 onMessageAppend(threadId, rev, startIndex, messages) {
-                    updateCachedThread(threadId, detail => {
-                        const base = detail.messages.slice(0, startIndex);
-                        return {
-                            ...detail,
-                            revision: rev,
-                            messages: [...base, ...messages],
-                        };
-                    });
-                    emit();
+                    updateCachedThread(threadId, detail => ({
+                        ...detail,
+                        revision: rev,
+                        messages: [...detail.messages.slice(0, startIndex), ...messages],
+                    }));
                 },
                 onMessagePart(threadId, msgIdx, partIdx, replace, part) {
-                    updateCachedThread(threadId, detail => {
-                        if (msgIdx < 0 || msgIdx >= detail.messages.length) return detail;
-                        const messages = [...detail.messages];
-                        const msg = messages[msgIdx];
+                    updateCachedMessage(threadId, msgIdx, msg => {
                         const parts = [...msg.parts];
-                        if (replace && partIdx >= 0 && partIdx < parts.length) {
-                            parts[partIdx] = part;
-                        } else if (partIdx >= 0 && partIdx <= parts.length) {
-                            parts.splice(partIdx, 0, part);
-                        } else {
-                            parts.push(part);
-                        }
-                        messages[msgIdx] = {...msg, parts};
-                        return {...detail, messages};
+                        if (replace && partIdx >= 0 && partIdx < parts.length) parts[partIdx] = part;
+                        else if (partIdx >= 0 && partIdx <= parts.length) parts.splice(partIdx, 0, part);
+                        else parts.push(part);
+                        return {...msg, parts};
                     });
-                    emit();
                 },
-                onTextDelta(threadId, msgIdx, partIdx, outputTokens, delta) {
-                    updateCachedThread(threadId, detail => {
-                        if (msgIdx < 0 || msgIdx >= detail.messages.length) return detail;
-                        const messages = [...detail.messages];
-                        const msg = messages[msgIdx];
+                onDelta(kind, threadId, msgIdx, partIdx, outputTokens, delta) {
+                    const isText = kind === "text";
+                    const partKind = isText ? "text" : "thinking";
+                    updateCachedMessage(threadId, msgIdx, msg => {
                         const parts = [...msg.parts];
-                        if (partIdx >= 0 && partIdx < parts.length && parts[partIdx].kind === "text") {
-                            parts[partIdx] = {...parts[partIdx], text: parts[partIdx].text + delta};
+                        if (partIdx >= 0 && partIdx < parts.length && parts[partIdx].kind === partKind) {
+                            parts[partIdx] = isText
+                                ? {...parts[partIdx], text: parts[partIdx].text + delta}
+                                : {...parts[partIdx], body: parts[partIdx].body + delta, status: "running"};
                         } else {
-                            parts.push({
-                                kind: "text",
-                                text: delta,
-                                summary: "",
-                                body: "",
-                                open: false,
-                                fileName: "",
-                                url: "",
-                                toolName: "",
-                                status: "running",
-                                imageId: "",
-                                imagePath: "",
-                                modelName: "",
-                                prompt: "",
-                                revisedPrompt: "",
-                                fileId: "",
-                                filePath: "",
-                                transcriptPath: "",
-                                transcriptUrl: "",
-                                transcriptionFormat: "",
-                                audioMilliseconds: 0,
-                                workspacePath: "",
-                                workspaceContainerPath: "",
-                                workspaceMimeType: "",
-                                interfaceName: "",
-                                interfaceJobId: "",
-                                interfacePort: 0,
-                                interfaceTls: false,
-                                interfacePath: "",
-                            });
+                            parts.push(emptyPlaygroundMessagePart(isText
+                                ? {kind: "text", text: delta, status: "running"}
+                                : {kind: "thinking", body: delta, open: true, status: "running"}));
                         }
-                        messages[msgIdx] = {
+                        return {
                             ...msg,
-                            content: msg.content + delta,
+                            content: isText ? msg.content + delta : msg.content,
+                            reasoning: isText ? msg.reasoning : msg.reasoning + delta,
                             outputTokens: Math.max(msg.outputTokens, outputTokens),
                             parts,
                         };
-                        return {...detail, messages};
                     });
-                    emit();
-                },
-                onReasoningDelta(threadId, msgIdx, partIdx, outputTokens, delta) {
-                    updateCachedThread(threadId, detail => {
-                        if (msgIdx < 0 || msgIdx >= detail.messages.length) return detail;
-                        const messages = [...detail.messages];
-                        const msg = messages[msgIdx];
-                        const parts = [...msg.parts];
-                        if (partIdx >= 0 && partIdx < parts.length && parts[partIdx].kind === "thinking") {
-                            parts[partIdx] = {...parts[partIdx], body: parts[partIdx].body + delta, status: "running"};
-                        } else {
-                            parts.push({
-                                kind: "thinking",
-                                text: "",
-                                summary: "",
-                                body: delta,
-                                open: true,
-                                fileName: "",
-                                url: "",
-                                toolName: "",
-                                status: "running",
-                                imageId: "",
-                                imagePath: "",
-                                modelName: "",
-                                prompt: "",
-                                revisedPrompt: "",
-                                fileId: "",
-                                filePath: "",
-                                transcriptPath: "",
-                                transcriptUrl: "",
-                                transcriptionFormat: "",
-                                audioMilliseconds: 0,
-                                workspacePath: "",
-                                workspaceContainerPath: "",
-                                workspaceMimeType: "",
-                                interfaceName: "",
-                                interfaceJobId: "",
-                                interfacePort: 0,
-                                interfaceTls: false,
-                                interfacePath: "",
-                            });
-                        }
-                        messages[msgIdx] = {
-                            ...msg,
-                            reasoning: msg.reasoning + delta,
-                            outputTokens: Math.max(msg.outputTokens, outputTokens),
-                            parts,
-                        };
-                        return {...detail, messages};
-                    });
-                    emit();
                 },
                 onMessageFinish(threadId, rev, msgIdx, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs) {
-                    updateCachedThread(threadId, detail => {
-                        if (msgIdx < 0 || msgIdx >= detail.messages.length) return detail;
-                        const messages = [...detail.messages];
-                        const msg = messages[msgIdx];
+                    updateCachedMessage(threadId, msgIdx, msg => {
                         const parts = msg.parts.map(p => (p.status === "running" ? {...p, status: "completed"} : p));
                         if (content.trim() !== "" && !parts.some(p => p.kind === "text")) {
-                            parts.push({
-                                kind: "text",
-                                text: content,
-                                summary: "",
-                                body: "",
-                                open: false,
-                                fileName: "",
-                                url: "",
-                                toolName: "",
-                                status: "completed",
-                                imageId: "",
-                                imagePath: "",
-                                modelName: "",
-                                prompt: "",
-                                revisedPrompt: "",
-                                fileId: "",
-                                filePath: "",
-                                transcriptPath: "",
-                                transcriptUrl: "",
-                                transcriptionFormat: "",
-                                audioMilliseconds: 0,
-                                workspacePath: "",
-                                workspaceContainerPath: "",
-                                workspaceMimeType: "",
-                                interfaceName: "",
-                                interfaceJobId: "",
-                                interfacePort: 0,
-                                interfaceTls: false,
-                                interfacePath: "",
-                            });
+                            parts.push(emptyPlaygroundMessagePart({kind: "text", text: content, status: "completed"}));
                         }
-                        messages[msgIdx] = {
-                            ...msg,
-                            content,
-                            reasoning,
-                            firstTokenAt,
-                            finishedAt,
-                            outputTokens,
-                            generationMs,
-                            parts,
-                        };
-                        return {...detail, revision: rev, messages};
-                    });
-                    emit();
+                        return {...msg, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs, parts};
+                    }, rev);
                 },
                 onMessagesTruncate(threadId, rev, newLen) {
                     updateCachedThread(threadId, detail => ({
@@ -722,23 +620,12 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         messages: detail.messages.slice(0, newLen),
                         compactions: detail.compactions.filter(c => c.cutMessageIndex <= newLen),
                     }));
-                    emit();
                 },
                 onUsageUpdate(threadId, session, lastQuery) {
-                    updateCachedThread(threadId, detail => ({
-                        ...detail,
-                        sessionUsage: session,
-                        lastQuery,
-                    }));
-                    emit();
+                    updateCachedThread(threadId, detail => ({...detail, sessionUsage: session, lastQuery}));
                 },
                 onCompactionStatus(threadId, compacting, status) {
-                    updateCachedThread(threadId, detail => ({
-                        ...detail,
-                        compacting,
-                        compactionStatus: status,
-                    }));
-                    emit();
+                    updateCachedThread(threadId, detail => ({...detail, compacting, compactionStatus: status}));
                 },
                 onCompactionAdded(threadId, rev, record) {
                     updateCachedThread(threadId, detail => ({
@@ -746,123 +633,92 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         revision: rev,
                         compactions: [...detail.compactions, record],
                     }));
-                    emit();
                 },
                 onWorkspaceStatus(threadId, status) {
                     updateCachedThread(threadId, detail => ({
                         ...detail,
                         workbenchId: status.workbenchId,
                         workspace: status,
-                    }));
-                    if (status.workbenchId) {
+                    }), false);
+                    let workbenches = state.workbenches;
+                    if (status.workbenchId && status.attached) {
                         const expiresAtMs = status.state === "RUNNING" && status.timeRemainingSeconds > 0
                             ? Date.now() + status.timeRemainingSeconds * 1000
                             : 0;
-                        const nextJobState = status.attached ? status.state : "";
-                        state = {
-                            ...state,
-                            workbenches: state.workbenches.map(wb => wb.id === status.workbenchId ? {
-                                ...wb,
-                                jobId: status.jobId || wb.jobId,
-                                jobState: nextJobState,
-                                jobExpiresAtMs: expiresAtMs,
-                            } : wb),
-                        };
+                        workbenches = workbenches.map(wb => wb.id === status.workbenchId ? {
+                            ...wb,
+                            jobId: status.jobId || wb.jobId,
+                            jobState: status.state,
+                            jobExpiresAtMs: expiresAtMs,
+                        } : wb);
                     }
-                    emit();
+                    setState({workbenches});
                 },
                 onApprovalUpdate(threadId, approval) {
                     const hasApproval = Boolean(approval?.active);
+                    const nextRunState = (cur: string, loading: boolean) =>
+                        hasApproval ? "awaiting_approval" : (cur === "awaiting_approval" ? (loading ? "running" : "idle") : cur);
                     updateCachedThread(threadId, detail => ({
                         ...detail,
                         pendingApproval: approval,
-                        runState: hasApproval ? "awaiting_approval" : (detail.runState === "awaiting_approval" ? (detail.loading ? "running" : "idle") : detail.runState),
-                    }));
-                    state = {
-                        ...state,
+                        runState: nextRunState(detail.runState, detail.loading),
+                    }), false);
+                    const hasInternet = Boolean(threadCache.get(threadId)?.internetPermission?.active);
+                    setState({
                         threads: state.threads.map(t => t.id === threadId ? {
                             ...t,
-                            hasPendingApproval: hasApproval,
-                            runState: hasApproval ? "awaiting_approval" : (t.runState === "awaiting_approval" ? (t.loading ? "running" : "idle") : t.runState),
+                            hasPendingApproval: hasApproval || hasInternet,
+                            runState: nextRunState(t.runState, t.loading),
                         } : t),
-                    };
-                    emit();
+                    });
                 },
                 onInternetUpdate(threadId, permission) {
                     const hasPerm = Boolean(permission?.active);
-                    updateCachedThread(threadId, detail => ({
-                        ...detail,
-                        internetPermission: permission,
-                    }));
-                    state = {
-                        ...state,
+                    updateCachedThread(threadId, detail => ({...detail, internetPermission: permission}), false);
+                    const hasApproval = Boolean(threadCache.get(threadId)?.pendingApproval?.active);
+                    setState({
                         threads: state.threads.map(t => t.id === threadId ? {
                             ...t,
-                            hasPendingApproval: hasPerm || Boolean(threadCache.get(threadId)?.pendingApproval?.active),
+                            hasPendingApproval: hasPerm || hasApproval,
                         } : t),
-                    };
-                    emit();
+                    });
                 },
                 onWorkbenchUpsert(workbench) {
-                    const idx = state.workbenches.findIndex(w => w.id === workbench.id);
-                    const next = idx >= 0
-                        ? state.workbenches.map((w, i) => (i === idx ? workbench : w))
-                        : [workbench, ...state.workbenches];
-                    state = {...state, workbenches: sortWorkbenches(next)};
-                    emit();
+                    setState({workbenches: upsertByUpdatedAt(state.workbenches, workbench)});
                 },
                 onWorkbenchRemoved(workbenchId) {
-                    state = {
-                        ...state,
+                    setState({
                         workbenches: state.workbenches.filter(w => w.id !== workbenchId),
                         draftWorkbenchId: state.draftWorkbenchId === workbenchId ? "" : state.draftWorkbenchId,
-                    };
-                    emit();
+                    });
                 },
                 onThreadNotice(_threadId, severity, message) {
-                    if (severity >= 1 && message) {
-                        sendFailureNotification(message);
-                    }
+                    if (severity >= 1 && message) sendFailureNotification(message);
                 },
                 onTasksUpdate(parentThreadId, tasks) {
                     const nextTasksByThread = {...state.tasksByThread, [parentThreadId]: tasks};
                     let nextActive = state.activeThread;
-                    if (nextActive) {
-                        const activeRootId = nextActive.parentThreadId || nextActive.id;
-                        if (activeRootId === parentThreadId) {
-                            let subagentStatus = nextActive.subagentStatus;
-                            if (nextActive.parentThreadId) {
-                                const matching = tasks.find(t => t.kind === "subagent" && t.id === nextActive!.id);
-                                if (matching) subagentStatus = matching.status;
-                            }
-                            nextActive = {
-                                ...nextActive,
-                                tasks,
-                                subagentStatus,
-                            };
-                            threadCache.set(nextActive.id, nextActive);
-                        }
+                    if (nextActive && (nextActive.parentThreadId || nextActive.id) === parentThreadId) {
+                        const subagentStatus = nextActive.parentThreadId
+                            ? (tasks.find(t => t.kind === "subagent" && t.id === nextActive!.id)?.status ?? nextActive.subagentStatus)
+                            : nextActive.subagentStatus;
+                        nextActive = {...nextActive, tasks, subagentStatus};
+                        threadCache.set(nextActive.id, nextActive);
                     }
-                    state = {
-                        ...state,
-                        activeThread: nextActive,
-                        tasksByThread: nextTasksByThread,
-                    };
-                    emit();
+                    setState({activeThread: nextActive, tasksByThread: nextTasksByThread});
                 },
             };
         },
         dispose() {
-            if (reconnectBannerTimer !== null) {
-                window.clearTimeout(reconnectBannerTimer);
-                reconnectBannerTimer = null;
-            }
+            clearReconnectTimer();
             client?.close();
             client = null;
             listeners.clear();
         },
     };
 }
+
+export type PlaygroundStore = ReturnType<typeof createPlaygroundStore>;
 
 export const PlaygroundStoreContext = React.createContext<PlaygroundStore | null>(null);
 
@@ -878,11 +734,4 @@ export function usePlaygroundSelector<T>(selector: (state: PlaygroundStoreState)
         store.subscribe,
         () => selector(store.getState()),
     );
-}
-
-export function playgroundActiveUsage(state: PlaygroundStoreState): {session: PlaygroundTokenUsage; lastQuery: PlaygroundTokenUsage} {
-    return {
-        session: state.activeThread?.sessionUsage ?? EMPTY_USAGE,
-        lastQuery: state.activeThread?.lastQuery ?? EMPTY_USAGE,
-    };
 }

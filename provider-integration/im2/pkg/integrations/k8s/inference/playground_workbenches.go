@@ -1,6 +1,8 @@
 package inference
 
 import (
+	"context"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -8,11 +10,8 @@ import (
 	"time"
 
 	cfg "ucloud.dk/pkg/config"
-	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
-	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	"ucloud.dk/pkg/integrations/k8s/shared"
-	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -32,27 +31,10 @@ type playgroundWorkbenchSaveRequest struct {
 	AllowExposePorts    bool    `json:"allowExposePorts"`
 }
 
-type playgroundWorkbenchInitScriptRequest struct {
-	WorkbenchId string `json:"workbenchId"`
-}
-
-type playgroundWorkbenchInitScriptResponse struct {
-	Script string `json:"script"`
-}
-
-type playgroundWorkbenchUpdateInitScriptRequest struct {
-	WorkbenchId string `json:"workbenchId"`
-	InitScript  string `json:"initScript"`
-}
-
 type playgroundWorkbenchUpdateInitScriptResponse struct {
 	WorkbenchId    string `json:"workbenchId"`
 	InitScriptPath string `json:"initScriptPath"`
 	InitScript     string `json:"initScript"`
-}
-
-type playgroundWorkbenchDeleteRequest struct {
-	WorkbenchId string `json:"workbenchId"`
 }
 
 func (app *InferencePlaygroundApp) loadWorkbenches() {
@@ -80,14 +62,6 @@ func (app *InferencePlaygroundApp) workbenchByIdLocked(id string) (*playgroundWo
 	return &app.Workbenches[index], true
 }
 
-func (app *InferencePlaygroundApp) removeWorkbenchLocked(id string) {
-	index, ok := app.workbenchIndexLocked(id)
-	if !ok {
-		return
-	}
-	app.Workbenches = append(app.Workbenches[:index], app.Workbenches[index+1:]...)
-}
-
 func (app *InferencePlaygroundApp) sortWorkbenchesLocked() {
 	sort.SliceStable(app.Workbenches, func(i, j int) bool {
 		return app.Workbenches[i].UpdatedAt > app.Workbenches[j].UpdatedAt
@@ -98,498 +72,380 @@ func (app *InferencePlaygroundApp) applyWorkbenchToThreadLocked(thread *playgrou
 	if thread == nil {
 		return
 	}
-	index, ok := app.workbenchIndexLocked(thread.WorkbenchId)
+	wb, ok := app.workbenchByIdLocked(thread.WorkbenchId)
 	if !ok {
 		thread.WorkbenchId = ""
 		return
 	}
-	workbench := &app.Workbenches[index]
-	thread.WorkbenchId = workbench.Id
-	thread.WorkspaceFolder = workbench.FolderPath
-	if workbench.JobId == "" {
+	thread.WorkbenchId = wb.Id
+	thread.WorkspaceFolder = wb.FolderPath
+	if wb.JobId == "" {
 		thread.Workspace = nil
 		thread.WorkspaceJobId = ""
 		return
 	}
-
-	workDir := agentloop.AgentDefaultWorkspaceDir
-	if thread.Workspace != nil && thread.Workspace.JobId == workbench.JobId && strings.TrimSpace(thread.Workspace.WorkDir) != "" {
+	workDir := "/work"
+	if thread.Workspace != nil && thread.Workspace.JobId == wb.JobId && thread.Workspace.WorkDir != "" {
 		workDir = thread.Workspace.WorkDir
 	}
-	providerId := strings.TrimSpace(workbench.ProviderId)
-	if providerId == "" {
-		providerId = cfg.Provider.Id
-	}
-	thread.Workspace = &agentloop.AgentWorkspaceRef{
-		JobId:      workbench.JobId,
-		ProviderId: providerId,
+	thread.Workspace = &playgroundWorkspaceRef{
+		JobId:      wb.JobId,
+		ProviderId: wb.ProviderId,
 		WorkDir:    workDir,
-		FolderPath: workbench.FolderPath,
+		FolderPath: wb.FolderPath,
 	}
-	thread.WorkspaceJobId = workbench.JobId
-}
-
-func (app *InferencePlaygroundApp) applyWorkbenchesToThreadsLocked() {
-	for i := range app.Threads {
-		if strings.TrimSpace(app.Threads[i].WorkbenchId) != "" {
-			app.applyWorkbenchToThreadLocked(&app.Threads[i])
-		}
-	}
+	thread.WorkspaceJobId = wb.JobId
 }
 
 func (app *InferencePlaygroundApp) migrateThreadsToWorkbenchesLocked() {
-	byId := map[string]int{}
-	byKey := map[string]string{}
-	for i := range app.Workbenches {
-		workbench := &app.Workbenches[i]
-		byId[workbench.Id] = i
-		byKey[playgroundWorkbenchKey(workbench.FolderPath, workbench.JobId)] = workbench.Id
+	if len(app.Threads) == 0 {
+		return
 	}
-
+	var dirtyWorkbenches []playgroundWorkbench
 	for i := range app.Threads {
 		thread := &app.Threads[i]
 		if thread.WorkbenchId != "" {
-			if _, ok := byId[thread.WorkbenchId]; ok {
+			if _, ok := app.workbenchByIdLocked(thread.WorkbenchId); ok {
+				app.applyWorkbenchToThreadLocked(thread)
 				continue
 			}
 			thread.WorkbenchId = ""
 		}
-
-		folderPath := strings.TrimSpace(thread.WorkspaceFolder)
+		folder := strings.TrimSpace(thread.WorkspaceFolder)
 		jobId := ""
 		providerId := ""
 		if thread.Workspace != nil {
 			jobId = strings.TrimSpace(thread.Workspace.JobId)
 			providerId = strings.TrimSpace(thread.Workspace.ProviderId)
-			if folderPath == "" {
-				folderPath = strings.TrimSpace(thread.Workspace.FolderPath)
+			if folder == "" {
+				folder = strings.TrimSpace(thread.Workspace.FolderPath)
 			}
 		}
-		if folderPath == "" && jobId == "" {
+		if folder == "" && jobId == "" {
 			continue
 		}
-
-		key := playgroundWorkbenchKey(folderPath, jobId)
-		if id, ok := byKey[key]; ok {
-			thread.WorkbenchId = id
-			thread.Dirty = true
-			continue
-		}
-
-		var job *orcapi.Job
-		if jobId != "" {
-			if found, ok := ctrl.JobRetrieveActive(jobId); ok {
-				job = found
+		var matched *playgroundWorkbench
+		for j := range app.Workbenches {
+			wb := &app.Workbenches[j]
+			if (folder != "" && wb.FolderPath == folder) || (jobId != "" && wb.JobId == jobId) {
+				matched = wb
+				break
 			}
 		}
-		workbench := playgroundWorkbenchFromJob(job, folderPath, "")
-		if providerId != "" {
-			workbench.ProviderId = providerId
-		} else if workbench.ProviderId == "" {
-			workbench.ProviderId = cfg.Provider.Id
+		if matched == nil {
+			now := time.Now().UnixMilli()
+			name := ""
+			if folder != "" {
+				name = filepath.Base(strings.TrimRight(folder, "/"))
+			}
+			if name == "" || name == "." || name == "/" {
+				name = strings.TrimSpace(thread.Title)
+			}
+			if name == "" {
+				name = "Workbench"
+			}
+			wb := playgroundWorkbench{
+				Id:                  "wb-" + util.RandomToken(12),
+				Name:                name,
+				FolderPath:          folder,
+				ProviderId:          providerId,
+				AppName:             playgroundWorkbenchDefaultAppName,
+				TimeAllocationHours: playgroundWorkbenchDefaultHours,
+				JobId:               jobId,
+				InternetAccess:      playgroundWorkbenchInternetDisabled,
+				CreatedAt:           now,
+				UpdatedAt:           now,
+			}
+			app.Workbenches = append(app.Workbenches, wb)
+			matched = &app.Workbenches[len(app.Workbenches)-1]
+			dirtyWorkbenches = append(dirtyWorkbenches, wb)
+		} else if jobId != "" && matched.JobId == "" {
+			matched.JobId = jobId
+			matched.UpdatedAt = time.Now().UnixMilli()
+			dirtyWorkbenches = append(dirtyWorkbenches, *matched)
 		}
-		workbench.JobId = jobId
-		if thread.UpdatedAt > 0 {
-			workbench.CreatedAt = thread.UpdatedAt
-			workbench.UpdatedAt = thread.UpdatedAt
-		}
-		if !inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, &workbench) {
-			continue
-		}
-		app.Workbenches = append(app.Workbenches, workbench)
-		byId[workbench.Id] = len(app.Workbenches) - 1
-		byKey[key] = workbench.Id
-		thread.WorkbenchId = workbench.Id
+		thread.WorkbenchId = matched.Id
+		app.applyWorkbenchToThreadLocked(thread)
 		thread.Dirty = true
 	}
-
-	app.sortWorkbenchesLocked()
-	app.applyWorkbenchesToThreadsLocked()
-}
-
-func playgroundWorkbenchKey(folderPath string, jobId string) string {
-	return strings.TrimSpace(folderPath) + "\x00" + strings.TrimSpace(jobId)
-}
-
-func (app *InferencePlaygroundApp) ensureWorkbenchForThreadLocked(thread *playgroundChatThread, job *orcapi.Job, folderPath string) *playgroundWorkbench {
-	if thread != nil {
-		if index, ok := app.workbenchIndexLocked(thread.WorkbenchId); ok {
-			return &app.Workbenches[index]
-		}
-	}
-	key := playgroundWorkbenchKey(folderPath, "")
-	if job != nil {
-		key = playgroundWorkbenchKey(folderPath, job.Id)
-	}
-	for i := range app.Workbenches {
-		if playgroundWorkbenchKey(app.Workbenches[i].FolderPath, app.Workbenches[i].JobId) == key {
-			if thread != nil {
-				thread.WorkbenchId = app.Workbenches[i].Id
+	if len(dirtyWorkbenches) > 0 {
+		app.sortWorkbenchesLocked()
+		owner := app.Owner
+		go func() {
+			for _, wb := range dirtyWorkbenches {
+				_, _ = inferencePlaygroundWorkbenchWrite(owner.CreatedBy, owner.Project, wb)
 			}
-			return &app.Workbenches[i]
-		}
+		}()
 	}
-
-	workbench := playgroundWorkbenchFromJob(job, folderPath, "")
-	workbench.JobId = ""
-	if job != nil {
-		workbench.JobId = job.Id
-	}
-	if workbench.ProviderId == "" {
-		workbench.ProviderId = cfg.Provider.Id
-	}
-	_ = inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, &workbench)
-	app.Workbenches = append(app.Workbenches, workbench)
-	if thread != nil {
-		thread.WorkbenchId = workbench.Id
-	}
-	return &app.Workbenches[len(app.Workbenches)-1]
 }
 
-func (app *InferencePlaygroundApp) updateWorkbenchFromJobLocked(workbench *playgroundWorkbench, job *orcapi.Job, folderPath string) {
-	if workbench == nil || job == nil {
+func (app *InferencePlaygroundApp) setWorkbenchJobLocked(workbenchId string, jobId string, providerId string) {
+	wb, ok := app.workbenchByIdLocked(workbenchId)
+	if !ok {
 		return
 	}
-	folderPath = strings.TrimSpace(folderPath)
-	if folderPath != "" {
-		workbench.FolderPath = folderPath
+	wb.JobId = strings.TrimSpace(jobId)
+	if strings.TrimSpace(providerId) != "" {
+		wb.ProviderId = strings.TrimSpace(providerId)
 	}
-	workbench.JobId = job.Id
-	workbench.ProviderId = strings.TrimSpace(job.Specification.Product.Provider)
-	if workbench.ProviderId == "" {
-		workbench.ProviderId = cfg.Provider.Id
-	}
-	if appName := strings.TrimSpace(job.Specification.Application.Name); appName != "" {
-		workbench.AppName = appName
-	}
-	if version := strings.TrimSpace(job.Specification.Application.Version); version != "" {
-		workbench.AppVersion = version
-	}
-	if job.Specification.TimeAllocation.Present && job.Specification.TimeAllocation.Value.Hours > 0 {
-		workbench.TimeAllocationHours = job.Specification.TimeAllocation.Value.Hours
-	}
-	if script, ok := job.Specification.Parameters["initScript"]; ok && script.Type == orcapi.AppParameterValueTypeFile && workbench.InitScriptPath == "" {
-		workbench.InitScriptPath = strings.TrimSpace(script.Path)
-	}
-	workbench.UpdatedAt = time.Now().UnixMilli()
-}
+	wb.UpdatedAt = time.Now().UnixMilli()
+	wbCopy := *wb
+	app.sortWorkbenchesLocked()
+	app.hubBroadcastWorkbenchUpsertLocked(wbCopy)
 
-func (app *InferencePlaygroundApp) playgroundSaveWorkbenchRpc(request playgroundWorkbenchSaveRequest) (playgroundWorkbench, error) {
-	app.mu.Lock()
-	prevInternet := ""
-	if existing, ok := app.workbenchByIdLocked(request.Id); ok {
-		prevInternet = playgroundWorkbenchNormalizeInternetAccess(existing.InternetAccess)
-	}
-	workbench, err := app.saveWorkbenchLocked(request)
-	if err != nil {
-		app.mu.Unlock()
-		return playgroundWorkbench{}, err
-	}
-	response := *workbench
-	applyJobId := ""
-	nextInternet := playgroundWorkbenchNormalizeInternetAccess(response.InternetAccess)
-	if response.JobId != "" && nextInternet != prevInternet {
-		applyJobId = response.JobId
-	}
-	app.hubBroadcastWorkbenchUpsertLocked(response)
-	if strings.TrimSpace(request.ThreadId) != "" {
-		app.hubBroadcastThreadSummaryLocked(request.ThreadId)
-		app.hubBroadcastWorkspaceStatusLocked(request.ThreadId)
-	}
-	app.mu.Unlock()
-
-	if applyJobId != "" {
-		if job, ok := ctrl.JobRetrieveActive(applyJobId); ok && job != nil && job.Status.State == orcapi.JobStateRunning {
-			if applyErr := shared.JobApplyInternetAccess(applyJobId, nextInternet == playgroundWorkbenchInternetEnabled); applyErr != nil {
-				return response, applyErr
-			}
+	for i := range app.Threads {
+		if app.Threads[i].WorkbenchId != wbCopy.Id {
+			continue
 		}
+		app.applyWorkbenchToThreadLocked(&app.Threads[i])
+		app.Threads[i].Dirty = true
+		app.hubBroadcastThreadSummaryLocked(app.Threads[i].Id)
+		app.hubBroadcastWorkspaceStatusLocked(app.Threads[i].Id)
 	}
-	return response, nil
+	app.signalFlush()
+	owner := app.Owner
+	go func() {
+		_, _ = inferencePlaygroundWorkbenchWrite(owner.CreatedBy, owner.Project, wbCopy)
+	}()
 }
 
-func (app *InferencePlaygroundApp) playgroundRecordWorkbenchInternetDecision(workbenchId string, approved bool) (string, bool) {
+func (app *InferencePlaygroundApp) playgroundGetWorkbenchInitScriptRpc(workbenchId string) (string, *util.HttpError) {
 	app.mu.Lock()
 	wb, ok := app.workbenchByIdLocked(workbenchId)
 	if !ok {
 		app.mu.Unlock()
-		return "", false
+		return "", util.HttpErr(http.StatusNotFound, "Workbench not found")
 	}
-	wb.InternetAccessRequested = true
-	if approved {
-		wb.InternetAccess = playgroundWorkbenchInternetEnabled
-	} else {
-		wb.InternetAccess = playgroundWorkbenchInternetDisabled
-	}
-	wb.UpdatedAt = time.Now().UnixMilli()
-	_ = inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, wb)
 	wbCopy := *wb
-	app.hubBroadcastWorkbenchUpsertLocked(wbCopy)
+	owner := app.Owner
 	app.mu.Unlock()
-	return wbCopy.JobId, wbCopy.InternetAccess == playgroundWorkbenchInternetEnabled
+	return inferencePlaygroundWorkbenchReadInitScriptFor(owner, wbCopy), nil
 }
 
-func (app *InferencePlaygroundApp) playgroundGetWorkbenchInitScriptRpc(workbenchId string) (playgroundWorkbenchInitScriptResponse, error) {
+func (app *InferencePlaygroundApp) playgroundUpdateWorkbenchInitScriptRpc(workbenchId string, initScript string) (playgroundWorkbenchUpdateInitScriptResponse, *util.HttpError) {
 	app.mu.Lock()
-	workbench, hasWorkbench := app.workbenchByIdLocked(workbenchId)
-	var workbenchCopy playgroundWorkbench
-	if hasWorkbench {
-		workbenchCopy = *workbench
-	}
-	app.mu.Unlock()
-
-	script := ""
-	if hasWorkbench {
-		script = inferencePlaygroundWorkbenchReadInitScriptFor(app.Owner.CreatedBy, app.Owner.Project, workbenchCopy)
-	}
-	return playgroundWorkbenchInitScriptResponse{Script: script}, nil
-}
-
-func (app *InferencePlaygroundApp) playgroundUpdateWorkbenchInitScriptRpc(request playgroundWorkbenchUpdateInitScriptRequest) (playgroundWorkbenchUpdateInitScriptResponse, error) {
-	app.mu.Lock()
-	workbench, ok := app.workbenchByIdLocked(request.WorkbenchId)
+	wb, ok := app.workbenchByIdLocked(workbenchId)
 	if !ok {
 		app.mu.Unlock()
-		return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Workbench not found")
+		return playgroundWorkbenchUpdateInitScriptResponse{}, util.HttpErr(http.StatusNotFound, "Workbench not found")
 	}
-	initScript := strings.TrimSpace(request.InitScript)
-	initScriptPath, scriptOk := inferencePlaygroundWorkbenchWriteInitScript(app.Owner.CreatedBy, app.Owner.Project, workbench.Id, initScript)
-	if !scriptOk {
+	wbCopy := *wb
+	owner := app.Owner
+	app.mu.Unlock()
+
+	scriptPath, err := inferencePlaygroundWorkbenchWriteInitScript(owner.CreatedBy, owner.Project, wbCopy.Id, initScript)
+	if err != nil {
+		return playgroundWorkbenchUpdateInitScriptResponse{}, err
+	}
+
+	app.mu.Lock()
+	wb, ok = app.workbenchByIdLocked(wbCopy.Id)
+	if !ok {
 		app.mu.Unlock()
-		return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Could not save the initialization script")
+		return playgroundWorkbenchUpdateInitScriptResponse{}, util.HttpErr(http.StatusNotFound, "Workbench not found")
 	}
-	workbench.InitScriptPath = initScriptPath
-	workbench.UpdatedAt = time.Now().UnixMilli()
-	if !inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, workbench) {
-		app.mu.Unlock()
-		return playgroundWorkbenchUpdateInitScriptResponse{}, util.UserHttpError("Could not save the workbench")
-	}
-	wbCopy := *workbench
+	wb.InitScriptPath = scriptPath
+	wb.UpdatedAt = time.Now().UnixMilli()
+	wbCopy = *wb
+	app.sortWorkbenchesLocked()
 	app.hubBroadcastWorkbenchUpsertLocked(wbCopy)
 	app.mu.Unlock()
+
+	if path, writeErr := inferencePlaygroundWorkbenchWrite(owner.CreatedBy, owner.Project, wbCopy); writeErr != nil {
+		return playgroundWorkbenchUpdateInitScriptResponse{}, writeErr
+	} else {
+		app.mu.Lock()
+		if cur, exists := app.workbenchByIdLocked(wbCopy.Id); exists {
+			cur.StoragePath = path
+		}
+		app.mu.Unlock()
+	}
+
 	return playgroundWorkbenchUpdateInitScriptResponse{
 		WorkbenchId:    wbCopy.Id,
-		InitScriptPath: initScriptPath,
+		InitScriptPath: scriptPath,
 		InitScript:     initScript,
 	}, nil
 }
 
-func (app *InferencePlaygroundApp) playgroundDeleteWorkbenchRpc(workbenchId string) error {
-	app.mu.Lock()
-	defer app.mu.Unlock()
-	return app.deleteWorkbenchLocked(workbenchId)
-}
-
-func (app *InferencePlaygroundApp) saveWorkbenchLocked(request playgroundWorkbenchSaveRequest) (*playgroundWorkbench, error) {
-	id := strings.TrimSpace(request.Id)
+func (app *InferencePlaygroundApp) playgroundSaveWorkbenchRpc(request playgroundWorkbenchSaveRequest) (playgroundWorkbench, *util.HttpError) {
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		return playgroundWorkbench{}, util.UserHttpError("Workbench name is required")
+	}
 	folderPath := strings.TrimSpace(request.FolderPath)
 	if folderPath == "" {
-		return nil, util.UserHttpError("A workbench needs a working folder")
+		return playgroundWorkbench{}, util.UserHttpError("Working folder is required")
 	}
-	internalPath, ok, _ := filesystem.UCloudToInternal(folderPath)
-	if !ok || !playgroundWorkspaceFolderExists(internalPath) {
-		return nil, util.UserHttpError("The working folder does not exist")
+	internalPath, _, authOk := playgroundResolveAuthorizedUCloudPath(app.Owner, folderPath, false)
+	if !authOk || !playgroundIsDir(internalPath) {
+		return playgroundWorkbench{}, util.UserHttpError("Selected folder does not exist or is not accessible")
+	}
+	internet := strings.ToLower(strings.TrimSpace(request.InternetAccess))
+	if internet == playgroundWorkbenchInternetEnabled && shared.IsSensitiveProject(app.Owner.Project.Value) {
+		return playgroundWorkbench{}, util.UserHttpError("Internet access cannot be enabled in a sensitive project")
+	}
+	if len(request.InitScript) > playgroundWorkbenchMaxInitScript {
+		return playgroundWorkbench{}, util.UserHttpError("Initialization script exceeds 512 KiB limit")
 	}
 
+	appName := strings.TrimSpace(request.AppName)
+	if appName == "" {
+		appName = playgroundWorkbenchDefaultAppName
+	}
+	providerId := strings.TrimSpace(request.ProviderId)
+	if providerId == "" {
+		providerId = cfg.Provider.Id
+	}
+	hours := request.TimeAllocationHours
+	if hours <= 0 {
+		hours = playgroundWorkbenchDefaultHours
+	}
+	normalizedInternet := playgroundWorkbenchNormalizeInternetAccess(internet)
+
+	app.mu.Lock()
 	now := time.Now().UnixMilli()
-	var workbench *playgroundWorkbench
-	index := -1
-	created := false
-	if id != "" {
-		index, ok = app.workbenchIndexLocked(id)
-		if !ok {
-			return nil, util.UserHttpError("Workbench not found")
-		}
-		workbench = &app.Workbenches[index]
+	var wb playgroundWorkbench
+	isNew := false
+	prevInternet := playgroundWorkbenchInternetDisabled
+	if existing, ok := app.workbenchByIdLocked(request.Id); ok {
+		wb = *existing
+		prevInternet = playgroundWorkbenchNormalizeInternetAccess(existing.InternetAccess)
 	} else {
-		id = playgroundWorkbenchNewId()
-		app.Workbenches = append(app.Workbenches, playgroundWorkbench{Id: id, CreatedAt: now})
-		index = len(app.Workbenches) - 1
-		workbench = &app.Workbenches[index]
-		created = true
+		isNew = true
+		wb = playgroundWorkbench{
+			Id:             "wb-" + util.RandomToken(12),
+			InternetAccess: playgroundWorkbenchInternetDisabled,
+			CreatedAt:      now,
+		}
+	}
+	wb.Name = name
+	wb.FolderPath = folderPath
+	wb.ProviderId = providerId
+	wb.AppName = appName
+	wb.AppVersion = strings.TrimSpace(request.AppVersion)
+	wb.MinCpu = request.MinCpu
+	wb.MinMemoryGb = request.MinMemoryGb
+	wb.TimeAllocationHours = hours
+	wb.AllowExposePorts = request.AllowExposePorts
+	wb.UpdatedAt = now
+	if internet != "" {
+		wb.InternetAccess = normalizedInternet
+	}
+	owner := app.Owner
+	app.mu.Unlock()
+
+	scriptPath, scriptErr := inferencePlaygroundWorkbenchWriteInitScript(owner.CreatedBy, owner.Project, wb.Id, request.InitScript)
+	if scriptErr != nil {
+		return playgroundWorkbench{}, scriptErr
+	}
+	wb.InitScriptPath = scriptPath
+
+	if !isNew && wb.JobId != "" && internet != "" && wb.InternetAccess != prevInternet {
+		if applyErr := shared.JobApplyInternetAccess(wb.JobId, wb.InternetAccess == playgroundWorkbenchInternetEnabled); applyErr != nil {
+			return playgroundWorkbench{}, applyErr
+		}
 	}
 
-	if workbench.Name != "" && strings.TrimSpace(request.Name) == "" {
-		request.Name = workbench.Name
+	storagePath, writeErr := inferencePlaygroundWorkbenchWrite(owner.CreatedBy, owner.Project, wb)
+	if writeErr != nil {
+		return playgroundWorkbench{}, writeErr
 	}
-	if workbench.FolderPath != "" && folderPath != workbench.FolderPath {
-		workbench.JobId = ""
-		for i := range app.Threads {
-			if app.Threads[i].WorkbenchId == workbench.Id {
-				app.closeAgentMux(app.Threads[i].Id)
-				inferenceAgentLeaseDelete(app.Threads[i].Id)
-				app.Threads[i].Workspace = nil
-				app.Threads[i].WorkspaceJobId = ""
-				app.Threads[i].WorkspaceFolder = folderPath
-				app.Threads[i].Dirty = true
-			}
-		}
-	}
-	workbench.Name = playgroundWorkbenchName(request.Name)
-	workbench.FolderPath = folderPath
-	workbench.ProviderId = strings.TrimSpace(request.ProviderId)
-	if workbench.ProviderId == "" {
-		workbench.ProviderId = cfg.Provider.Id
-	}
-	workbench.AppName = strings.TrimSpace(request.AppName)
-	if workbench.AppName == "" {
-		workbench.AppName = playgroundWorkbenchDefaultAppName
-	}
-	workbench.AppVersion = strings.TrimSpace(request.AppVersion)
-	workbench.MinCpu = max(0, request.MinCpu)
-	workbench.MinMemoryGb = max(0, request.MinMemoryGb)
-	workbench.TimeAllocationHours = request.TimeAllocationHours
-	if workbench.TimeAllocationHours <= 0 {
-		workbench.TimeAllocationHours = playgroundWorkbenchDefaultHours
-	}
-	requestedInternet := strings.ToLower(strings.TrimSpace(request.InternetAccess))
-	if created {
-		if requestedInternet != playgroundWorkbenchInternetEnabled && requestedInternet != playgroundWorkbenchInternetDisabled {
-			app.removeWorkbenchLocked(id)
-			return nil, util.UserHttpError("Select whether internet access should be enabled or disabled")
-		}
-		workbench.InternetAccess = requestedInternet
-	} else if requestedInternet != "" {
-		if requestedInternet != playgroundWorkbenchInternetEnabled && requestedInternet != playgroundWorkbenchInternetDisabled {
-			return nil, util.UserHttpError("Invalid internet access setting")
-		}
-		workbench.InternetAccess = requestedInternet
-	} else if workbench.InternetAccess == "" {
-		workbench.InternetAccess = playgroundWorkbenchInternetDisabled
-	}
-	workbench.AllowExposePorts = request.AllowExposePorts
-	workbench.UpdatedAt = now
+	wb.StoragePath = storagePath
 
-	initScriptPath, scriptOk := inferencePlaygroundWorkbenchWriteInitScript(app.Owner.CreatedBy, app.Owner.Project, workbench.Id, request.InitScript)
-	if !scriptOk {
-		if created {
-			app.removeWorkbenchLocked(id)
-		}
-		return nil, util.UserHttpError("Could not save the initialization script")
+	app.mu.Lock()
+	if idx, ok := app.workbenchIndexLocked(wb.Id); ok {
+		wb.JobId = app.Workbenches[idx].JobId
+		app.Workbenches[idx] = wb
+	} else {
+		app.Workbenches = append(app.Workbenches, wb)
 	}
-	workbench.InitScriptPath = initScriptPath
-	if !inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, workbench) {
-		if created {
-			app.removeWorkbenchLocked(id)
-		}
-		return nil, util.UserHttpError("Could not save the workbench")
-	}
-
 	app.sortWorkbenchesLocked()
-	index, _ = app.workbenchIndexLocked(id)
-	return &app.Workbenches[index], nil
+	app.hubBroadcastWorkbenchUpsertLocked(wb)
+
+	if threadId := strings.TrimSpace(request.ThreadId); threadId != "" {
+		if thread, ok := app.threadByIdLocked(threadId); ok {
+			thread.WorkbenchId = wb.Id
+			app.applyWorkbenchToThreadLocked(thread)
+			thread.Dirty = true
+			app.hubBroadcastThreadSummaryLocked(thread.Id)
+			app.hubBroadcastWorkspaceStatusLocked(thread.Id)
+		}
+	}
+	for i := range app.Threads {
+		if app.Threads[i].WorkbenchId == wb.Id {
+			app.applyWorkbenchToThreadLocked(&app.Threads[i])
+			app.Threads[i].Dirty = true
+			app.hubBroadcastWorkspaceStatusLocked(app.Threads[i].Id)
+		}
+	}
+	app.signalFlush()
+	app.mu.Unlock()
+	return wb, nil
 }
 
-func (app *InferencePlaygroundApp) deleteWorkbenchLocked(id string) error {
-	id = strings.TrimSpace(id)
-	if _, ok := app.workbenchIndexLocked(id); !ok {
-		return util.UserHttpError("Workbench not found")
+func (app *InferencePlaygroundApp) playgroundDeleteWorkbenchRpc(workbenchId string) *util.HttpError {
+	app.mu.Lock()
+	idx, ok := app.workbenchIndexLocked(workbenchId)
+	if !ok {
+		app.mu.Unlock()
+		return util.HttpErr(http.StatusNotFound, "Workbench not found")
 	}
+	wb := app.Workbenches[idx]
+	owner := app.Owner
 
-	basePath, drive, err := filesystem.InitializeMemberFiles(app.Owner.CreatedBy, app.Owner.Project)
-	if err != nil {
-		return err
-	}
-	if ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
-		return util.PaymentError()
-	}
-	root := playgroundChatsRoot(basePath)
-
-	loadedThreads := make([]playgroundChatThread, 0)
-	for _, thread := range app.Threads {
-		if thread.WorkbenchId == id {
-			loadedThreads = append(loadedThreads, thread)
-		}
-	}
-
-	threadPaths := map[string]bool{}
-	mediaDirs := map[string]bool{}
-	threadIds := map[string]bool{}
-
-	for _, thread := range loadedThreads {
-		threadIds[thread.Id] = true
-		if thread.StoragePath != "" {
-			threadPaths[thread.StoragePath] = true
-			if playgroundImageThreadValid(thread.Id) {
-				mediaDirs[filepath.Join(filepath.Dir(thread.StoragePath), thread.Id)] = true
-			}
-		} else if playgroundImageThreadValid(thread.Id) {
-			mediaDirs[playgroundImagesDirectory(root, thread)] = true
-		}
-	}
-
-	for _, path := range playgroundThreadPaths(root) {
-		thread, ok := playgroundThreadRead(path)
-		if !ok || thread.WorkbenchId != id {
+	var removedIds []string
+	var removedPaths []string
+	var cancels []context.CancelFunc
+	for i := range app.Threads {
+		if app.Threads[i].WorkbenchId != wb.Id {
 			continue
 		}
-		threadIds[thread.Id] = true
-		threadPaths[path] = true
-		if playgroundImageThreadValid(thread.Id) {
-			mediaDirs[filepath.Join(filepath.Dir(path), thread.Id)] = true
+		tid := app.Threads[i].Id
+		removedIds = append(removedIds, tid)
+		if app.Threads[i].StoragePath != "" {
+			removedPaths = append(removedPaths, app.Threads[i].StoragePath)
+		}
+		if cancel, exists := app.chatCancels[tid]; exists {
+			cancels = append(cancels, cancel)
+			delete(app.chatCancels, tid)
 		}
 	}
-
-	for _, thread := range loadedThreads {
-		app.playgroundCancelPendingCompactionLocked(thread.Id)
-		app.closeAgentMux(thread.Id)
-		inferenceAgentLeaseDelete(thread.Id)
-		if cancel := app.chatCancels[thread.Id]; cancel != nil {
-			cancel()
-			delete(app.chatCancels, thread.Id)
-		}
-	}
-
-	for path := range threadPaths {
-		if info, statErr := filesystem.Stat(path); statErr == nil && !info.IsDir() {
-			if deleteErr := filesystem.DoDeleteFile(path); deleteErr != nil {
-				return deleteErr
-			}
-		}
-	}
-	for path := range mediaDirs {
-		if playgroundIsDir(path) {
-			if deleteErr := filesystem.DoDeleteFile(path); deleteErr != nil {
-				return deleteErr
-			}
-		}
-	}
-
-	workbenchRoot := playgroundWorkbenchesRoot(basePath)
-	workbenchDir := filepath.Join(workbenchRoot, id)
-	if playgroundIsDir(workbenchDir) {
-		if deleteErr := filesystem.DoDeleteFile(workbenchDir); deleteErr != nil {
-			return deleteErr
-		}
-	}
-	workbenchFile := filepath.Join(workbenchRoot, id+".json")
-	if info, statErr := filesystem.Stat(workbenchFile); statErr == nil && !info.IsDir() {
-		if deleteErr := filesystem.DoDeleteFile(workbenchFile); deleteErr != nil {
-			return deleteErr
-		}
-	}
-
-	app.Threads = slices.DeleteFunc(app.Threads, func(thread playgroundChatThread) bool {
-		return thread.WorkbenchId == id
+	app.Threads = slices.DeleteFunc(app.Threads, func(t playgroundChatThread) bool {
+		return t.WorkbenchId == wb.Id
 	})
-	if len(threadIds) > 0 {
-		app.LoadingThreadIds = slices.DeleteFunc(app.LoadingThreadIds, func(threadId string) bool {
-			return threadIds[threadId]
-		})
+	app.Workbenches = append(app.Workbenches[:idx], app.Workbenches[idx+1:]...)
+
+	for _, tid := range removedIds {
+		app.LoadingThreadIds = slices.DeleteFunc(app.LoadingThreadIds, func(id string) bool { return id == tid })
+		app.playgroundCleanupSubagentsForParentLocked(tid)
+		app.hubBroadcastThreadRemovedLocked(tid)
+	}
+	app.hubBroadcastWorkbenchRemovedLocked(wb.Id)
+	if wb.JobId != "" {
+		app.closePodMuxForJobLocked(wb.JobId)
+	}
+	app.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
 	}
 
-	for deletedId := range threadIds {
-		app.playgroundCancelPendingCompactionLocked(deletedId)
-		for conn := range app.conns {
-			if conn.activeThreadId == deletedId {
-				conn.activeThreadId = ""
+	for _, p := range removedPaths {
+		_ = filesystem.DoDeleteFile(p)
+	}
+	if basePath, _, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project); err == nil {
+		root := playgroundChatsRoot(basePath)
+		for _, tid := range removedIds {
+			if !playgroundSafeId(tid) {
+				continue
+			}
+			for _, p := range playgroundThreadPaths(root) {
+				if strings.HasSuffix(filepath.Base(p), "-"+tid+".json") {
+					_ = filesystem.DoDeleteFile(p)
+				}
 			}
 		}
-		app.hubBroadcastThreadRemovedLocked(deletedId)
 	}
-
-	app.removeWorkbenchLocked(id)
-	app.sortWorkbenchesLocked()
-	app.hubBroadcastWorkbenchRemovedLocked(id)
-	return nil
+	return inferencePlaygroundWorkbenchDeleteStorage(owner.CreatedBy, owner.Project, wb)
 }

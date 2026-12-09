@@ -2,155 +2,168 @@ package inference
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
-	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
-	apm "ucloud.dk/shared/pkg/accounting"
+	inferencetools "ucloud.dk/pkg/integrations/k8s/inference/tools"
 	"ucloud.dk/shared/pkg/util"
 )
 
+const (
+	playgroundCompactionPrePercent        = 70
+	playgroundCompactionPercent           = 80
+	playgroundCompactionDefaultKeepRecent = 20000
+	playgroundCompactionKeepRecentPercent = 15
+	playgroundCompactionMaxOutputTokens   = 4096
+	playgroundCompactionMaxPerTurn        = 3
+	playgroundCompactionPrefixTag         = "[Conversation compacted — prior context summary]"
+	playgroundCompactionAckText           = "Understood. I will continue seamlessly using this compacted context."
+	playgroundCompactionMaxMessageChars   = 16000
+	playgroundCompactionMaxToolChars      = 8000
+	playgroundCompactionMinReserveTokens  = 4096
+)
+
 type playgroundPendingCompaction struct {
-	threadId        string
-	prevCutIndex    int
-	cutMessageIndex int
-	modelId         string
-	tokensBefore    int64
-	done            chan struct{}
-	cancel          context.CancelFunc
-	summary         string
-	usage           InferenceChatUsage
-	err             string
+	threadId   string
+	modelId    string
+	cutIndex   int
+	tokensFrom int64
+	done       chan struct{}
+	cancel     context.CancelFunc
+	summary    string
+	usage      InferenceChatUsage
+	errText    string
 }
 
-func playgroundLatestCompaction(compactions []agentloop.AgentCompactionRecord) *agentloop.AgentCompactionRecord {
-	if len(compactions) == 0 {
-		return nil
-	}
-	latest := &compactions[len(compactions)-1]
-	if strings.TrimSpace(latest.Summary) == "" || latest.CutMessageIndex <= 0 {
-		return nil
-	}
-	return latest
-}
-
-func playgroundCompactionPrevCut(compactions []agentloop.AgentCompactionRecord) int {
-	if latest := playgroundLatestCompaction(compactions); latest != nil {
-		return latest.CutMessageIndex
-	}
-	return 0
-}
-
-func playgroundThreadHistorySliceForRequest(thread playgroundChatThread, assistantIndex int) ([]playgroundChatMessage, *agentloop.AgentCompactionRecord) {
-	if assistantIndex > len(thread.Messages) {
-		assistantIndex = len(thread.Messages)
-	}
-	if assistantIndex < 0 {
-		assistantIndex = 0
-	}
-	latest := playgroundLatestCompaction(thread.Compactions)
-	start := 0
-	if latest != nil && latest.CutMessageIndex > 0 && latest.CutMessageIndex <= assistantIndex {
-		start = latest.CutMessageIndex
-	} else {
-		latest = nil
-	}
-	history := make([]playgroundChatMessage, assistantIndex-start)
-	for i := range history {
-		history[i] = thread.Messages[start+i]
-		history[i].Parts = slices.Clone(thread.Messages[start+i].Parts)
-	}
-	return history, latest
-}
-
-func playgroundCompactionContinuationInfMessages(summary string, nextRole string) []InferenceChatMessage {
-	agentMsgs := agentloop.AgentCompactionContinuationMessages(summary, nextRole)
-	result := make([]InferenceChatMessage, 0, len(agentMsgs))
-	for _, msg := range agentMsgs {
-		result = append(result, InferenceChatMessage{
-			Role:    msg.Role,
-			Content: inferenceChatTextContent(msg.Content.String()),
-		})
-	}
-	return result
-}
-
-func playgroundInsertCompactionMessages(messages []InferenceChatMessage, compaction *agentloop.AgentCompactionRecord) []InferenceChatMessage {
-	if compaction == nil || strings.TrimSpace(compaction.Summary) == "" {
-		return messages
-	}
-	insertAt := 0
-	for insertAt < len(messages) && messages[insertAt].Role == "system" {
-		insertAt++
-	}
-	nextRole := ""
-	if insertAt < len(messages) {
-		nextRole = messages[insertAt].Role
-	}
-	continuation := playgroundCompactionContinuationInfMessages(compaction.Summary, nextRole)
-	rebuilt := make([]InferenceChatMessage, 0, len(messages)+len(continuation))
-	rebuilt = append(rebuilt, messages[:insertAt]...)
-	rebuilt = append(rebuilt, continuation...)
-	rebuilt = append(rebuilt, messages[insertAt:]...)
-	return rebuilt
-}
-
-func playgroundChatMessagesToAgentMessages(messages []playgroundChatMessage) []agentloop.AgentChatMessage {
-	out := make([]agentloop.AgentChatMessage, 0, len(messages))
-	for _, msg := range messages {
-		if msg.Synthetic {
-			continue
-		}
-		text := msg.Content
-		if msg.Role == "assistant" {
-			if records := playgroundToolHistorySourceRecords(msg.Parts); len(records) > 0 {
-				text = text + "\n\nPrevious web sources:\n" + playgroundToolJSON(records)
-			}
-			var toolNotes []string
-			for _, part := range msg.Parts {
-				if part.Kind == "workspace_file" && part.WorkspaceContainerPath != "" {
-					toolNotes = append(toolNotes, fmt.Sprintf("Attached file: %s (%s)", part.FileName, part.WorkspaceContainerPath))
-				}
-			}
-			if len(toolNotes) > 0 {
-				text = strings.TrimSpace(text + "\n\n" + strings.Join(toolNotes, "\n"))
-			}
-		}
-		if strings.TrimSpace(text) == "" {
-			continue
-		}
-		out = append(out, agentloop.AgentChatMessage{
-			Role:    msg.Role,
-			Content: agentloop.AgentTextContent(text),
-		})
-	}
-	return out
-}
-
-func playgroundCompactionFindCutIndex(messages []playgroundChatMessage, prevCut int, endIdx int, keepRecentTokens int, forceCutToEnd bool) int {
-	if endIdx > len(messages) {
-		endIdx = len(messages)
-	}
-	if prevCut < 0 {
-		prevCut = 0
-	}
-	if endIdx <= prevCut {
+func playgroundCompactionUsableWindow(contextWindow int, maxCompletion int64) int {
+	if contextWindow <= 0 {
 		return 0
 	}
-	if forceCutToEnd {
-		return endIdx
+	reserve := int(max(int64(playgroundCompactionMinReserveTokens), maxCompletion))
+	if maxReserve := contextWindow / 4; maxReserve > 0 && reserve > maxReserve {
+		reserve = maxReserve
 	}
+	return max(0, contextWindow-reserve)
+}
 
-	groups := make([]int, 0, endIdx-prevCut)
-	for i := prevCut; i < endIdx; i++ {
-		if i > prevCut && playgroundMessageIsAttachmentOnly(messages[i-1]) {
-			continue
+func playgroundCompactionPreThreshold(contextWindow int, maxCompletion int64) int {
+	usable := playgroundCompactionUsableWindow(contextWindow, maxCompletion)
+	if usable <= 0 {
+		return 0
+	}
+	return usable * playgroundCompactionPrePercent / 100
+}
+
+func playgroundCompactionThreshold(contextWindow int, maxCompletion int64) int {
+	usable := playgroundCompactionUsableWindow(contextWindow, maxCompletion)
+	if usable <= 0 {
+		return 0
+	}
+	return usable * playgroundCompactionPercent / 100
+}
+
+func playgroundCompactionKeepRecentTokens(contextWindow int) int {
+	if contextWindow <= 0 {
+		return playgroundCompactionDefaultKeepRecent
+	}
+	return min(playgroundCompactionDefaultKeepRecent, max(2048, contextWindow*playgroundCompactionKeepRecentPercent/100))
+}
+
+func playgroundCompactionEstimateMessageTokens(messages []InferenceChatMessage) int {
+	totalChars := 0
+	for _, m := range messages {
+		if len(m.Content.Parts) == 0 {
+			totalChars += len(m.Content.Text)
+		} else {
+			for _, part := range m.Content.Parts {
+				switch part.Type {
+				case "", "text":
+					totalChars += len(part.Text)
+				case "image_url":
+					totalChars += 1024
+				default:
+					totalChars += 256
+				}
+			}
 		}
-		if i > prevCut && messages[i].Role == "assistant" && len(groups) > 0 {
+		totalChars += len(m.Reasoning.String())
+		for _, tc := range m.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments) + 24
+		}
+		totalChars += 16
+	}
+	return inferencetools.WebFetchEstimateTokens(strings.Repeat("x", totalChars))
+}
+
+func playgroundCompactionEstimateTextTokens(text string) int {
+	return inferencetools.WebFetchEstimateTokens(text)
+}
+
+func playgroundCompactionIsOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"context_length_exceeded",
+		"context length",
+		"maximum context",
+		"max context",
+		"too many tokens",
+		"prompt is too long",
+		"input is too long",
+		"exceeds the model",
+		"token limit",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func playgroundCompactionContinuationMessages(summary string, nextRole string) []InferenceChatMessage {
+	content := playgroundCompactionPrefixTag + "\n\n" + strings.TrimSpace(summary) + "\n\nContinue the conversation seamlessly using the context above."
+	msgs := []InferenceChatMessage{{
+		Role:    "user",
+		Content: inferenceChatTextContent(content),
+	}}
+	if nextRole != "assistant" {
+		msgs = append(msgs, InferenceChatMessage{
+			Role:    "assistant",
+			Content: inferenceChatTextContent(playgroundCompactionAckText),
+		})
+	}
+	return msgs
+}
+
+func playgroundCompactionExtractPreviousSummary(messages []InferenceChatMessage, startIdx int) (string, int) {
+	if startIdx < 0 || startIdx >= len(messages) || messages[startIdx].Role != "user" {
+		return "", startIdx
+	}
+	text := messages[startIdx].Content.String()
+	if !strings.HasPrefix(text, playgroundCompactionPrefixTag) {
+		return "", startIdx
+	}
+	body := strings.TrimPrefix(text, playgroundCompactionPrefixTag)
+	body = strings.TrimSuffix(strings.TrimSpace(body), "Continue the conversation seamlessly using the context above.")
+	body = strings.TrimSpace(body)
+	nextIdx := startIdx + 1
+	if nextIdx < len(messages) && messages[nextIdx].Role == "assistant" && strings.TrimSpace(messages[nextIdx].Content.String()) == playgroundCompactionAckText {
+		nextIdx++
+	}
+	return body, nextIdx
+}
+
+func playgroundCompactionFindCutIndex(messages []InferenceChatMessage, startIdx int, keepRecentTokens int) int {
+	if startIdx < 0 || startIdx >= len(messages) {
+		return 0
+	}
+	groups := make([]int, 0, len(messages)-startIdx)
+	for i := startIdx; i < len(messages); i++ {
+		if messages[i].Role == "tool" && len(groups) > 0 {
 			continue
 		}
 		groups = append(groups, i)
@@ -161,18 +174,17 @@ func playgroundCompactionFindCutIndex(messages []playgroundChatMessage, prevCut 
 	if keepRecentTokens <= 0 {
 		return groups[len(groups)-1]
 	}
-
-	keptTokens := 0
+	kept := 0
 	cutGroup := len(groups) - 1
 	for g := len(groups) - 1; g >= 0; g-- {
 		gStart := groups[g]
-		gEnd := endIdx
+		gEnd := len(messages)
 		if g+1 < len(groups) {
 			gEnd = groups[g+1]
 		}
-		keptTokens += agentloop.AgentCompactionEstimateMessagesTokens(playgroundChatMessagesToAgentMessages(messages[gStart:gEnd]))
+		kept += playgroundCompactionEstimateMessageTokens(messages[gStart:gEnd])
 		cutGroup = g
-		if keptTokens >= keepRecentTokens {
+		if kept >= keepRecentTokens {
 			break
 		}
 	}
@@ -182,786 +194,455 @@ func playgroundCompactionFindCutIndex(messages []playgroundChatMessage, prevCut 
 	return groups[cutGroup]
 }
 
-func playgroundPendingCompactionDone(pending *playgroundPendingCompaction) bool {
-	if pending == nil {
-		return false
+func playgroundCompactionFindThreadCutIndex(messages []playgroundChatMessage, startIdx int, keepRecentTokens int) int {
+	if startIdx < 0 || startIdx >= len(messages) {
+		return 0
 	}
-	select {
-	case <-pending.done:
-		return true
-	default:
-		return false
-	}
-}
-
-func (app *InferencePlaygroundApp) playgroundCancelPendingCompactionLocked(threadId string) {
-	if app.pendingCompactions == nil {
-		return
-	}
-	if pending, ok := app.pendingCompactions[threadId]; ok {
-		if pending != nil && pending.cancel != nil {
-			pending.cancel()
-		}
-		delete(app.pendingCompactions, threadId)
-	}
-}
-
-func (app *InferencePlaygroundApp) playgroundInvalidateCompactionsFromLocked(threadId string, fromIndex int) {
-	app.playgroundCancelPendingCompactionLocked(threadId)
-	for i := range app.Threads {
-		if app.Threads[i].Id != threadId {
+	groups := make([]int, 0, len(messages)-startIdx)
+	for i := startIdx; i < len(messages); i++ {
+		if messages[i].Role == "assistant" && len(groups) > 0 && messages[groups[len(groups)-1]].Role == "user" {
 			continue
 		}
-		kept := app.Threads[i].Compactions[:0]
-		for _, rec := range app.Threads[i].Compactions {
-			if rec.CutMessageIndex <= fromIndex {
-				kept = append(kept, rec)
-			}
-		}
-		app.Threads[i].Compactions = slices.Clone(kept)
-		break
+		groups = append(groups, i)
 	}
-	app.hubBroadcastCompactionStatusLocked(threadId)
+	if len(groups) <= 1 {
+		return 0
+	}
+	if keepRecentTokens <= 0 {
+		return groups[len(groups)-1]
+	}
+	kept := 0
+	cutGroup := len(groups) - 1
+	for g := len(groups) - 1; g >= 0; g-- {
+		gStart := groups[g]
+		gEnd := len(messages)
+		if g+1 < len(groups) {
+			gEnd = groups[g+1]
+		}
+		for i := gStart; i < gEnd; i++ {
+			kept += playgroundCompactionEstimateTextTokens(messages[i].Content) + 16
+		}
+		cutGroup = g
+		if kept >= keepRecentTokens {
+			break
+		}
+	}
+	if cutGroup <= 0 {
+		return 0
+	}
+	return groups[cutGroup]
 }
 
-func (app *InferencePlaygroundApp) playgroundContextWindowForModelLocked(modelId string) int {
+func playgroundCompactionTruncate(text string, maxChars int) string {
+	text = strings.TrimSpace(text)
+	if maxChars <= 0 || len(text) <= maxChars {
+		return text
+	}
+	head := maxChars * 2 / 3
+	tail := maxChars - head
+	return text[:head] + "\n...[truncated]...\n" + text[len(text)-tail:]
+}
+
+func playgroundCompactionFormatTranscript(messages []InferenceChatMessage, maxChars int) string {
+	var b strings.Builder
+	for _, msg := range messages {
+		role := strings.ToUpper(strings.TrimSpace(msg.Role))
+		if role == "" {
+			role = "MESSAGE"
+		}
+		b.WriteString("### ")
+		b.WriteString(role)
+		if msg.Name != "" {
+			b.WriteString(" (")
+			b.WriteString(msg.Name)
+			b.WriteString(")")
+		}
+		b.WriteString("\n")
+		limit := playgroundCompactionMaxMessageChars
+		if msg.Role == "tool" {
+			limit = playgroundCompactionMaxToolChars
+		}
+		if text := playgroundCompactionTruncate(msg.Content.String(), limit); text != "" {
+			b.WriteString(text)
+			b.WriteString("\n")
+		}
+		for _, tc := range msg.ToolCalls {
+			b.WriteString("- Tool call `")
+			b.WriteString(tc.Function.Name)
+			b.WriteString("`: ")
+			b.WriteString(playgroundCompactionTruncate(tc.Function.Arguments, 2000))
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
+	}
+	result := strings.TrimSpace(b.String())
+	if maxChars > 0 && len(result) > maxChars {
+		head := maxChars / 3
+		tail := maxChars - head
+		result = result[:head] + "\n\n...[middle of transcript omitted for compaction budget]...\n\n" + result[len(result)-tail:]
+	}
+	return result
+}
+
+func playgroundCompactionSummaryPart(rec playgroundCompactionRecord) playgroundChatMessagePart {
+	formatCount := func(n int64) string {
+		if n >= 1000000 {
+			return fmt.Sprintf("%.1fM", float64(n)/1000000.0)
+		}
+		if n >= 1000 {
+			return fmt.Sprintf("%.1fk", float64(n)/1000.0)
+		}
+		return fmt.Sprintf("%d", n)
+	}
+	label := "Context compacted"
+	if rec.TokensBefore > 0 && rec.TokensAfter > 0 {
+		label = fmt.Sprintf("Context compacted (%s → %s tokens)", formatCount(rec.TokensBefore), formatCount(rec.TokensAfter))
+	}
+	if rec.UsedPrecompaction {
+		label += " (pre-compacted)"
+	}
+	return playgroundChatMessagePart{
+		Kind:    "compaction",
+		Summary: label,
+		Body:    rec.Summary,
+		Status:  "completed",
+	}
+}
+
+func playgroundLatestCompaction(compactions []playgroundCompactionRecord) (playgroundCompactionRecord, bool) {
+	if len(compactions) == 0 {
+		return playgroundCompactionRecord{}, false
+	}
+	return compactions[len(compactions)-1], true
+}
+
+func playgroundThreadHistorySliceForRequest(thread playgroundChatThread) ([]playgroundChatMessage, *playgroundCompactionRecord) {
+	latest, ok := playgroundLatestCompaction(thread.Compactions)
+	if !ok || latest.CutMessageIndex <= 0 {
+		return thread.Messages, nil
+	}
+	cut := min(latest.CutMessageIndex, len(thread.Messages))
+	return thread.Messages[cut:], &latest
+}
+
+func playgroundInsertCompactionMessages(reqMessages []InferenceChatMessage, rec *playgroundCompactionRecord) []InferenceChatMessage {
+	if rec == nil || strings.TrimSpace(rec.Summary) == "" {
+		return reqMessages
+	}
+	insertAt := 0
+	if len(reqMessages) > 0 && reqMessages[0].Role == "system" {
+		insertAt = 1
+	}
+	nextRole := ""
+	if insertAt < len(reqMessages) {
+		nextRole = reqMessages[insertAt].Role
+	}
+	cont := playgroundCompactionContinuationMessages(rec.Summary, nextRole)
+	out := make([]InferenceChatMessage, 0, len(reqMessages)+len(cont))
+	out = append(out, reqMessages[:insertAt]...)
+	out = append(out, cont...)
+	out = append(out, reqMessages[insertAt:]...)
+	return out
+}
+
+func playgroundChatMessagesToInference(msgs []playgroundChatMessage) []InferenceChatMessage {
+	out := make([]InferenceChatMessage, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role == "" || (m.Role != "user" && m.Role != "assistant") {
+			continue
+		}
+		if strings.TrimSpace(m.Content) == "" {
+			continue
+		}
+		out = append(out, InferenceChatMessage{
+			Role:    m.Role,
+			Content: inferenceChatTextContent(m.Content),
+		})
+	}
+	return out
+}
+
+func (app *InferencePlaygroundApp) playgroundModelContextWindow(modelId string) int {
 	if model, ok := app.modelByName(modelId); ok && model.ContextWindow != nil && *model.ContextWindow > 0 {
 		return *model.ContextWindow
 	}
 	return 0
 }
 
-func (app *InferencePlaygroundApp) playgroundMaxCompletionTokensForModelLocked(modelId string) int64 {
-	if model, ok := app.modelByName(modelId); ok && model.ChatSettings.MaxCompletionTokens > 0 {
-		return int64(model.ChatSettings.MaxCompletionTokens)
-	}
-	return 65536
-}
-
-func (app *InferencePlaygroundApp) playgroundEstimateThreadTokensLocked(thread *playgroundChatThread, modelId string, extraPrompt string, extraAttachments []playgroundChatAttachment) int {
-	if thread == nil {
-		return 0
-	}
-	latest := playgroundLatestCompaction(thread.Compactions)
-	start := 0
-	if latest != nil && latest.CutMessageIndex > 0 && latest.CutMessageIndex <= len(thread.Messages) {
-		start = latest.CutMessageIndex
-	} else {
-		latest = nil
-	}
-	var msgs []agentloop.AgentChatMessage
-	if sys := app.chatSystemPromptForThreadLocked(thread.Id, modelId); sys != "" {
-		msgs = append(msgs, agentloop.AgentChatMessage{Role: "system", Content: agentloop.AgentTextContent(sys)})
-	}
-	if latest != nil {
-		nextRole := ""
-		if start < len(thread.Messages) {
-			nextRole = thread.Messages[start].Role
-		} else if extraPrompt != "" {
-			nextRole = "user"
-		}
-		msgs = append(msgs, agentloop.AgentCompactionContinuationMessages(latest.Summary, nextRole)...)
-	}
-	msgs = append(msgs, playgroundChatMessagesToAgentMessages(thread.Messages[start:])...)
-	extraTokens := 0
-	if extraPrompt != "" {
-		extraMsg := []agentloop.AgentChatMessage{{Role: "user", Content: agentloop.AgentTextContent(extraPrompt)}}
-		extraTokens += agentloop.AgentCompactionEstimateMessagesTokens(extraMsg)
-		msgs = append(msgs, extraMsg...)
-	}
-	for _, att := range extraAttachments {
-		if att.Text != "" {
-			extraTokens += agentloop.AgentCompactionEstimateMessagesTokens([]agentloop.AgentChatMessage{{Role: "user", Content: agentloop.AgentTextContent(att.Text)}})
-		}
-	}
-	estimated := agentloop.AgentCompactionEstimateMessagesTokens(msgs)
-	reported := int(thread.LastQuery.Input + thread.LastQuery.CachedInput + thread.LastQuery.Output)
-	if reported > 0 {
-		return max(estimated, reported+extraTokens)
-	}
-	return estimated
-}
-
 func (app *InferencePlaygroundApp) playgroundRunCompactionLLM(
 	ctx context.Context,
-	owner apm.WalletOwner,
 	modelId string,
 	contextWindow int,
 	previousSummary string,
-	messages []agentloop.AgentChatMessage,
+	messages []InferenceChatMessage,
 	focus string,
 ) (string, InferenceChatUsage, error) {
-	ctx = inferenceAuditSource(ctx, "playground-compaction")
-	username := app.tokenUsername()
-	streamFn := func(callCtx context.Context, req agentloop.AgentChatRequest, onChunk func(agentloop.AgentChatStreamChunk)) error {
-		var infReq InferenceChatRequest
-		raw, err := json.Marshal(req)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(raw, &infReq); err != nil {
-			return err
-		}
-		infReq.Stream = true
-		infReq.StreamOptions = util.OptValue(InferenceChatStreamOptions{IncludeUsage: true})
-		chunks, httpErr := InferenceChatStreaming(callCtx, owner, username, infReq)
-		if httpErr != nil {
-			return fmt.Errorf("%s", httpErr.Why)
-		}
-		for chunk := range chunks {
-			var agentChunk agentloop.AgentChatStreamChunk
-			if encoded, mErr := json.Marshal(chunk); mErr == nil {
-				_ = json.Unmarshal(encoded, &agentChunk)
-				agentChunk.Usage = agentloop.AgentChatUsage{
-					PromptTokens:     int64(chunk.Usage.PromptTokens),
-					CachedTokens:     int64(chunk.Usage.PromptTokensDetails.Value.CachedTokens),
-					CompletionTokens: int64(chunk.Usage.CompletionTokens),
-					TotalTokens:      int64(chunk.Usage.TotalTokens),
-				}
-				onChunk(agentChunk)
-			}
-		}
-		return nil
+	if len(messages) == 0 && strings.TrimSpace(previousSummary) == "" {
+		return "", InferenceChatUsage{}, errors.New("no messages to compact")
 	}
-	summary, agentUsage, err := agentloop.AgentCompactionSummarize(ctx, streamFn, modelId, contextWindow, previousSummary, messages, focus)
-	infUsage := InferenceChatUsage{
-		PromptTokens:        int(agentUsage.PromptTokens),
-		CompletionTokens:    int(agentUsage.CompletionTokens),
-		TotalTokens:         int(agentUsage.TotalTokens),
-		PromptTokensDetails: util.OptValue(InferenceChatTokenDetails{CachedTokens: int(agentUsage.CachedTokens)}),
+	systemPrompt := strings.Join([]string{
+		"You are a conversation compaction assistant. Produce a concise, high-signal structured summary so an AI assistant can continue the session seamlessly without re-reading earlier messages or redoing completed work.",
+		"Rules:",
+		"- Do NOT answer the user's latest question or execute tasks; only summarize the conversation state.",
+		"- Preserve exact file paths, commands, error messages, identifiers, URLs, explicit user preferences, and constraints.",
+		"- Distinguish clearly between completed work, verified facts, and pending next steps.",
+		"- Use the exact Markdown headings below and keep bullets dense and factual:",
+		"  ## Goal & Constraints",
+		"  ## Progress & Completed Work",
+		"  ## Key Decisions & Findings",
+		"  ## Files & Workspace State",
+		"  ## Next Steps & Open Questions",
+	}, "\n")
+
+	maxTranscriptChars := 200000
+	if usable := playgroundCompactionUsableWindow(contextWindow, playgroundCompactionMaxOutputTokens); usable > 0 {
+		maxTranscriptChars = max(16000, usable*3)
 	}
-	return summary, infUsage, err
+
+	var userPrompt strings.Builder
+	if strings.TrimSpace(previousSummary) != "" {
+		userPrompt.WriteString("Existing compacted summary from earlier in this conversation (update and merge this with the new turns below without losing still-relevant facts, files, or constraints):\n\n")
+		userPrompt.WriteString(strings.TrimSpace(previousSummary))
+		userPrompt.WriteString("\n\n---\n\nNew conversation turns to fold into the summary:\n\n")
+	} else {
+		userPrompt.WriteString("Summarize the following conversation turns into the structured format:\n\n")
+	}
+	userPrompt.WriteString(playgroundCompactionFormatTranscript(messages, maxTranscriptChars))
+	if strings.TrimSpace(focus) != "" {
+		userPrompt.WriteString("\n\n---\n\nAdditional user focus instructions (prioritize preserving details related to this):\n")
+		userPrompt.WriteString(strings.TrimSpace(focus))
+	}
+
+	req := InferenceChatRequest{
+		Model:               modelId,
+		MaxCompletionTokens: util.OptValue(playgroundCompactionMaxOutputTokens),
+		Stream:              true,
+		StreamOptions:       util.OptValue(InferenceChatStreamOptions{IncludeUsage: true}),
+		Messages: []InferenceChatMessage{
+			{Role: "system", Content: inferenceChatTextContent(systemPrompt)},
+			{Role: "user", Content: inferenceChatTextContent(userPrompt.String())},
+		},
+	}
+
+	chunks, httpErr := InferenceChatStreaming(inferenceAuditSource(ctx, "playground-compaction"), app.walletOwner(), app.tokenUsername(), req)
+	if httpErr != nil {
+		return "", InferenceChatUsage{}, errors.New(httpErr.Why)
+	}
+	var out strings.Builder
+	var usage InferenceChatUsage
+	for chunk := range chunks {
+		if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
+			usage = chunk.Usage
+		}
+		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+			out.WriteString(chunk.Choices[0].Delta.Content)
+		}
+	}
+	summary := strings.TrimSpace(out.String())
+	if summary == "" {
+		return "", usage, errors.New("compaction produced an empty summary")
+	}
+	return summary, usage, nil
 }
 
-func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(threadId string, modelId string, forceCutToEnd bool) bool {
-	thread, ok := app.threadByIdLocked(threadId)
-	if !ok || len(thread.Messages) == 0 {
-		return false
+func (app *InferencePlaygroundApp) playgroundSetCompactingLocked(threadId string, active bool, status string) {
+	if active {
+		app.threadCompacting[threadId] = true
+		app.threadCompactionStatus[threadId] = status
+	} else {
+		delete(app.threadCompacting, threadId)
+		delete(app.threadCompactionStatus, threadId)
 	}
-	if strings.TrimSpace(modelId) == "" {
-		modelId = playgroundMostRecentMessageModel(thread.Messages)
-	}
-	if modelId == "" {
-		modelId = app.firstModelFor(InferenceTextGeneration)
-	}
-	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	prevCut := playgroundCompactionPrevCut(thread.Compactions)
-	keepRecent := agentloop.AgentCompactionKeepRecentTokens(contextWindow)
-	cutIdx := playgroundCompactionFindCutIndex(thread.Messages, prevCut, len(thread.Messages), keepRecent, forceCutToEnd)
-	if cutIdx <= prevCut {
-		return false
-	}
-	if app.pendingCompactions == nil {
-		app.pendingCompactions = map[string]*playgroundPendingCompaction{}
-	}
-	if existing, ok := app.pendingCompactions[threadId]; ok && existing != nil {
-		if existing.prevCutIndex == prevCut && existing.cutMessageIndex >= cutIdx && existing.err == "" {
-			return true
-		}
-		if existing.cancel != nil {
-			existing.cancel()
-		}
-	}
-
-	prevSummary := ""
-	if latest := playgroundLatestCompaction(thread.Compactions); latest != nil {
-		prevSummary = latest.Summary
-	}
-	snapshot := playgroundChatMessagesToAgentMessages(thread.Messages[prevCut:cutIdx])
-	if len(snapshot) == 0 {
-		return false
-	}
-	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
-	owner := app.walletOwner()
-	bgCtx, bgCancel := context.WithCancel(app.hubCtx)
-	pending := &playgroundPendingCompaction{
-		threadId:        threadId,
-		prevCutIndex:    prevCut,
-		cutMessageIndex: cutIdx,
-		modelId:         modelId,
-		tokensBefore:    tokensBefore,
-		done:            make(chan struct{}),
-		cancel:          bgCancel,
-	}
-	app.pendingCompactions[threadId] = pending
-	app.threadCompactionStatus[threadId] = ""
 	app.hubBroadcastCompactionStatusLocked(threadId)
-
-	go func() {
-		defer close(pending.done)
-		summary, usage, err := app.playgroundRunCompactionLLM(bgCtx, owner, modelId, contextWindow, prevSummary, snapshot, "")
-		if err != nil {
-			pending.err = err.Error()
-		} else {
-			pending.summary = summary
-			pending.usage = usage
-		}
-
-		app.mu.Lock()
-		if app.pendingCompactions[threadId] == pending && bgCtx.Err() == nil {
-			app.hubBroadcastCompactionStatusLocked(threadId)
-		}
-		app.hubScheduleIdleLocked()
-		app.mu.Unlock()
-	}()
-	return true
 }
 
-func (app *InferencePlaygroundApp) playgroundMaybeTriggerBackgroundCompaction(threadId string, modelId string) {
-	if threadId == "" {
-		return
-	}
-	app.mu.Lock()
-	defer app.mu.Unlock()
-	thread, ok := app.threadByIdLocked(threadId)
-	if !ok || thread.Deleted {
-		return
-	}
-	if strings.TrimSpace(modelId) == "" {
-		modelId = playgroundMostRecentMessageModel(thread.Messages)
-	}
-	if modelId == "" {
-		modelId = app.firstModelFor(InferenceTextGeneration)
-	}
-	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	preThreshold := agentloop.AgentCompactionPreThreshold(contextWindow, app.playgroundMaxCompletionTokensForModelLocked(modelId))
+func (app *InferencePlaygroundApp) playgroundStartBackgroundCompactionLocked(threadId string, modelId string) {
+	contextWindow := app.playgroundModelContextWindow(modelId)
+	preThreshold := playgroundCompactionPreThreshold(contextWindow, 0)
 	if preThreshold <= 0 {
 		return
 	}
-	tokens := app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil)
-	if tokens < preThreshold {
+	thread, ok := app.threadByIdLocked(threadId)
+	if !ok || len(thread.Messages) < 3 {
 		return
 	}
-	app.playgroundStartBackgroundCompactionLocked(threadId, modelId, false)
+	if thread.LastQuery.Input < int64(preThreshold) {
+		return
+	}
+	startIdx := 0
+	prevSummary := ""
+	if latest, has := playgroundLatestCompaction(thread.Compactions); has {
+		startIdx = latest.CutMessageIndex
+		prevSummary = latest.Summary
+	}
+	keepRecent := playgroundCompactionKeepRecentTokens(contextWindow)
+	cutIdx := playgroundCompactionFindThreadCutIndex(thread.Messages, startIdx, keepRecent)
+	if cutIdx <= startIdx {
+		return
+	}
+	if existing, exists := app.pendingCompactions[threadId]; exists && existing != nil {
+		if existing.cutIndex == cutIdx && existing.modelId == modelId {
+			select {
+			case <-existing.done:
+				if existing.errText == "" {
+					return
+				}
+			default:
+				return
+			}
+		}
+		existing.cancel()
+	}
+
+	slice := playgroundChatMessagesToInference(thread.Messages[startIdx:cutIdx])
+	if len(slice) == 0 {
+		return
+	}
+	bgCtx, cancel := context.WithTimeout(app.hubCtx, 2*time.Minute)
+	pending := &playgroundPendingCompaction{
+		threadId:   threadId,
+		modelId:    modelId,
+		cutIndex:   cutIdx,
+		tokensFrom: thread.LastQuery.Input,
+		done:       make(chan struct{}),
+		cancel:     cancel,
+	}
+	app.pendingCompactions[threadId] = pending
+
+	go func() {
+		defer close(pending.done)
+		defer cancel()
+		summary, usage, err := app.playgroundRunCompactionLLM(bgCtx, modelId, contextWindow, prevSummary, slice, "")
+		if err != nil {
+			pending.errText = err.Error()
+			return
+		}
+		pending.summary = summary
+		pending.usage = usage
+	}()
 }
 
-func (app *InferencePlaygroundApp) playgroundApplyCompactionRecordLocked(
-	threadId string,
-	modelId string,
-	cutIdx int,
-	summary string,
-	trigger string,
-	tokensBefore int64,
-	usedPre bool,
-	usage InferenceChatUsage,
-) (agentloop.AgentCompactionRecord, bool) {
-	thread, ok := app.threadByIdLocked(threadId)
-	if !ok {
-		return agentloop.AgentCompactionRecord{}, false
-	}
-	rec := agentloop.AgentCompactionRecord{
-		CutMessageIndex:   cutIdx,
-		Summary:           summary,
-		Trigger:           trigger,
-		CreatedAt:         time.Now().UTC().Format(time.RFC3339),
-		TokensBefore:      tokensBefore,
-		UsedPrecompaction: usedPre,
-	}
-	thread.Compactions = append(thread.Compactions, rec)
-	thread.LastQuery = InferencePlaygroundTokenUsage{}
-	tokensAfter := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
-	thread.Compactions[len(thread.Compactions)-1].TokensAfter = tokensAfter
-	rec.TokensAfter = tokensAfter
-	thread.LastQuery = InferencePlaygroundTokenUsage{
-		Input:    tokensAfter,
-		Reported: tokensAfter,
-	}
-	if usage.TotalTokens > 0 || usage.PromptTokens > 0 || usage.CompletionTokens > 0 {
-		turnUsage := playgroundTokenUsageFromChatUsage(usage)
-		thread.Usage.Input += turnUsage.Input
-		thread.Usage.CachedInput += turnUsage.CachedInput
-		thread.Usage.Output += turnUsage.Output
-		thread.Usage.Reported += turnUsage.Reported
-	}
-	thread.Revision++
-	thread.UpdatedAt = time.Now().UnixMilli()
-	thread.Dirty = true
-	app.threadCompacting[threadId] = false
-	app.threadCompactionStatus[threadId] = ""
-	app.hubBroadcastCompactionAddedLocked(threadId, thread.Revision, rec)
-	app.hubBroadcastCompactionStatusLocked(threadId)
-	app.hubBroadcastUsageLocked(threadId, thread.Usage, thread.LastQuery)
-	app.flushThreadImmediateLocked(threadId)
-	return rec, true
-}
-
-func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(
-	ctx context.Context,
-	owner apm.WalletOwner,
-	threadId string,
-	modelId string,
-	preNewMsgLen int,
-	forcedByTest bool,
-) bool {
-	if threadId == "" || preNewMsgLen <= 0 {
-		return false
-	}
-
+func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.Context, threadId string, modelId string, trigger string, focus string) bool {
 	app.mu.Lock()
 	thread, ok := app.threadByIdLocked(threadId)
 	if !ok {
 		app.mu.Unlock()
 		return false
 	}
-	prevCut := playgroundCompactionPrevCut(thread.Compactions)
-	if preNewMsgLen <= prevCut {
+	contextWindow := app.playgroundModelContextWindow(modelId)
+	threshold := playgroundCompactionThreshold(contextWindow, 0)
+	if trigger != "manual" && (threshold <= 0 || thread.LastQuery.Input < int64(threshold)) {
 		app.mu.Unlock()
 		return false
 	}
-	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	hardThreshold := agentloop.AgentCompactionThreshold(contextWindow, app.playgroundMaxCompletionTokensForModelLocked(modelId))
-	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
-	shouldCompact := forcedByTest || (hardThreshold > 0 && int(tokensBefore) >= hardThreshold)
-	if !shouldCompact {
-		app.mu.Unlock()
-		return false
-	}
-
-	var pending *playgroundPendingCompaction
-	if app.pendingCompactions != nil {
-		if candidate := app.pendingCompactions[threadId]; candidate != nil && candidate.prevCutIndex == prevCut && candidate.cutMessageIndex > prevCut && candidate.cutMessageIndex <= preNewMsgLen {
-			pending = candidate
-			delete(app.pendingCompactions, threadId)
-		}
-	}
+	startIdx := 0
 	prevSummary := ""
-	if latest := playgroundLatestCompaction(thread.Compactions); latest != nil {
+	if latest, has := playgroundLatestCompaction(thread.Compactions); has {
+		startIdx = latest.CutMessageIndex
 		prevSummary = latest.Summary
 	}
-	keepRecent := agentloop.AgentCompactionKeepRecentTokens(contextWindow)
-	fallbackCut := playgroundCompactionFindCutIndex(thread.Messages, prevCut, preNewMsgLen, keepRecent, false)
-	if fallbackCut <= prevCut && forcedByTest {
-		fallbackCut = preNewMsgLen
+	keepRecent := playgroundCompactionKeepRecentTokens(contextWindow)
+	if trigger == "manual" {
+		keepRecent = keepRecent / 2
 	}
-	var fallbackSlice []agentloop.AgentChatMessage
-	if fallbackCut > prevCut {
-		fallbackSlice = playgroundChatMessagesToAgentMessages(thread.Messages[prevCut:fallbackCut])
+	cutIdx := playgroundCompactionFindThreadCutIndex(thread.Messages, startIdx, keepRecent)
+	if cutIdx <= startIdx {
+		if trigger == "manual" && len(thread.Messages) > startIdx {
+			cutIdx = len(thread.Messages)
+		} else {
+			app.mu.Unlock()
+			return false
+		}
 	}
-	setCompacting := func(active bool, status string) {
-		app.threadCompacting[threadId] = active
-		app.threadCompactionStatus[threadId] = status
-		app.hubBroadcastCompactionStatusLocked(threadId)
+	tokensBefore := thread.LastQuery.Input
+	pending := app.pendingCompactions[threadId]
+	if pending != nil && trigger != "manual" && pending.cutIndex >= cutIdx && pending.modelId == modelId {
+		delete(app.pendingCompactions, threadId)
+	} else {
+		pending = nil
+	}
+	slice := playgroundChatMessagesToInference(thread.Messages[startIdx:cutIdx])
+	app.playgroundSetCompactingLocked(threadId, true, "Compacting conversation context...")
+	app.mu.Unlock()
+
+	defer func() {
+		app.mu.Lock()
+		app.playgroundSetCompactingLocked(threadId, false, "")
 		app.mu.Unlock()
-	}
+	}()
 
 	var summary string
-	var cutIdx int
-	var compUsage InferenceChatUsage
+	var usage InferenceChatUsage
 	usedPre := false
-
 	if pending != nil {
-		alreadyDone := playgroundPendingCompactionDone(pending)
-		if !alreadyDone {
-			setCompacting(true, "Finishing background compaction...")
-			select {
-			case <-pending.done:
-			case <-ctx.Done():
-				pending.cancel()
-				app.mu.Lock()
-				setCompacting(false, "")
-				return false
+		select {
+		case <-pending.done:
+			if pending.errText == "" && pending.summary != "" {
+				summary = pending.summary
+				usage = pending.usage
+				cutIdx = pending.cutIndex
+				usedPre = true
 			}
-			app.mu.Lock()
-		}
-		if pending.cancel != nil {
-			pending.cancel()
-		}
-		if pending.err == "" && strings.TrimSpace(pending.summary) != "" {
-			summary = pending.summary
-			cutIdx = pending.cutMessageIndex
-			compUsage = pending.usage
-			usedPre = true
+		case <-ctx.Done():
+			return false
 		}
 	}
-
 	if summary == "" {
-		if len(fallbackSlice) == 0 {
-			setCompacting(false, "")
+		var err error
+		summary, usage, err = app.playgroundRunCompactionLLM(ctx, modelId, contextWindow, prevSummary, slice, focus)
+		if err != nil {
+			app.mu.Lock()
+			app.hubBroadcastNoticeLocked(threadId, 2, "Compaction failed: "+err.Error())
+			app.mu.Unlock()
 			return false
 		}
-		setCompacting(true, "Compacting conversation...")
-		var compErr error
-		summary, compUsage, compErr = app.playgroundRunCompactionLLM(ctx, owner, modelId, contextWindow, prevSummary, fallbackSlice, "")
-		app.mu.Lock()
-		if compErr != nil || strings.TrimSpace(summary) == "" {
-			setCompacting(false, "")
-			return false
-		}
-		cutIdx = fallbackCut
 	}
 
-	trigger := "auto"
-	if forcedByTest {
-		trigger = "test"
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	thread, ok = app.threadByIdLocked(threadId)
+	if !ok {
+		return false
 	}
-	_, applied := app.playgroundApplyCompactionRecordLocked(threadId, modelId, cutIdx, summary, trigger, tokensBefore, usedPre, compUsage)
-	app.mu.Unlock()
-	return applied
+	tokensAfter := int64(playgroundCompactionEstimateTextTokens(summary))
+	for i := cutIdx; i < len(thread.Messages); i++ {
+		tokensAfter += int64(playgroundCompactionEstimateTextTokens(thread.Messages[i].Content))
+	}
+	rec := playgroundCompactionRecord{
+		CutMessageIndex:   cutIdx,
+		Summary:           summary,
+		Trigger:           trigger,
+		CreatedAt:         playgroundFormatTime(time.Now().UnixMilli()),
+		TokensBefore:      tokensBefore,
+		TokensAfter:       tokensAfter,
+		UsedPrecompaction: usedPre,
+	}
+	thread.Compactions = append(thread.Compactions, rec)
+	app.addUsageToThreadLocked(thread, usage)
+	thread.LastQuery = InferencePlaygroundTokenUsage{Input: tokensAfter, Reported: 1}
+	thread.Revision++
+	thread.UpdatedAt = time.Now().UnixMilli()
+	thread.Dirty = true
+	app.hubBroadcastCompactionAddedLocked(threadId, thread.Revision, rec)
+	app.hubBroadcastUsageLocked(threadId, thread.Usage, thread.LastQuery)
+	app.signalFlush()
+	return true
 }
 
 func (app *InferencePlaygroundApp) playgroundHandleCompactionSlashCommandLocked(threadId string, modelId string, prompt string) bool {
 	trimmed := strings.TrimSpace(prompt)
-	command, rest, _ := strings.Cut(trimmed, " ")
-	rest = strings.TrimSpace(rest)
-
-	switch command {
-	case "/compact":
-		return app.playgroundRunManualCompactionLocked(threadId, modelId, rest)
-	case "/test-compaction":
-		return app.playgroundArmTestCompactionLocked(threadId, modelId, 1, false)
-	case "/test-compaction2":
-		return app.playgroundArmTestCompactionLocked(threadId, modelId, 2, true)
-	default:
+	if trimmed != "/compact" && !strings.HasPrefix(trimmed, "/compact ") {
 		return false
 	}
-}
-
-func (app *InferencePlaygroundApp) playgroundArmTestCompactionLocked(threadId string, modelId string, messagesUntilTrigger int, triggerBackgroundNow bool) bool {
-	thread, ok := app.threadByIdLocked(threadId)
-	if !ok || len(thread.Messages) <= playgroundCompactionPrevCut(thread.Compactions) {
-		app.threadCompactionStatus[threadId] = "Send at least one message before arming test compaction."
-		app.hubBroadcastCompactionStatusLocked(threadId)
-		return true
-	}
-	app.playgroundCancelPendingCompactionLocked(thread.Id)
-	thread.CompactionTestRemaining = messagesUntilTrigger
-	app.threadCompactionStatus[thread.Id] = ""
-	if triggerBackgroundNow {
-		app.playgroundStartBackgroundCompactionLocked(thread.Id, modelId, true)
-	}
-	app.hubBroadcastCompactionStatusLocked(thread.Id)
-	return true
-}
-
-func (app *InferencePlaygroundApp) playgroundRunManualCompactionLocked(threadId string, modelId string, focus string) bool {
-	thread, ok := app.threadByIdLocked(threadId)
-	if !ok {
-		app.threadCompactionStatus[threadId] = "Nothing to compact in an empty conversation."
-		app.hubBroadcastCompactionStatusLocked(threadId)
-		return true
-	}
-	prevCut := playgroundCompactionPrevCut(thread.Compactions)
-	if len(thread.Messages) <= prevCut {
-		app.threadCompactionStatus[threadId] = "Nothing new to compact since the last compaction."
-		app.hubBroadcastCompactionStatusLocked(threadId)
-		return true
-	}
-	if strings.TrimSpace(modelId) == "" {
-		modelId = playgroundMostRecentMessageModel(thread.Messages)
-	}
-	if modelId == "" {
-		modelId = app.firstModelFor(InferenceTextGeneration)
-	}
-	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	prevSummary := ""
-	if latest := playgroundLatestCompaction(thread.Compactions); latest != nil {
-		prevSummary = latest.Summary
-	}
-	cutIdx := len(thread.Messages)
-	snapshot := playgroundChatMessagesToAgentMessages(thread.Messages[prevCut:cutIdx])
-	if len(snapshot) == 0 {
-		app.threadCompactionStatus[threadId] = "Nothing new to compact in this conversation."
-		app.hubBroadcastCompactionStatusLocked(threadId)
-		return true
-	}
-	tokensBefore := int64(app.playgroundEstimateThreadTokensLocked(thread, modelId, "", nil))
-	app.playgroundCancelPendingCompactionLocked(threadId)
-	thread.CompactionTestRemaining = 0
-
-	app.threadCompacting[threadId] = true
-	app.threadCompactionStatus[threadId] = "Compacting conversation..."
-	app.setThreadLoading(threadId, true)
-	app.hubBroadcastCompactionStatusLocked(threadId)
-	owner := app.walletOwner()
-	ctx := app.startChatContext(threadId)
-
+	focus := strings.TrimSpace(strings.TrimPrefix(trimmed, "/compact"))
 	go func() {
-		summary, usage, err := app.playgroundRunCompactionLLM(ctx, owner, modelId, contextWindow, prevSummary, snapshot, focus)
-
-		app.mu.Lock()
-		app.unregisterChatCancel(threadId)
-		app.setThreadLoading(threadId, false)
-		app.threadCompacting[threadId] = false
-		if err != nil {
-			if ctx.Err() != nil {
-				app.threadCompactionStatus[threadId] = "Compaction cancelled."
-			} else {
-				app.threadCompactionStatus[threadId] = "Compaction failed: " + err.Error()
-			}
-			app.hubBroadcastCompactionStatusLocked(threadId)
-		} else {
-			app.playgroundApplyCompactionRecordLocked(threadId, modelId, cutIdx, summary, "manual", tokensBefore, false, usage)
+		ctx, cancel := context.WithTimeout(app.hubCtx, 2*time.Minute)
+		defer cancel()
+		if !app.playgroundMaybeCompactBeforeTurn(ctx, threadId, modelId, "manual", focus) {
+			app.mu.Lock()
+			app.hubBroadcastNoticeLocked(threadId, 0, "Nothing to compact in this thread yet.")
+			app.mu.Unlock()
 		}
-		app.hubScheduleIdleLocked()
-		app.mu.Unlock()
 	}()
 	return true
-}
-
-type playgroundTier1BgCompaction struct {
-	cancel       context.CancelFunc
-	done         chan struct{}
-	cutIdx       int
-	tokensBefore int64
-	summary      string
-	usage        InferenceChatUsage
-	err          error
-}
-
-type playgroundTier1Compactor struct {
-	app                 *InferencePlaygroundApp
-	owner               apm.WalletOwner
-	threadId            string
-	assistantIndex      int
-	startedAt           int64
-	contextWindow       int
-	maxCompletionTokens int64
-	compactionsThisTurn int
-	lastUsageMsgCount   int
-	retriedOverflow     bool
-	bg                  *playgroundTier1BgCompaction
-}
-
-func playgroundTier1CompactorNew(
-	app *InferencePlaygroundApp,
-	owner apm.WalletOwner,
-	threadId string,
-	assistantIndex int,
-	startedAt int64,
-	modelId string,
-	maxCompletionTokens int64,
-) *playgroundTier1Compactor {
-	app.mu.Lock()
-	contextWindow := app.playgroundContextWindowForModelLocked(modelId)
-	app.mu.Unlock()
-	return &playgroundTier1Compactor{
-		app:                 app,
-		owner:               owner,
-		threadId:            threadId,
-		assistantIndex:      assistantIndex,
-		startedAt:           startedAt,
-		contextWindow:       contextWindow,
-		maxCompletionTokens: maxCompletionTokens,
-	}
-}
-
-func playgroundTier1CompactorClose(c *playgroundTier1Compactor) {
-	if c != nil && c.bg != nil && c.bg.cancel != nil {
-		c.bg.cancel()
-		c.bg = nil
-	}
-}
-
-func playgroundInfMessagesToAgent(messages []InferenceChatMessage) []agentloop.AgentChatMessage {
-	raw, err := json.Marshal(messages)
-	if err != nil {
-		return nil
-	}
-	var out []agentloop.AgentChatMessage
-	_ = json.Unmarshal(raw, &out)
-	return out
-}
-
-func playgroundTier1EstimateTokens(c *playgroundTier1Compactor, request *InferenceChatRequest, lastRequestUsage *InferenceChatUsage) int {
-	if lastRequestUsage != nil && lastRequestUsage.PromptTokens > 0 && c.lastUsageMsgCount > 0 && c.lastUsageMsgCount <= len(request.Messages) {
-		total := lastRequestUsage.PromptTokens + lastRequestUsage.CompletionTokens
-		if len(request.Messages) > c.lastUsageMsgCount {
-			total += agentloop.AgentCompactionEstimateMessagesTokens(playgroundInfMessagesToAgent(request.Messages[c.lastUsageMsgCount:]))
-		}
-		return total
-	}
-	return agentloop.AgentCompactionEstimateMessagesTokens(playgroundInfMessagesToAgent(request.Messages))
-}
-
-func playgroundTier1ApplyCompaction(
-	ctx context.Context,
-	c *playgroundTier1Compactor,
-	request *InferenceChatRequest,
-	usageSeen *InferenceChatUsage,
-	lastRequestUsage *InferenceChatUsage,
-	trigger string,
-	keepRecent int,
-	tokensBefore int64,
-) bool {
-	agentMsgs := playgroundInfMessagesToAgent(request.Messages)
-	sysCount := 0
-	if len(agentMsgs) > 0 && agentMsgs[0].Role == "system" {
-		sysCount = 1
-	}
-
-	var summary string
-	var cutIdx int
-	var compUsage InferenceChatUsage
-	usedPre := false
-
-	if c.bg != nil {
-		pending := c.bg
-		c.bg = nil
-		select {
-		case <-pending.done:
-		case <-ctx.Done():
-			pending.cancel()
-			return false
-		}
-		pending.cancel()
-		if pending.err == nil && strings.TrimSpace(pending.summary) != "" && pending.cutIdx > sysCount && pending.cutIdx <= len(request.Messages) {
-			summary = pending.summary
-			cutIdx = pending.cutIdx
-			compUsage = pending.usage
-			usedPre = true
-		}
-	}
-
-	if summary == "" {
-		prevSummary, contentStart := agentloop.AgentCompactionExtractPreviousSummary(agentMsgs, sysCount)
-		cutIdx = agentloop.AgentCompactionFindCutIndex(agentMsgs, contentStart, keepRecent)
-		if cutIdx <= contentStart {
-			return false
-		}
-		var compErr error
-		summary, compUsage, compErr = c.app.playgroundRunCompactionLLM(
-			ctx,
-			c.owner,
-			request.Model,
-			c.contextWindow,
-			prevSummary,
-			agentMsgs[contentStart:cutIdx],
-			"",
-		)
-		if compErr != nil || strings.TrimSpace(summary) == "" {
-			return false
-		}
-	}
-
-	tail := request.Messages[cutIdx:]
-	nextRole := ""
-	if len(tail) > 0 {
-		nextRole = tail[0].Role
-	}
-	rebuilt := make([]InferenceChatMessage, 0, sysCount+2+len(tail))
-	if sysCount > 0 {
-		rebuilt = append(rebuilt, request.Messages[0])
-	}
-	rebuilt = append(rebuilt, playgroundCompactionContinuationInfMessages(summary, nextRole)...)
-	rebuilt = append(rebuilt, tail...)
-	request.Messages = rebuilt
-
-	*usageSeen = inferenceChatUsageAdd(*usageSeen, compUsage)
-	*lastRequestUsage = InferenceChatUsage{}
-	c.lastUsageMsgCount = 0
-	c.compactionsThisTurn++
-
-	tokensAfter := int64(agentloop.AgentCompactionEstimateMessagesTokens(playgroundInfMessagesToAgent(request.Messages)))
-	part := agentloop.AgentCompactionSummaryPart(agentloop.AgentCompactionEvent{
-		Trigger:           trigger,
-		Summary:           summary,
-		TokensBefore:      tokensBefore,
-		TokensAfter:       tokensAfter,
-		UsedPrecompaction: usedPre,
-	})
-	c.app.appendThreadAssistantPart(c.threadId, c.assistantIndex, playgroundChatMessagePart{
-		Kind:    part.Kind,
-		Summary: part.Summary,
-		Body:    part.Body,
-		Status:  part.Status,
-	}, request.Model, c.startedAt)
-	if tokensAfter > 0 {
-		c.app.broadcastLiveUsage(c.threadId, *usageSeen, InferenceChatUsage{
-			PromptTokens: int(tokensAfter),
-			TotalTokens:  int(tokensAfter),
-		})
-	}
-	return true
-}
-
-func playgroundTier1CompactorBeforeStream(
-	ctx context.Context,
-	c *playgroundTier1Compactor,
-	request *InferenceChatRequest,
-	usageSeen *InferenceChatUsage,
-	lastRequestUsage *InferenceChatUsage,
-) {
-	if c == nil || c.contextWindow <= 0 || c.compactionsThisTurn >= agentloop.AgentCompactionMaxPerTurn {
-		return
-	}
-	currentTokens := playgroundTier1EstimateTokens(c, request, lastRequestUsage)
-	hardThreshold := agentloop.AgentCompactionThreshold(c.contextWindow, c.maxCompletionTokens)
-	if hardThreshold > 0 && currentTokens >= hardThreshold {
-		keepRecent := agentloop.AgentCompactionKeepRecentTokens(c.contextWindow)
-		playgroundTier1ApplyCompaction(ctx, c, request, usageSeen, lastRequestUsage, "auto", keepRecent, int64(currentTokens))
-		return
-	}
-	if c.bg != nil {
-		return
-	}
-	preThreshold := agentloop.AgentCompactionPreThreshold(c.contextWindow, c.maxCompletionTokens)
-	if preThreshold <= 0 || currentTokens < preThreshold {
-		return
-	}
-	agentMsgs := playgroundInfMessagesToAgent(request.Messages)
-	sysCount := 0
-	if len(agentMsgs) > 0 && agentMsgs[0].Role == "system" {
-		sysCount = 1
-	}
-	prevSummary, contentStart := agentloop.AgentCompactionExtractPreviousSummary(agentMsgs, sysCount)
-	keepRecent := agentloop.AgentCompactionKeepRecentTokens(c.contextWindow)
-	cutIdx := agentloop.AgentCompactionFindCutIndex(agentMsgs, contentStart, keepRecent)
-	if cutIdx <= contentStart {
-		return
-	}
-	snapshot := append([]agentloop.AgentChatMessage(nil), agentMsgs[contentStart:cutIdx]...)
-	bgCtx, bgCancel := context.WithCancel(ctx)
-	pending := &playgroundTier1BgCompaction{
-		cancel:       bgCancel,
-		done:         make(chan struct{}),
-		cutIdx:       cutIdx,
-		tokensBefore: int64(currentTokens),
-	}
-	c.bg = pending
-	model := request.Model
-	contextWindow := c.contextWindow
-	go func() {
-		defer close(pending.done)
-		pending.summary, pending.usage, pending.err = c.app.playgroundRunCompactionLLM(
-			bgCtx,
-			c.owner,
-			model,
-			contextWindow,
-			prevSummary,
-			snapshot,
-			"",
-		)
-	}()
-}
-
-func playgroundTier1CompactorOnUsage(c *playgroundTier1Compactor, msgCount int, streamUsage InferenceChatUsage) {
-	if c == nil {
-		return
-	}
-	if streamUsage.PromptTokens > 0 || streamUsage.TotalTokens > 0 {
-		c.lastUsageMsgCount = msgCount
-	}
-}
-
-func playgroundTier1CompactorOnOverflow(
-	ctx context.Context,
-	c *playgroundTier1Compactor,
-	request *InferenceChatRequest,
-	usageSeen *InferenceChatUsage,
-	lastRequestUsage *InferenceChatUsage,
-	errMsg string,
-) bool {
-	if c == nil || c.contextWindow <= 0 || c.retriedOverflow || c.compactionsThisTurn >= agentloop.AgentCompactionMaxPerTurn {
-		return false
-	}
-	if !agentloop.AgentCompactionIsContextOverflowError(errors.New(errMsg)) {
-		return false
-	}
-	c.retriedOverflow = true
-	before := int64(playgroundTier1EstimateTokens(c, request, lastRequestUsage))
-	keepRecent := agentloop.AgentCompactionKeepRecentTokens(c.contextWindow) / 2
-	if playgroundTier1ApplyCompaction(ctx, c, request, usageSeen, lastRequestUsage, "overflow", keepRecent, before) {
-		return true
-	}
-	return playgroundTier1ApplyCompaction(ctx, c, request, usageSeen, lastRequestUsage, "overflow", 0, before)
 }

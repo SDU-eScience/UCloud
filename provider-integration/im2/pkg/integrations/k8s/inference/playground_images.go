@@ -20,7 +20,6 @@ import (
 	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
-	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	apm "ucloud.dk/shared/pkg/accounting"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
@@ -42,7 +41,7 @@ type playgroundTurn struct {
 	Reference          string
 	Calls              int
 	FileReference      string
-	PreloadedSkills    []agentloop.AgentSkillLoaded
+	PreloadedSkills    []playgroundSkillLoaded
 	InvokedSkillPrompt string
 }
 
@@ -281,7 +280,7 @@ func playgroundVideoOpen(owner orcapi.ResourceOwner, path string) (*os.File, str
 }
 
 func playgroundImagesDirectory(root string, thread playgroundChatThread) string {
-	return filepath.Join(filepath.Dir(playgroundThreadPath(root, thread)), thread.Id)
+	return filepath.Join(filepath.Dir(playgroundThreadPath(root, thread.CreatedAt, thread.Id)), thread.Id)
 }
 
 func playgroundImageThreadValid(id string) bool {
@@ -348,43 +347,40 @@ func (app *InferencePlaygroundApp) playgroundStoreImage(ctx context.Context, thr
 	if ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
 		return part, util.PaymentError()
 	}
+	root := playgroundChatsRoot(basePath)
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	if ctx.Err() != nil {
+		app.mu.Unlock()
 		return part, util.HttpErr(http.StatusRequestTimeout, "image operation cancelled")
 	}
-	for _, thread := range app.Threads {
-		if thread.Id != threadId {
-			continue
-		}
-		root := playgroundChatsRoot(basePath)
-		path := filepath.Join(playgroundImagesDirectory(root, thread), "image-"+util.SecureToken()+ext)
-		if err := filesystem.WriteFileAtomic(path, data, 0660); err != nil {
-			return part, err
-		}
-		part.ImagePath, _ = filepath.Rel(root, path)
-		part.Url = ""
-		if part.ImageId == "" {
-			part.ImageId = strings.TrimSuffix(filepath.Base(path), ext)
-		}
-		if part.FileName == "" {
-			part.FileName = filepath.Base(path)
-		}
-		return part, nil
+	thread, found := app.threadByIdLocked(threadId)
+	if !found {
+		app.mu.Unlock()
+		return part, util.HttpErr(http.StatusNotFound, "thread no longer exists")
 	}
-	return part, util.HttpErr(http.StatusNotFound, "thread no longer exists")
+	path := filepath.Join(playgroundImagesDirectory(root, *thread), "image-"+util.SecureToken()+ext)
+	app.mu.Unlock()
+	if err := filesystem.WriteFileAtomic(path, data, 0660); err != nil {
+		return part, err
+	}
+	part.ImagePath, _ = filepath.Rel(root, path)
+	part.Url = ""
+	if part.ImageId == "" {
+		part.ImageId = strings.TrimSuffix(filepath.Base(path), ext)
+	}
+	if part.FileName == "" {
+		part.FileName = filepath.Base(path)
+	}
+	return part, nil
 }
 
 func (app *InferencePlaygroundApp) playgroundPrepareImages(ctx context.Context, threadId string) *util.HttpError {
 	app.mu.Lock()
 	var messages []playgroundChatMessage
-	for _, thread := range app.Threads {
-		if thread.Id == threadId {
-			messages = slices.Clone(thread.Messages)
-			for i := range messages {
-				messages[i].Parts = slices.Clone(messages[i].Parts)
-			}
-			break
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		messages = slices.Clone(thread.Messages)
+		for i := range messages {
+			messages[i].Parts = slices.Clone(messages[i].Parts)
 		}
 	}
 	app.mu.Unlock()
@@ -822,17 +818,12 @@ func (app *InferencePlaygroundApp) playgroundRunDirectImage(ctx context.Context,
 }
 
 func (app *InferencePlaygroundApp) playgroundFinishTurn(turn *playgroundTurn, text string) {
-	app.mu.Lock()
 	finishedAt := time.Now().UnixMilli()
-	app.updateThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", "", false, turn.ChatModel,
-		turn.StartedAt, turn.StartedAt, finishedAt, 0, 0)
+	app.finishThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", turn.ChatModel, turn.StartedAt, turn.StartedAt, finishedAt, 0, 0)
 	app.unregisterChatCancel(turn.ThreadId)
 	app.setThreadLoading(turn.ThreadId, false)
-	if thread, ok := app.threadByIdLocked(turn.ThreadId); ok && turn.AssistantIndex >= 0 && turn.AssistantIndex < len(thread.Messages) {
-		thread.Revision++
-		app.hubBroadcastMessageFinishLocked(turn.ThreadId, thread.Revision, turn.AssistantIndex, thread.Messages[turn.AssistantIndex])
-		app.hubBroadcastThreadSummaryLocked(turn.ThreadId)
-	}
+	app.mu.Lock()
+	app.hubBroadcastThreadSummaryLocked(turn.ThreadId)
 	app.flushThreadImmediateLocked(turn.ThreadId)
 	app.hubScheduleIdleLocked()
 	app.mu.Unlock()

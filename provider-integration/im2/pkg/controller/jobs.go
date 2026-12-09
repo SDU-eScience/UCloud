@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -1416,11 +1417,12 @@ func initJobs() {
 				found := false
 				for _, session := range webSessions {
 					for _, ing := range session.IngressBySuffix {
-						if ing.AuthToken.Present && ing.AuthToken.Value == token {
+						if ing.AuthToken.Present && subtle.ConstantTimeCompare([]byte(ing.AuthToken.Value), []byte(token)) == 1 {
+							isHTTPS := request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https") || request.URL.Scheme == "https"
 							authCookie := http.Cookie{
 								Name:     fmt.Sprintf("ucloud-compute-session-%v-%v-%v", ing.JobId, ing.Rank, ing.Suffix),
 								Value:    token,
-								Secure:   request.URL.Scheme == "https",
+								Secure:   isHTTPS,
 								HttpOnly: true,
 								SameSite: http.SameSiteLaxMode,
 								MaxAge:   1000 * 60 * 60 * 24 * 30,
@@ -1432,10 +1434,7 @@ func initJobs() {
 							if next := request.URL.Query().Get("redirect"); jobIsSafeRelativeRedirect(next) {
 								redirect = next
 							}
-							writer.Header().Set("Cache-Control", "no-store")
-							writer.Header().Set("Referrer-Policy", "no-referrer")
-							writer.Header().Set("X-Frame-Options", "DENY")
-							writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+							jobWriteAuthRedirectHeaders(writer)
 							writer.Header().Set("Location", redirect)
 							writer.WriteHeader(http.StatusFound)
 							found = true
@@ -2168,6 +2167,7 @@ func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port 
 	if Jobs.OpenWebSession != nil {
 		targetResult, openErr := Jobs.OpenWebSession(updatedJob, orcapi.InteractiveSessionTypeWeb, rank, util.OptValue(name))
 		if openErr != nil {
+			jobRollbackDynamicTarget(job.Id, dynTarget)
 			return orcapi.DynamicTarget{}, "", openErr
 		}
 		endpoints := targetResult.Endpoints
@@ -2177,12 +2177,23 @@ func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port 
 			}
 		}
 		if _, regErr := IngressRegisterEndpointsWithJob(updatedJob, rank, util.OptValue(name), endpoints); regErr != nil {
+			jobRollbackDynamicTarget(job.Id, dynTarget)
 			return orcapi.DynamicTarget{}, "", regErr
 		}
 	}
 
 	jobNotifyDynamicInterfaceChanged(job.Id)
 	return dynTarget, hostname, nil
+}
+
+func jobRollbackDynamicTarget(jobId string, dynTarget orcapi.DynamicTarget) {
+	dynTarget.Removed = true
+	if encoded, err := json.Marshal(dynTarget); err == nil {
+		_ = JobTrackMessage([]JobMessage{{
+			JobId:   jobId,
+			Message: fmt.Sprintf("Target: %s", string(encoded)),
+		}})
+	}
 }
 
 func JobUnregisterDynamicInterface(job *orcapi.Job, rank int, target string) *util.HttpError {
@@ -2352,6 +2363,15 @@ func IngressRegisterEndpointsWithJob(job *orcapi.Job, rank int, requestedSuffix 
 
 		didCreateAnyIngress := false
 		registered := make([]webSessionIngress, 0, len(endpoints))
+		type pendingDelete struct {
+			address    string
+			targetPort int
+		}
+		type pendingInsert struct {
+			ingress webSessionIngress
+		}
+		var deletes []pendingDelete
+		var inserts []pendingInsert
 
 		for _, endpoint := range endpoints {
 			address := endpoint.TargetDomain
@@ -2409,40 +2429,52 @@ func IngressRegisterEndpointsWithJob(job *orcapi.Job, rank int, requestedSuffix 
 			for _, item := range replaced {
 				ingressTeardownFromGateway(session, item.ingress, item.wasInit)
 				if item.ingress.Flags&RegisteredIngressFlagsNoPersist == 0 {
-					db.NewTx0(func(tx *db.Transaction) {
-						db.Exec(
-							tx,
-							`
-								delete from web_sessions
-								where
-									job_id = :job_id
-									and rank = :rank
-									and address = :address
-									and target_port = :target_port
-							`,
-							db.Params{
-								"job_id":      job.Id,
-								"rank":        rank,
-								"address":     item.ingress.Address,
-								"target_port": item.ingress.Target.Port,
-							},
-						)
+					deletes = append(deletes, pendingDelete{
+						address:    item.ingress.Address,
+						targetPort: item.ingress.Target.Port,
 					})
 				}
 			}
 
 			if endpoint.Flags&RegisteredIngressFlagsNoPersist == 0 {
-				db.NewTx0(func(tx *db.Transaction) {
+				inserts = append(inserts, pendingInsert{ingress: ingress})
+			}
+		}
+
+		webSessionsMutex.Unlock()
+
+		if len(deletes) > 0 || len(inserts) > 0 {
+			db.NewTx0(func(tx *db.Transaction) {
+				for _, del := range deletes {
+					db.Exec(
+						tx,
+						`
+							delete from web_sessions
+							where
+								job_id = :job_id
+								and rank = :rank
+								and address = :address
+								and target_port = :target_port
+						`,
+						db.Params{
+							"job_id":      job.Id,
+							"rank":        rank,
+							"address":     del.address,
+							"target_port": del.targetPort,
+						},
+					)
+				}
+				for _, ins := range inserts {
 					sqlSuffix := sql.NullString{}
-					if suffix != "" {
+					if ins.ingress.Suffix != "" {
 						sqlSuffix.Valid = true
-						sqlSuffix.String = suffix
+						sqlSuffix.String = ins.ingress.Suffix
 					}
 
 					sqlToken := sql.NullString{}
-					if token.Present {
+					if ins.ingress.AuthToken.Present {
 						sqlToken.Valid = true
-						sqlToken.String = token.Value
+						sqlToken.String = ins.ingress.AuthToken.Value
 					}
 
 					db.Exec(
@@ -2456,20 +2488,18 @@ func IngressRegisterEndpointsWithJob(job *orcapi.Job, rank int, requestedSuffix 
 						db.Params{
 							"job_id":         job.Id,
 							"rank":           rank,
-							"target_address": endpoint.Host.Address,
-							"target_port":    endpoint.Host.Port,
+							"target_address": ins.ingress.Target.Address,
+							"target_port":    ins.ingress.Target.Port,
 							"suffix":         sqlSuffix,
 							"auth_token":     sqlToken,
-							"flags":          endpoint.Flags,
-							"address":        address,
-							"tls":            endpoint.TLS,
+							"flags":          ins.ingress.Flags,
+							"address":        ins.ingress.Address,
+							"tls":            ins.ingress.TLS,
 						},
 					)
-				})
-			}
+				}
+			})
 		}
-
-		webSessionsMutex.Unlock()
 
 		if didCreateAnyIngress {
 			jobRoutesRefresh()

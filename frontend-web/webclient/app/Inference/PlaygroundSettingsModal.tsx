@@ -3,8 +3,9 @@ import {useCallback, useEffect, useMemo, useState} from "react";
 import {CodeEditor} from "@/Editor/CodeEditor";
 import {sendFailureNotification} from "@/Notifications";
 import Routes from "@/Routes";
-import {TerminalModal} from "@/Terminal/Shared";
+import {SettingsModalShell} from "@/Terminal/Shared";
 import {injectStyle} from "@/Unstyled";
+import {errorMessageOrDefault} from "@/UtilityFunctions";
 import Button from "@/ui-components/Button";
 import * as Heading from "@/ui-components/Heading";
 import Icon, {IconName} from "@/ui-components/Icon";
@@ -14,18 +15,16 @@ import {Select} from "@/ui-components";
 import {Toggle} from "@/ui-components/Toggle";
 import {ConfirmationButton} from "@/ui-components/ConfirmationAction";
 import Warning from "@/ui-components/Warning";
-import {SettingsShell} from "@/ui-components/SettingsShell";
 import {FieldGroup, FieldRow} from "@/Applications/Jobs/Widgets";
 import {FIELD_NAVIGATION_SELECTOR, KeyboardNavigation, SubmitShortcut} from "@/Applications/KeyboardNavigation";
 import {PrettyFilePath} from "@/Files/FilePath";
-import {PlaygroundControlsPanel, PlaygroundSettingsTab, playgroundIsPrimaryAltChord} from "./PlaygroundKeyboard";
-import {usePlaygroundSelector, usePlaygroundStore} from "./PlaygroundStore";
+import {PlaygroundControlsPanel, PlaygroundSettingsTab, playgroundIsPrimaryAltChord, usePlaygroundKeyboard} from "./PlaygroundKeyboard";
+import {selectActiveWorkbenchId, usePlaygroundSelector, usePlaygroundStore} from "./PlaygroundStore";
 import {
     PlaygroundCustomizationKind,
     PlaygroundCustomizationScope,
-    PlaygroundInstructionScopeInfo,
     PlaygroundSkillInfo,
-} from "./PlaygroundWire";
+} from "./PlaygroundProtocol";
 
 const SETTINGS_TABS: Array<{id: PlaygroundSettingsTab; label: string; icon: IconName}> = [
     {id: "instructions", label: "Instructions", icon: "heroDocumentText"},
@@ -51,34 +50,26 @@ Add conventions, context, and preferences that the assistant should follow.
 
 function skillStarterTemplate(name: string, description: string, disableModelInvocation: boolean): string {
     const cleanDesc = description.trim() || "Describe when and how the assistant should use this skill.";
-    const lines = [
-        "---",
-        `name: ${name}`,
-        `description: ${JSON.stringify(cleanDesc)}`,
-    ];
-    if (disableModelInvocation) {
-        lines.push("disable-model-invocation: true");
-    }
-    lines.push(
-        "---",
-        "",
-        `# ${name}`,
-        "",
-        "## When to use",
-        cleanDesc,
-        "",
-        "## Steps",
-        "1. Gather the relevant inputs or files.",
-        "2. Perform the analysis or transformation.",
-        "3. Present the results clearly.",
-        "",
-    );
-    return lines.join("\n");
+    const manualLine = disableModelInvocation ? "\ndisable-model-invocation: true" : "";
+    return `---
+name: ${name}
+description: ${JSON.stringify(cleanDesc)}${manualLine}
+---
+
+# ${name}
+
+## When to use
+${cleanDesc}
+
+## Steps
+1. Gather the relevant inputs or files.
+2. Perform the analysis or transformation.
+3. Present the results clearly.
+`;
 }
 
 function formatByteCount(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    return `${(bytes / 1024).toFixed(1)} KB`;
+    return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
 function scopeSubtitle(scope: PlaygroundCustomizationScope): string {
@@ -87,19 +78,14 @@ function scopeSubtitle(scope: PlaygroundCustomizationScope): string {
     return "Lowest priority. Applies across your personal workspace and projects.";
 }
 
-function openInBuiltInEditor(ucloudPath: string): void {
+function openUCloudPath(ucloudPath: string, preview: boolean): void {
     if (!ucloudPath) return;
-    window.open(`${Routes.prefix}${Routes.files.preview(ucloudPath)}`, "_blank", "noopener,noreferrer");
-}
-
-function openFolderInFiles(ucloudPath: string): void {
-    if (!ucloudPath) return;
-    window.open(`${Routes.prefix}${Routes.files.path(ucloudPath)}`, "_blank", "noopener,noreferrer");
+    const route = preview ? Routes.files.preview(ucloudPath) : Routes.files.path(ucloudPath);
+    window.open(`${Routes.prefix}${route}`, "_blank", "noopener,noreferrer");
 }
 
 interface EditingFileState {
     scope: PlaygroundCustomizationScope;
-    scopeLabel: string;
     kind: PlaygroundCustomizationKind;
     skillName: string;
     filename: string;
@@ -109,21 +95,12 @@ interface EditingFileState {
     isNew: boolean;
 }
 
-export function PlaygroundSettingsModal({
-    open,
-    activeTab,
-    onTabChange,
-    onClose,
-}: {
-    open: boolean;
-    activeTab: PlaygroundSettingsTab;
-    onTabChange: (tab: PlaygroundSettingsTab) => void;
-    onClose: () => void;
-}): React.ReactNode {
+export function PlaygroundSettingsModal(): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
+    const {settingsOpen: open, settingsTab: activeTab, setSettingsTab: onTabChange, closeSettings: onClose} = usePlaygroundKeyboard();
     const ready = usePlaygroundSelector(s => s.connection.ready);
-    const activeWorkbenchId = usePlaygroundSelector(s => s.activeThread?.workbenchId || s.draftWorkbenchId || "");
+    const activeWorkbenchId = usePlaygroundSelector(selectActiveWorkbenchId);
     const customization = usePlaygroundSelector(s => s.customization);
 
     const [loading, setLoading] = useState(false);
@@ -133,10 +110,27 @@ export function PlaygroundSettingsModal({
     const [newSkillDesc, setNewSkillDesc] = useState("");
     const [newSkillManualOnly, setNewSkillManualOnly] = useState(false);
     const [newSkillError, setNewSkillError] = useState("");
-
     const [editing, setEditing] = useState<EditingFileState | null>(null);
     const [saving, setSaving] = useState(false);
     const [editorError, setEditorError] = useState("");
+
+    const isDirty = editing !== null && (editing.isNew || editing.draftContent !== editing.originalContent);
+
+    const confirmDiscardIfDirty = useCallback(() => {
+        return !isDirty || window.confirm("Discard unsaved changes?");
+    }, [isDirty]);
+
+    const resetSubView = useCallback(() => {
+        setEditing(null);
+        setEditorError("");
+        setCreatingSkill(false);
+        setNewSkillError("");
+    }, []);
+
+    const handleClose = useCallback(() => {
+        if (!confirmDiscardIfDirty()) return;
+        onClose();
+    }, [confirmDiscardIfDirty, onClose]);
 
     const refresh = useCallback(async () => {
         if (!ready) return;
@@ -150,66 +144,46 @@ export function PlaygroundSettingsModal({
 
     useEffect(() => {
         if (!open) {
-            setEditing(null);
-            setCreatingSkill(false);
-            setEditorError("");
-            setNewSkillError("");
+            resetSubView();
             return;
         }
         void refresh();
-    }, [open, refresh]);
+    }, [open, refresh, resetSubView]);
 
-    const availableScopes = useMemo(() => {
-        const list: Array<{scope: PlaygroundCustomizationScope; label: string}> = [];
-        for (const inst of customization?.instructions ?? []) {
-            if (inst.available) {
-                list.push({scope: inst.scope, label: inst.label});
-            }
-        }
-        return list;
-    }, [customization]);
+    const availableScopes = useMemo(
+        () => (customization?.instructions ?? []).filter(i => i.available).map(i => ({scope: i.scope, label: i.label})),
+        [customization],
+    );
 
-    const openInstructionEditor = useCallback(async (info: PlaygroundInstructionScopeInfo) => {
-        if (!client || !info.available) return;
-        setEditorError("");
-        try {
-            const res = await client.rpcReadCustomizationFile(info.scope, activeWorkbenchId, "instruction", "");
-            const content = res.exists ? res.content : agentsStarterTemplate(info.label);
-            setEditing({
-                scope: info.scope,
-                scopeLabel: info.label,
-                kind: "instruction",
-                skillName: "",
-                filename: res.filename || info.filename || "AGENTS.md",
-                ucloudPath: res.ucloudPath || info.ucloudPath,
-                originalContent: res.exists ? res.content : "",
-                draftContent: content,
-                isNew: !res.exists,
-            });
-        } catch (err) {
-            sendFailureNotification(err instanceof Error ? err.message : "Failed to open file");
-        }
-    }, [activeWorkbenchId, client]);
+    const effectiveSkillScope: PlaygroundCustomizationScope =
+        availableScopes.some(s => s.scope === newSkillScope)
+            ? newSkillScope
+            : (availableScopes[0]?.scope ?? "personal");
 
-    const openSkillEditor = useCallback(async (skill: PlaygroundSkillInfo) => {
+    const openCustomizationEditor = useCallback(async (
+        kind: PlaygroundCustomizationKind,
+        scope: PlaygroundCustomizationScope,
+        skillName: string,
+        fallbackPath: string,
+        starterForNew: string,
+    ) => {
         if (!client) return;
         setEditorError("");
         setCreatingSkill(false);
         try {
-            const res = await client.rpcReadCustomizationFile(skill.scope, activeWorkbenchId, "skill", skill.name);
+            const res = await client.rpcReadCustomizationFile(scope, activeWorkbenchId, kind, skillName);
             setEditing({
-                scope: skill.scope,
-                scopeLabel: skill.scopeLabel,
-                kind: "skill",
-                skillName: skill.name,
-                filename: "SKILL.md",
-                ucloudPath: res.ucloudPath || skill.ucloudPath,
-                originalContent: res.content,
-                draftContent: res.content,
+                scope,
+                kind,
+                skillName,
+                filename: kind === "skill" ? "SKILL.md" : (res.filename || "AGENTS.md"),
+                ucloudPath: res.ucloudPath || fallbackPath,
+                originalContent: res.exists ? res.content : "",
+                draftContent: res.exists ? res.content : starterForNew,
                 isNew: !res.exists,
             });
         } catch (err) {
-            sendFailureNotification(err instanceof Error ? err.message : "Failed to open skill");
+            sendFailureNotification(errorMessageOrDefault(err, `Failed to open ${kind === "skill" ? "skill" : "file"}`));
         }
     }, [activeWorkbenchId, client]);
 
@@ -217,22 +191,21 @@ export function PlaygroundSettingsModal({
         if (!client) return;
         try {
             await client.rpcDeleteCustomizationFile(skill.scope, activeWorkbenchId, "skill", skill.name);
-            setEditing(prev => prev && prev.kind === "skill" && prev.skillName === skill.name ? null : prev);
             await store.refreshCustomization(activeWorkbenchId);
         } catch (err) {
-            sendFailureNotification(err instanceof Error ? err.message : "Failed to delete skill");
+            sendFailureNotification(errorMessageOrDefault(err, "Failed to delete skill"));
         }
     }, [activeWorkbenchId, client, store]);
 
     const openSkillsFolder = useCallback(async () => {
         if (!client) return;
         try {
-            const res = await client.rpcEnsureCustomizationSkillsDir(newSkillScope, activeWorkbenchId);
-            openFolderInFiles(res.ucloudPath);
+            const res = await client.rpcEnsureCustomizationSkillsDir(effectiveSkillScope, activeWorkbenchId);
+            openUCloudPath(res.ucloudPath, false);
         } catch (err) {
-            sendFailureNotification(err instanceof Error ? err.message : "Failed to open skills folder");
+            sendFailureNotification(errorMessageOrDefault(err, "Failed to open skills folder"));
         }
-    }, [activeWorkbenchId, client, newSkillScope]);
+    }, [activeWorkbenchId, client, effectiveSkillScope]);
 
     const handleCreateSkill = useCallback(async () => {
         if (!client) return;
@@ -250,16 +223,14 @@ export function PlaygroundSettingsModal({
         setSaving(true);
         try {
             const content = skillStarterTemplate(normalized, desc, newSkillManualOnly);
-            const saved = await client.rpcSaveCustomizationFile(newSkillScope, activeWorkbenchId, "skill", normalized, content);
-            const scopeLabel = availableScopes.find(s => s.scope === newSkillScope)?.label ?? newSkillScope;
+            const saved = await client.rpcSaveCustomizationFile(effectiveSkillScope, activeWorkbenchId, "skill", normalized, content);
             setCreatingSkill(false);
             setNewSkillName("");
             setNewSkillDesc("");
             setNewSkillManualOnly(false);
             await store.refreshCustomization(activeWorkbenchId);
             setEditing({
-                scope: newSkillScope,
-                scopeLabel,
+                scope: effectiveSkillScope,
                 kind: "skill",
                 skillName: normalized,
                 filename: "SKILL.md",
@@ -269,19 +240,26 @@ export function PlaygroundSettingsModal({
                 isNew: false,
             });
         } catch (err) {
-            setNewSkillError(err instanceof Error ? err.message : "Failed to create skill");
+            setNewSkillError(errorMessageOrDefault(err, "Failed to create skill"));
         } finally {
             setSaving(false);
         }
-    }, [activeWorkbenchId, availableScopes, client, newSkillDesc, newSkillManualOnly, newSkillName, newSkillScope, store]);
+    }, [activeWorkbenchId, client, effectiveSkillScope, newSkillDesc, newSkillManualOnly, newSkillName, store]);
 
     useEffect(() => {
-        if (!open || !creatingSkill || saving) return;
+        if (!open || !creatingSkill) return;
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== "Enter" || !playgroundIsPrimaryAltChord(event)) return;
-            event.preventDefault();
-            event.stopPropagation();
-            void handleCreateSkill();
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setCreatingSkill(false);
+                return;
+            }
+            if (!saving && event.key === "Enter" && playgroundIsPrimaryAltChord(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                void handleCreateSkill();
+            }
         };
         window.addEventListener("keydown", onKeyDown, true);
         return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -310,92 +288,59 @@ export function PlaygroundSettingsModal({
             await store.refreshCustomization(activeWorkbenchId);
             return true;
         } catch (err) {
-            setEditorError(err instanceof Error ? err.message : "Failed to save file");
+            setEditorError(errorMessageOrDefault(err, "Failed to save file"));
             return false;
         } finally {
             setSaving(false);
         }
     }, [activeWorkbenchId, client, editing, store]);
 
-    const isDirty = editing !== null && (editing.isNew || editing.draftContent !== editing.originalContent);
     const activeTabLabel = SETTINGS_TABS.find(t => t.id === activeTab)?.label ?? "Settings";
     const budgetPercent = customization && customization.maxTotalBytes > 0
         ? Math.min(100, Math.round((customization.totalBytes / customization.maxTotalBytes) * 100))
         : 0;
 
-    return <TerminalModal
+    const subViewBack = editing
+        ? () => { if (confirmDiscardIfDirty()) { setEditing(null); setEditorError(""); } }
+        : creatingSkill
+            ? () => setCreatingSkill(false)
+            : null;
+    const titleText = editing
+        ? (editing.kind === "skill" ? `/${editing.skillName}` : editing.filename)
+        : creatingSkill ? "Create a skill" : activeTabLabel;
+
+    return <SettingsModalShell
         open={open}
-        onClose={onClose}
+        onClose={handleClose}
         contentLabel="Chat settings"
-        width="min(980px, calc(100vw - 24px))"
-        height="min(740px, calc(100vh - 36px))"
-        maxHeight="calc(100vh - 36px)"
-        disableEscape={editing !== null}
-        zIndex={102}
+        disableEscape={editing !== null || creatingSkill}
+        tabs={SETTINGS_TABS.map(tab => ({id: tab.id, label: tab.label, icon: <Icon name={tab.icon} size={15}/>}))}
+        activeTab={activeTab}
+        onTabChange={id => {
+            if (!confirmDiscardIfDirty()) return;
+            resetSubView();
+            onTabChange(id as PlaygroundSettingsTab);
+        }}
+        title={<>
+            {subViewBack ? <IconButton compact icon="heroArrowLeft" tooltip="Back" onClick={subViewBack}/> : null}
+            <Heading.h3>{titleText}</Heading.h3>
+        </>}
+        headerActions={<>
+            {!editing && !creatingSkill && activeTab !== "controls" ? (
+                <IconButton compact icon="heroArrowPath" tooltip="Refresh" disabled={loading} onClick={() => void refresh()}/>
+            ) : null}
+            <IconButton icon="heroXMark" tooltip="Close" onClick={handleClose}/>
+        </>}
+        editor={editing !== null}
     >
-        <SettingsShell
-            tabs={SETTINGS_TABS.map(tab => ({id: tab.id, label: tab.label, icon: <Icon name={tab.icon} size={15}/>}))}
-            activeTab={activeTab}
-            onTabChange={id => {
-                setEditing(null);
-                setEditorError("");
-                setCreatingSkill(false);
-                onTabChange(id as PlaygroundSettingsTab);
-            }}
-            title={editing ? (
-                <>
-                    <IconButton
-                        compact
-                        icon="heroArrowLeft"
-                        tooltip="Back"
-                        onClick={() => {
-                            setEditing(null);
-                            setEditorError("");
-                        }}
-                    />
-                    <Heading.h3>
-                        {editing.kind === "skill" ? `/${editing.skillName}` : editing.filename}
-                    </Heading.h3>
-                </>
-            ) : creatingSkill ? (
-                <>
-                    <IconButton
-                        compact
-                        icon="heroArrowLeft"
-                        tooltip="Back"
-                        onClick={() => setCreatingSkill(false)}
-                    />
-                    <Heading.h3>Create a skill</Heading.h3>
-                </>
-            ) : (
-                <Heading.h3>{activeTabLabel}</Heading.h3>
-            )}
-            headerActions={<>
-                {!editing && !creatingSkill && activeTab !== "controls" ? (
-                    <IconButton
-                        compact
-                        icon="heroArrowPath"
-                        tooltip="Refresh"
-                        disabled={loading}
-                        onClick={() => void refresh()}
-                    />
-                ) : null}
-                <IconButton icon="heroXMark" tooltip="Close" onClick={onClose}/>
-            </>}
-            editor={editing !== null}
-        >
-            <div className={PlaygroundSettingsModalClass}>
+        <div className={PlaygroundSettingsModalClass}>
             {editing ? (
                 <div className="editor-subpanel">
                     <div className="editor-meta-bar">
                         <span className="mono-path" title={editing.ucloudPath}><PrettyFilePath path={editing.ucloudPath}/></span>
                         <div className="row-actions">
                             {!editing.isNew && editing.ucloudPath ? (
-                                <Button
-                                    type="button"
-                                    color="ghost"
-                                    onClick={() => openInBuiltInEditor(editing.ucloudPath)}
-                                >
+                                <Button type="button" color="ghost" onClick={() => openUCloudPath(editing.ucloudPath, true)}>
                                     <Icon name="heroArrowTopRightOnSquare" size={14}/>
                                     <span>Open in Editor</span>
                                 </Button>
@@ -438,11 +383,11 @@ export function PlaygroundSettingsModal({
                     <FieldGroup>
                         <FieldRow
                             title="Location"
-                            description={scopeSubtitle(newSkillScope)}
+                            description={scopeSubtitle(effectiveSkillScope)}
                             required
                             control={
                                 <Select
-                                    value={newSkillScope}
+                                    value={effectiveSkillScope}
                                     data-job-info-field="skill-location"
                                     onChange={e => setNewSkillScope(e.target.value as PlaygroundCustomizationScope)}
                                 >
@@ -540,40 +485,26 @@ export function PlaygroundSettingsModal({
                         ) : null}
                     </div>
 
-                    <div className="scope-list">
-                        {(customization?.instructions ?? []).map((inst, index) => (
-                            <div
-                                key={inst.scope}
-                                className="scope-card"
-                                data-available={inst.available ? "true" : "false"}
-                            >
-                                <div className="scope-card-head">
-                                    <div className="scope-card-title-row">
-                                        <span className="scope-card-title">{inst.label}</span>
+                    <div className="item-list">
+                        {(customization?.instructions ?? []).map(inst => (
+                            <div key={inst.scope} className="item-card" data-dim={inst.available ? undefined : "true"}>
+                                <div className="item-card-head">
+                                    <div className="item-card-title-row">
+                                        <span className="item-card-title">{inst.label}</span>
                                     </div>
                                     {inst.available ? (
                                         <div className="row-actions">
                                             {inst.exists && inst.ucloudPath ? (
-                                                <IconButton
-                                                    compact
-                                                    icon="heroArrowTopRightOnSquare"
-                                                    tooltip="Open in Editor"
-                                                    onClick={() => openInBuiltInEditor(inst.ucloudPath)}
-                                                />
+                                                <IconButton compact icon="heroArrowTopRightOnSquare" tooltip="Open in Editor" onClick={() => openUCloudPath(inst.ucloudPath, true)}/>
                                             ) : null}
                                             {inst.exists ? (
-                                                <IconButton
-                                                    compact
-                                                    icon="heroPencilSquare"
-                                                    tooltip="Edit"
-                                                    onClick={() => void openInstructionEditor(inst)}
-                                                />
+                                                <IconButton compact icon="heroPencilSquare" tooltip="Edit" onClick={() => void openCustomizationEditor("instruction", inst.scope, "", inst.ucloudPath, agentsStarterTemplate(inst.label))}/>
                                             ) : (
                                                 <Button
                                                     type="button"
                                                     color="primaryMain"
                                                     textColor="fixedWhite"
-                                                    onClick={() => void openInstructionEditor(inst)}
+                                                    onClick={() => void openCustomizationEditor("instruction", inst.scope, "", inst.ucloudPath, agentsStarterTemplate(inst.label))}
                                                 >
                                                     <Icon name="heroPlus" size={14}/>
                                                     <span>Create AGENTS.md</span>
@@ -582,7 +513,7 @@ export function PlaygroundSettingsModal({
                                         </div>
                                     ) : null}
                                 </div>
-                                <div className="scope-card-desc">
+                                <div className="item-card-desc">
                                     {inst.available ? scopeSubtitle(inst.scope) : "Attach or select a workbench to add folder-specific instructions."}
                                 </div>
                             </div>
@@ -607,7 +538,7 @@ export function PlaygroundSettingsModal({
                         <IconButton
                             compact
                             icon="heroFolderOpen"
-                            tooltip={`Open skills folder (${availableScopes.find(s => s.scope === newSkillScope)?.label ?? "Personal workspace"})`}
+                            tooltip={`Open skills folder (${availableScopes.find(s => s.scope === effectiveSkillScope)?.label ?? "Personal workspace"})`}
                             disabled={availableScopes.length === 0}
                             onClick={() => void openSkillsFolder()}
                         />
@@ -618,9 +549,7 @@ export function PlaygroundSettingsModal({
                             disabled={availableScopes.length === 0}
                             onClick={() => {
                                 setNewSkillError("");
-                                if (availableScopes.length > 0 && !availableScopes.some(s => s.scope === newSkillScope)) {
-                                    setNewSkillScope(availableScopes[0].scope);
-                                }
+                                setNewSkillScope(effectiveSkillScope);
                                 setCreatingSkill(true);
                             }}
                         >
@@ -633,56 +562,34 @@ export function PlaygroundSettingsModal({
                         <div className="skills-empty">
                             <Icon name="heroBookOpen" size={26}/>
                             <div className="skills-empty-title">No skills yet</div>
-                            <p>
-                                Create a reusable SKILL.md workflow in your personal workspace, project, or workbench folder.
-                            </p>
+                            <p>Create a reusable SKILL.md workflow in your personal workspace, project, or workbench folder.</p>
                         </div>
                     ) : (
-                        <div className="skill-list">
+                        <div className="item-list">
                             {(customization?.skills ?? []).map(skill => (
                                 <div
                                     key={`${skill.scope}:${skill.name}:${skill.ucloudPath}`}
-                                    className="skill-card"
-                                    data-shadowed={skill.overriddenBy !== "" ? "true" : undefined}
+                                    className="item-card"
+                                    data-dim={skill.overriddenBy !== "" ? "true" : undefined}
+                                    title={skill.overriddenBy !== "" ? `Overridden by ${skill.overriddenBy} skill` : undefined}
                                 >
-                                    <div className="skill-card-head">
-                                        <div className="skill-card-title-row">
-                                            <span className="skill-card-title">/{skill.name}</span>
-                                            <span className="scope-card-desc">{skill.scopeLabel}</span>
+                                    <div className="item-card-head">
+                                        <div className="item-card-title-row">
+                                            <span className="item-card-title item-card-mono">/{skill.name}</span>
+                                            <span className="item-card-desc">{skill.scopeLabel}</span>
                                         </div>
                                         <div className="row-actions">
                                             {skill.dirUcloudPath ? (
-                                                <IconButton
-                                                    compact
-                                                    icon="heroFolderOpen"
-                                                    tooltip="Open skill folder"
-                                                    onClick={() => openFolderInFiles(skill.dirUcloudPath)}
-                                                />
+                                                <IconButton compact icon="heroFolderOpen" tooltip="Open skill folder" onClick={() => openUCloudPath(skill.dirUcloudPath, false)}/>
                                             ) : null}
                                             {skill.ucloudPath ? (
-                                                <IconButton
-                                                    compact
-                                                    icon="heroArrowTopRightOnSquare"
-                                                    tooltip="Open in Editor"
-                                                    onClick={() => openInBuiltInEditor(skill.ucloudPath)}
-                                                />
+                                                <IconButton compact icon="heroArrowTopRightOnSquare" tooltip="Open in Editor" onClick={() => openUCloudPath(skill.ucloudPath, true)}/>
                                             ) : null}
-                                            <IconButton
-                                                compact
-                                                icon="heroPencilSquare"
-                                                tooltip="Edit"
-                                                onClick={() => void openSkillEditor(skill)}
-                                            />
-                                            <ConfirmationButton
-                                                icon="heroTrash"
-                                                color="errorMain"
-                                                height={32}
-                                                width={28}
-                                                onAction={() => deleteSkill(skill)}
-                                            />
+                                            <IconButton compact icon="heroPencilSquare" tooltip="Edit" onClick={() => void openCustomizationEditor("skill", skill.scope, skill.name, skill.ucloudPath, "")}/>
+                                            <ConfirmationButton icon="heroTrash" color="errorMain" height={32} width={28} onAction={() => deleteSkill(skill)}/>
                                         </div>
                                     </div>
-                                    <div className="skill-card-desc">{skill.description}</div>
+                                    <div className="item-card-desc">{skill.description}</div>
                                 </div>
                             ))}
                         </div>
@@ -693,27 +600,22 @@ export function PlaygroundSettingsModal({
                     <PlaygroundControlsPanel/>
                 </div>
             )}
-            </div>
-        </SettingsShell>
-    </TerminalModal>;
+        </div>
+    </SettingsModalShell>;
 }
 
 const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k => `
-    ${k} {
+    ${k}, ${k} .editor-subpanel, ${k} .controls-tab-wrap {
         display: flex;
         flex-direction: column;
         flex: 1 1 auto;
         min-height: 0;
+    }
+    ${k} {
         font-family: var(--sansSerif);
         color: var(--textPrimary);
     }
 
-    ${k} .tab-panel {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        min-height: 0;
-    }
     ${k} .tab-intro {
         display: flex;
         flex-direction: column;
@@ -758,14 +660,12 @@ const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k 
         transition: width 160ms ease;
     }
 
-    ${k} .scope-list,
-    ${k} .skill-list {
+    ${k} .item-list {
         display: flex;
         flex-direction: column;
         gap: 10px;
     }
-    ${k} .scope-card,
-    ${k} .skill-card {
+    ${k} .item-card {
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -774,38 +674,31 @@ const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k 
         border: 1px solid var(--borderColor);
         background: var(--backgroundDefault);
     }
-    ${k} .scope-card[data-available="false"],
-    ${k} .skill-card[data-shadowed="true"] {
+    ${k} .item-card[data-dim="true"] {
         opacity: 0.72;
     }
-    ${k} .scope-card-head,
-    ${k} .skill-card-head {
+    ${k} .item-card-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
         flex-wrap: wrap;
     }
-    ${k} .scope-card-title-row,
-    ${k} .skill-card-title-row {
+    ${k} .item-card-title-row {
         display: flex;
         align-items: baseline;
         gap: 7px;
         flex-wrap: wrap;
         min-width: 0;
     }
-    
-    ${k} .scope-card-title {
+    ${k} .item-card-title {
         font-size: 13.5px;
         font-weight: 600;
     }
-    ${k} .skill-card-title {
+    ${k} .item-card-mono {
         font-family: var(--monospace);
-        font-size: 13.5px;
-        font-weight: 600;
     }
-    ${k} .scope-card-desc,
-    ${k} .skill-card-desc {
+    ${k} .item-card-desc {
         font-size: 12.5px;
         line-height: 1.45;
         color: var(--textSecondary);
@@ -825,7 +718,7 @@ const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k 
         gap: 6px;
         flex: none;
     }
-    ${k} .skill-card [data-tag="confirm-button"] {
+    ${k} .item-card [data-tag="confirm-button"] {
         min-width: 28px;
     }
 
@@ -851,17 +744,11 @@ const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k 
         font-size: 12.5px;
         line-height: 1.45;
     }
-
     ${k} .error-text {
         font-size: 12px;
         color: var(--errorColor, #dc2626);
     }
-
     ${k} .editor-subpanel {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 auto;
-        min-height: 0;
         gap: 10px;
     }
     ${k} .editor-meta-bar {
@@ -876,13 +763,6 @@ const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k 
         border: 1px solid var(--borderColor);
         border-radius: 6px;
         overflow: hidden;
-        display: flex;
-        flex-direction: column;
-    }
-
-    ${k} .controls-tab-wrap {
-        flex: 1 1 auto;
-        min-height: 0;
         display: flex;
         flex-direction: column;
     }

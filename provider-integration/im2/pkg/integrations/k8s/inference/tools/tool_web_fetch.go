@@ -34,6 +34,7 @@ var webFetchDefaultBlockedCIDRs = []string{
 	"172.16.0.0/12",
 	"192.0.0.0/24",
 	"192.0.2.0/24",
+	"192.88.99.0/24",
 	"192.168.0.0/16",
 	"198.18.0.0/15",
 	"198.51.100.0/24",
@@ -42,6 +43,11 @@ var webFetchDefaultBlockedCIDRs = []string{
 	"240.0.0.0/4",
 	"::/128",
 	"::1/128",
+	"64:ff9b::/96",
+	"64:ff9b:1::/48",
+	"100::/64",
+	"2001::/23",
+	"2001:db8::/32",
 	"fc00::/7",
 	"fe80::/10",
 	"ff00::/8",
@@ -293,6 +299,6 @@ func webFetchDecode(body []byte, encoding string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	decoded, err := io.ReadAll(reader)
+	decoded, err := io.ReadAll(io.LimitReader(reader, int64(webFetchResponseLimit*4)))
 	return strings.ToValidUTF8(string(decoded), "\uFFFD"), err
 }

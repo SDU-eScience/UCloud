@@ -8,11 +8,23 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
-const webFetchCacheLifetime = 10 * time.Minute
+const (
+	webFetchCacheLifetime        = 10 * time.Minute
+	webFetchCacheMaxBytes        = 64 * 1024 * 1024
+	webFetchCacheMaxFiles        = 128
+	webFetchCacheCleanupInterval = time.Minute
+)
+
+var (
+	webFetchCleanupMu   sync.Mutex
+	webFetchLastCleanup = map[string]time.Time{}
+)
 
 type webFetchDocument struct {
 	ID                string    `json:"id"`
@@ -65,9 +77,7 @@ func webFetchCached(ctx context.Context, args webFetchPayload, cacheDir string, 
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return "", err
 	}
-	if err := webFetchCacheCleanup(directory); err != nil {
-		return "", err
-	}
+	webFetchCacheCleanupThrottled(directory, false)
 	var document webFetchDocument
 	var err error
 	cached := false
@@ -131,7 +141,34 @@ func webFetchCacheStore(directory string, document webFetchDocument) error {
 		return err
 	}
 	key := webFetchDigest(document.RequestURL + "\n" + document.Format)
-	return webFetchCacheWrite(directory, key+".ref", []byte(document.ID))
+	if err = webFetchCacheWrite(directory, key+".ref", []byte(document.ID)); err != nil {
+		return err
+	}
+	webFetchCacheCleanupThrottled(directory, true)
+	return nil
+}
+
+func webFetchCacheCleanupThrottled(directory string, force bool) {
+	now := time.Now()
+	webFetchCleanupMu.Lock()
+	if !force {
+		if last, ok := webFetchLastCleanup[directory]; ok && now.Sub(last) < webFetchCacheCleanupInterval {
+			webFetchCleanupMu.Unlock()
+			return
+		}
+	}
+	if len(webFetchLastCleanup) > 512 {
+		clear(webFetchLastCleanup)
+	}
+	webFetchLastCleanup[directory] = now
+	webFetchCleanupMu.Unlock()
+	_ = webFetchCacheCleanup(directory)
+}
+
+type webFetchCacheEntryInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
 }
 
 func webFetchCacheCleanup(directory string) error {
@@ -139,8 +176,11 @@ func webFetchCacheCleanup(directory string) error {
 	if err != nil {
 		return err
 	}
+	var live []webFetchCacheEntryInfo
+	var totalBytes int64
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") && !strings.HasSuffix(entry.Name(), ".ref") && !strings.HasPrefix(entry.Name(), "document-") {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".ref") && !strings.HasPrefix(name, "document-") {
 			continue
 		}
 		info, infoErr := entry.Info()
@@ -150,12 +190,33 @@ func webFetchCacheCleanup(directory string) error {
 			}
 			return infoErr
 		}
-		if info.IsDir() || time.Since(info.ModTime()) < webFetchCacheLifetime {
+		if info.IsDir() {
 			continue
 		}
-		if err = os.Remove(filepath.Join(directory, entry.Name())); err != nil && !os.IsNotExist(err) {
-			return err
+		if time.Since(info.ModTime()) >= webFetchCacheLifetime {
+			_ = os.Remove(filepath.Join(directory, name))
+			continue
 		}
+		live = append(live, webFetchCacheEntryInfo{name: name, size: info.Size(), modTime: info.ModTime()})
+		totalBytes += info.Size()
+	}
+	if len(live) <= webFetchCacheMaxFiles && totalBytes <= webFetchCacheMaxBytes {
+		return nil
+	}
+	slices.SortFunc(live, func(a, b webFetchCacheEntryInfo) int {
+		if a.modTime.Before(b.modTime) {
+			return -1
+		}
+		if a.modTime.After(b.modTime) {
+			return 1
+		}
+		return 0
+	})
+	for len(live) > webFetchCacheMaxFiles || totalBytes > webFetchCacheMaxBytes {
+		victim := live[0]
+		live = live[1:]
+		totalBytes -= victim.size
+		_ = os.Remove(filepath.Join(directory, victim.name))
 	}
 	return nil
 }

@@ -318,28 +318,7 @@ func inferenceMarshalUpstreamChatRequest(req InferenceChatRequest) ([]byte, erro
 		ToolCalls        []InferenceChatToolCall      `json:"tool_calls,omitempty"`
 		ToolCallID       string                       `json:"tool_call_id,omitempty"`
 	}
-	type upstreamRequest struct {
-		Model               string                                  `json:"model"`
-		Messages            []upstreamMessage                       `json:"messages"`
-		FrequencyPenalty    util.Option[float64]                    `json:"frequency_penalty,omitempty"`
-		LogitBias           map[string]float64                      `json:"logit_bias,omitempty"`
-		Logprobs            util.Option[bool]                       `json:"logprobs,omitempty"`
-		MaxCompletionTokens util.Option[int]                        `json:"max_completion_tokens,omitempty"`
-		Metadata            map[string]string                       `json:"metadata,omitempty"`
-		N                   util.Option[int]                        `json:"n,omitempty"`
-		ParallelToolCalls   util.Option[bool]                       `json:"parallel_tool_calls,omitempty"`
-		Prediction          any                                     `json:"prediction,omitempty"`
-		PresencePenalty     util.Option[float64]                    `json:"presence_penalty,omitempty"`
-		ReasoningEffort     util.Option[string]                     `json:"reasoning_effort,omitempty"`
-		ResponseFormat      any                                     `json:"response_format,omitempty"`
-		Stream              bool                                    `json:"stream,omitempty"`
-		StreamOptions       util.Option[InferenceChatStreamOptions] `json:"stream_options,omitempty"`
-		Temperature         util.Option[float64]                    `json:"temperature,omitempty"`
-		ToolChoice          any                                     `json:"tool_choice,omitempty"`
-		Tools               []InferenceChatTool                     `json:"tools,omitempty"`
-		TopLogprobs         util.Option[int]                        `json:"top_logprobs,omitempty"`
-		TopP                util.Option[float64]                    `json:"top_p,omitempty"`
-	}
+	type inferenceChatRequestAlias InferenceChatRequest
 	msgs := make([]upstreamMessage, len(req.Messages))
 	for i, m := range req.Messages {
 		um := upstreamMessage{
@@ -355,27 +334,12 @@ func inferenceMarshalUpstreamChatRequest(req InferenceChatRequest) ([]byte, erro
 		}
 		msgs[i] = um
 	}
-	return json.Marshal(upstreamRequest{
-		Model:               req.Model,
-		Messages:            msgs,
-		FrequencyPenalty:    req.FrequencyPenalty,
-		LogitBias:           req.LogitBias,
-		Logprobs:            req.Logprobs,
-		MaxCompletionTokens: req.MaxCompletionTokens,
-		Metadata:            req.Metadata,
-		N:                   req.N,
-		ParallelToolCalls:   req.ParallelToolCalls,
-		Prediction:          req.Prediction,
-		PresencePenalty:     req.PresencePenalty,
-		ReasoningEffort:     req.ReasoningEffort,
-		ResponseFormat:      req.ResponseFormat,
-		Stream:              req.Stream,
-		StreamOptions:       req.StreamOptions,
-		Temperature:         req.Temperature,
-		ToolChoice:          req.ToolChoice,
-		Tools:               req.Tools,
-		TopLogprobs:         req.TopLogprobs,
-		TopP:                req.TopP,
+	return json.Marshal(struct {
+		inferenceChatRequestAlias
+		Messages []upstreamMessage `json:"messages"`
+	}{
+		inferenceChatRequestAlias: inferenceChatRequestAlias(req),
+		Messages:                  msgs,
 	})
 }
 

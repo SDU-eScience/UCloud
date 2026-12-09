@@ -13,7 +13,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
-	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/shared"
@@ -174,15 +173,7 @@ func InitServerHandlers() {
 			return InterfaceExposeResponse{}, regErr
 		}
 
-		probeStatus := shared.ProbeTcpTarget(cfg.HostInfo{
-			Address: shared.JobHostName(job, 0),
-			Port:    dyn.Port,
-		})
-		reachable := probeStatus == "reachable"
-		warning := ""
-		if probeStatus != "" && !reachable {
-			warning = fmt.Sprintf("Port %d is not reachable on the job pod IP (probe: %s). Ensure the server is running and listening on 0.0.0.0 rather than 127.0.0.1.", dyn.Port, probeStatus)
-		}
+		reachable, probeStatus, warning := JobProbeDynamicPortWarning(job, uint16(dyn.Port))
 
 		return InterfaceExposeResponse{
 			JobId: job.Id,

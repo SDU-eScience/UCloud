@@ -13,17 +13,34 @@ import {SidebarTabId} from "@/ui-components/SidebarComponents";
 
 const ATTEMPT_WINDOW_MS = 15_000;
 
-function isSafeRelativePath(path: string): boolean {
+export function isSafeRelativePath(path: string): boolean {
     return path.startsWith("/") && !path.startsWith("//") && !/[\\\r\n]/.test(path);
 }
 
-function isSafeRedirectUrl(url: string): boolean {
+export async function resolveJobWebSessionUrl(jobId: string, target: string, returnPath = "", rank = 0): Promise<string> {
+    const result = await callAPI<BulkResponse<InteractiveSession>>(
+        JobsApi.openInteractiveSession(bulkRequestOf({
+            sessionType: "WEB",
+            id: jobId,
+            rank,
+            target: target || undefined,
+        })),
+    );
+    const rawUrl = (result?.responses?.[0]?.session as SessionDataWeb | undefined)?.redirectClientTo ?? "";
+    let parsed: URL;
     try {
-        const parsed = new URL(url);
-        return parsed.protocol === "https:" || parsed.protocol === "http:";
+        parsed = new URL(rawUrl);
     } catch {
-        return false;
+        throw new Error("Could not resolve a valid job interface URL.");
     }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("Could not resolve a valid job interface URL.");
+    }
+    const trimmedPath = returnPath.trim();
+    if (trimmedPath && trimmedPath !== "/" && isSafeRelativePath(trimmedPath)) {
+        parsed.searchParams.set("redirect", trimmedPath);
+    }
+    return parsed.toString();
 }
 
 function attemptStorageKey(jobId: string, rank: number, target: string): string {
@@ -43,18 +60,17 @@ export default function JobWebAuth(): React.ReactNode {
 
     usePage(jobId ? `Opening job ${shortUUID(jobId)}` : "Opening job interface", SidebarTabId.COMPUTE);
 
-    const [status, setStatus] = React.useState<"authorizing" | "error">("authorizing");
-    const [errorTitle, setErrorTitle] = React.useState("");
-    const [errorDetail, setErrorDetail] = React.useState("");
+    const [error, setError] = React.useState<{title: string; detail: string} | null>(null);
     const [retryCount, setRetryCount] = React.useState(0);
 
     React.useEffect(() => {
         let cancelled = false;
 
         if (!jobId || parsedRank < 0) {
-            setStatus("error");
-            setErrorTitle("Invalid job link");
-            setErrorDetail("The requested job interface link is missing a valid job ID or rank.");
+            setError({
+                title: "Invalid job link",
+                detail: "The requested job interface link is missing a valid job ID or rank.",
+            });
             return;
         }
 
@@ -63,55 +79,36 @@ export default function JobWebAuth(): React.ReactNode {
             try {
                 const previous = Number(sessionStorage.getItem(storageKey) ?? "0");
                 if (previous > 0 && Date.now() - previous < ATTEMPT_WINDOW_MS) {
-                    setStatus("error");
-                    setErrorTitle("Session authentication required");
-                    setErrorDetail("Automatic session authentication was already attempted for this link. Your browser may be blocking cookies on the job domain, or the job interface may no longer be available.");
+                    setError({
+                        title: "Session authentication required",
+                        detail: "Automatic session authentication was already attempted for this link. Your browser may be blocking cookies on the job domain, or the job interface may no longer be available.",
+                    });
                     return;
                 }
             } catch {
             }
         }
 
-        setStatus("authorizing");
-        setErrorTitle("");
-        setErrorDetail("");
+        setError(null);
 
         (async () => {
             try {
-                const result = await callAPI<BulkResponse<InteractiveSession>>(
-                    JobsApi.openInteractiveSession(bulkRequestOf({
-                        sessionType: "WEB",
-                        id: jobId,
-                        rank: parsedRank,
-                        target: target || undefined,
-                    }))
-                );
+                const url = await resolveJobWebSessionUrl(jobId, target, returnPath, parsedRank);
                 if (cancelled) return;
-
-                const session = result?.responses?.[0]?.session as SessionDataWeb | undefined;
-                let url = session?.redirectClientTo ?? "";
-                if (!url || !isSafeRedirectUrl(url)) {
-                    throw new Error("Could not resolve a valid job interface URL.");
-                }
-                if (returnPath && returnPath !== "/") {
-                    const sep = url.includes("?") ? "&" : "?";
-                    url = `${url}${sep}redirect=${encodeURIComponent(returnPath)}`;
-                }
-
                 try {
                     sessionStorage.setItem(storageKey, String(Date.now()));
                 } catch {
                 }
-
                 window.location.replace(url);
             } catch (err) {
                 if (cancelled) return;
-                setStatus("error");
-                setErrorTitle("Session authentication required");
-                setErrorDetail(errorMessageOrDefault(
-                    err,
-                    "This job interface could not be authorized. The job may have finished, the interface may have been closed, or you may not have permission to access it.",
-                ));
+                setError({
+                    title: "Session authentication required",
+                    detail: errorMessageOrDefault(
+                        err,
+                        "This job interface could not be authorized. The job may have finished, the interface may have been closed, or you may not have permission to access it.",
+                    ),
+                });
             }
         })();
 
@@ -133,12 +130,10 @@ export default function JobWebAuth(): React.ReactNode {
     return <MainContainer main={
         <div style={{display: "flex", justifyContent: "center", padding: "48px 16px"}}>
             <Card style={{width: "100%", maxWidth: 520, padding: 28}}>
-                {status === "authorizing" ? (
+                {error === null ? (
                     <Flex flexDirection="column" alignItems="center" gap="14px" style={{textAlign: "center", padding: "12px 0"}}>
                         <UcxSpinner size={28}/>
-                        <div style={{fontSize: 16, fontWeight: 600}}>
-                            Authorizing job session…
-                        </div>
+                        <div style={{fontSize: 16, fontWeight: 600}}>Authorizing job session…</div>
                         <Text fontSize={13} color="textSecondary">
                             Verifying your access{target ? ` to ${target}` : ""} and redirecting to the job interface.
                         </Text>
@@ -147,28 +142,16 @@ export default function JobWebAuth(): React.ReactNode {
                     <Flex flexDirection="column" gap="16px">
                         <Flex alignItems="center" gap="10px">
                             <Icon name="heroExclamationTriangle" size={22} color="warningMain"/>
-                            <div style={{fontSize: 17, fontWeight: 600}}>
-                                {errorTitle || "Session authentication required"}
-                            </div>
+                            <div style={{fontSize: 17, fontWeight: 600}}>{error.title}</div>
                         </Flex>
-                        <Text fontSize={13.5} color="textSecondary">
-                            {errorDetail}
-                        </Text>
+                        <Text fontSize={13.5} color="textSecondary">{error.detail}</Text>
                         <Flex gap="10px" flexWrap="wrap" justifyContent="flex-end" pt="8px">
                             {jobId && parsedRank >= 0 ? (
-                                <Button type="button" color="secondaryMain" onClick={handleRetry}>
-                                    Try again
-                                </Button>
+                                <Button type="button" color="secondaryMain" onClick={handleRetry}>Try again</Button>
                             ) : null}
-                            {jobId ? (
-                                <Button type="button" onClick={() => navigate(AppRoutes.jobs.view(jobId))}>
-                                    Open job in UCloud
-                                </Button>
-                            ) : (
-                                <Button type="button" onClick={() => navigate("/")}>
-                                    Open UCloud
-                                </Button>
-                            )}
+                            <Button type="button" onClick={() => navigate(jobId ? AppRoutes.jobs.view(jobId) : "/")}>
+                                {jobId ? "Open job in UCloud" : "Open UCloud"}
+                            </Button>
                         </Flex>
                     </Flex>
                 )}
