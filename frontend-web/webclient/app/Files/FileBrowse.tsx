@@ -1997,7 +1997,7 @@ function FileDropZone({ children }: React.PropsWithChildren): React.ReactNode {
             e.stopPropagation();
         }}>
             <div
-                className={hasValidDragTarget ? ScrollerHighligt : undefined}
+                className={hasValidDragTarget ? ScrollerHighlight : undefined}
                 onDragEnter={e => {
                     e.preventDefault();
                     setHasValidDragTarget(it => it + 1);
@@ -2015,11 +2015,16 @@ function FileDropZone({ children }: React.PropsWithChildren): React.ReactNode {
         </Label>
 }
 
-const ScrollerHighligt = injectStyle("color-list", k => `
-    ${k} div[data-scroller] {
-        background-color: var(--primaryMain);
-        border: 2px solid antiquewhite;
+const ScrollerHighlight = injectStyle("color-list", k => `
+    ${k} div:has(> div[data-scroller]) {
+        background-color: var(--primaryLight);
+        border: 4px solid var(--primaryMain);
         border-radius: 8px;
+    }
+
+    .dark ${k} div:has(> div[data-scroller]) {
+        background-color: var(--primaryMain);
+        border: 4px solid var(--primaryLight);
     }
 `);
 
