@@ -29,6 +29,11 @@ import {
     TerminalWsClient,
 } from "@/Terminal/Protocol";
 import {
+    paneDataInitialCommand,
+    PaneInitialCommandState,
+    paneReadyInitialCommand,
+} from "@/Terminal/InitialCommand";
+import {
     readTerminalProcMetaCache,
     removeTerminalProcMetaCache,
     updateTerminalProcMetaCache,
@@ -80,6 +85,8 @@ const PANE_DRAG_THRESHOLD_PX = 5;
 interface PaneConnState {
     offset: number;
     hadData: boolean;
+    initialCmd?: PaneInitialCommandState | null;
+    initialCommandSent?: boolean;
     pendingSourceHandle?: string;
     resizeTimer?: number;
     lastSentSize?: {cols: number; rows: number};
@@ -237,6 +244,16 @@ export const TerminalWorkspace: React.FunctionComponent<{
         let s = paneConnRef.current.get(paneId);
         if (!s) { s = {offset: 0, hadData: false}; paneConnRef.current.set(paneId, s); }
         return s;
+    };
+
+    const findSessionPane = (paneId: string): TerminalSessionPane | null => {
+        const current = latestRef.current.session;
+        if (!current) return null;
+        for (const tab of current.tabs) {
+            const pane = tab.panes.find(p => p.id === paneId);
+            if (pane) return pane;
+        }
+        return null;
     };
 
     const latestRef = useRef({
@@ -531,7 +548,14 @@ export const TerminalWorkspace: React.FunctionComponent<{
                 onPaneReady: ev => {
                     if (disposed) return;
                     const conn = getPaneConn(ev.paneId);
+                    if (ev.baseOffset === 0 && conn.offset > 0) {
+                        conn.hadData = false;
+                        conn.initialCommandSent = false;
+                        conn.initialCmd = undefined;
+                        paneHandlesRef.current.get(ev.paneId)?.reset();
+                    }
                     conn.offset = ev.baseOffset;
+                    paneReadyInitialCommand(findSessionPane(ev.paneId), conn, ev.baseOffset, data => wsClientRef.current?.sendData(ev.paneId, data));
                     if (ev.resetRequired && conn.hadData) paneHandlesRef.current.get(ev.paneId)?.reset();
                     setRuntimeByPane(prev => ({...prev, [ev.paneId]: {warning: ev.warning, fallbackShell: ev.fallbackShell, error: ""}}));
                 },
@@ -540,8 +564,9 @@ export const TerminalWorkspace: React.FunctionComponent<{
                     const conn = getPaneConn(paneId);
                     conn.hadData = true;
                     conn.offset += data.byteLength;
+                    data = paneDataInitialCommand(conn, data);
                     const handle = paneHandlesRef.current.get(paneId);
-                    if (!handle) return;
+                    if (!handle || data.length === 0) return;
                     if (isReplay) handle.writeReplay(data);
                     else handle.write(data);
                 },
@@ -640,6 +665,11 @@ export const TerminalWorkspace: React.FunctionComponent<{
             const newTab = createNewTab(cur.replicas, cur.tabs.length, targetRank);
             if (isCurrent && focused && focused.rank === targetRank) {
                 getPaneConn(newTab.panes[0].id).pendingSourceHandle = focused.backendHandle;
+                if (focused.initialCommand) {
+                    newTab.panes[0].initialCommand = focused.initialCommand;
+                    newTab.panes[0].suppressUntil = focused.suppressUntil;
+                    newTab.panes[0].clearAfter = focused.clearAfter;
+                }
             }
             return {...cur, activeTabId: newTab.id, tabs: [...cur.tabs, newTab]};
         }, {immediate: true, refreshList: true, activate: !isCurrent, errorMessage: "Could not create tab"});
@@ -673,6 +703,11 @@ export const TerminalWorkspace: React.FunctionComponent<{
             backendHandle: generateTerminalId("uc", 8),
             createdAt: Date.now(),
         };
+        if (targetPane.initialCommand) {
+            newPane.initialCommand = targetPane.initialCommand;
+            newPane.suppressUntil = targetPane.suppressUntil;
+            newPane.clearAfter = targetPane.clearAfter;
+        }
         setMaximizedPaneId(null);
         await persistSession({
             ...cur,
@@ -1245,7 +1280,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
             {connectionState === "replaced" || connectionState === "disconnected" ? <div className="connection-bar">
                 <Icon name="heroExclamationTriangle" size={15} />
                 <span>{connectionNotice || "Terminal connection disconnected."}</span>
-                <Button type="button" color="linkColor" textColor="fixedWhite" height="25px" onClick={() => setWsReconnectNonce(n => n + 1)}>
+                <Button type="button" color="primaryMain" textColor="fixedWhite" height="25px" onClick={() => setWsReconnectNonce(n => n + 1)}>
                     Reconnect here
                 </Button>
             </div> : null}
@@ -1258,7 +1293,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                         <Icon name="heroCommandLine" size={32} />
                         <h3>No active terminal sessions</h3>
                         <p>Create a persistent terminal session on any running job, or click Open terminal from a job page.</p>
-                        <Button type="button" color="linkColor" textColor="fixedWhite" onClick={() => setSwitcherOpen(true)}>
+                        <Button type="button" color="primaryMain" textColor="fixedWhite" onClick={() => setSwitcherOpen(true)}>
                             <Icon name="heroPlus" size={14} /><span>New session</span>
                         </Button>
                     </div>

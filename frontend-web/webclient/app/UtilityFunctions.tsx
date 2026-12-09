@@ -728,6 +728,22 @@ export function isTouchScreen(e: MouseEvent) {
     return e["pointerType"] === "touch";
 }
 
+let idleFocusClaimExpiresAt = 0;
+let idleFocusClaimArmed = false;
+
+export function claimIdleFocus(durationMs = 3000): void {
+    idleFocusClaimExpiresAt = Date.now() + durationMs;
+    if (idleFocusClaimArmed) return;
+    idleFocusClaimArmed = true;
+    document.addEventListener("focusin", event => {
+        if (event.target !== document.body) idleFocusClaimExpiresAt = 0;
+    }, true);
+}
+
+export function idleFocusClaimed(): boolean {
+    return Date.now() < idleFocusClaimExpiresAt;
+}
+
 export function formatTimeLeft(ms: number, detailed = false): string {
     if (ms <= 0) return detailed ? "0m 0s" : "Expired";
     const totalSeconds = Math.floor(ms / 1000);
