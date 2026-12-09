@@ -51,6 +51,10 @@ func Launch() {
 		ptyHostRunCli(os.Args[2:])
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "agent" {
+		agentHostRunCli(os.Args[2:])
+		return
+	}
 
 	{
 		tokBytes, err := os.ReadFile("/etc/ucloud/token")

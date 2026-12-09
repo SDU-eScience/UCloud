@@ -98,3 +98,4 @@ func exeCopy(name string, targetDir string, mandatory bool) string {
 }
 
 const ExecutablesDir = "ucloud-exe"
+const ExecutablesMountPath = "/opt/ucloud-exe"

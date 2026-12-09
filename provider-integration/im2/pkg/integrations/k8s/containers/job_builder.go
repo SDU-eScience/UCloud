@@ -421,6 +421,12 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 		Name:      optUCloudVolumeName,
 		MountPath: "/opt/ucloud",
 	})
+	userContainer.VolumeMounts = append(userContainer.VolumeMounts, core.VolumeMount{
+		Name:      "ucloud-filesystem",
+		ReadOnly:  true,
+		MountPath: shared.ExecutablesMountPath,
+		SubPath:   shared.ExecutablesDir,
+	})
 	if ucxCacheMount := shared.UcxCacheMountForJob(job); ucxCacheMount.Present {
 		userContainer.VolumeMounts = append(userContainer.VolumeMounts, core.VolumeMount{
 			Name:      "ucloud-filesystem",
