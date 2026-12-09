@@ -604,13 +604,13 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         };
                     });
                 },
-                onMessageFinish(threadId, rev, msgIdx, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs) {
+                onMessageFinish(threadId, rev, msgIdx, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs, promptCache) {
                     updateCachedMessage(threadId, msgIdx, msg => {
                         const parts = msg.parts.map(p => (p.status === "running" ? {...p, status: "completed"} : p));
                         if (content.trim() !== "" && !parts.some(p => p.kind === "text")) {
                             parts.push(emptyPlaygroundMessagePart({kind: "text", text: content, status: "completed"}));
                         }
-                        return {...msg, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs, parts};
+                        return {...msg, content, reasoning, firstTokenAt, finishedAt, outputTokens, generationMs, promptCache, parts};
                     }, rev);
                 },
                 onMessagesTruncate(threadId, rev, newLen) {

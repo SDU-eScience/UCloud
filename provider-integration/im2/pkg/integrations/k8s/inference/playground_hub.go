@@ -179,23 +179,31 @@ type playgroundWirePart struct {
 }
 
 type playgroundWireMessage struct {
-	Role                string               `json:"role"`
-	Content             string               `json:"content"`
-	Synthetic           bool                 `json:"synthetic"`
-	Reasoning           string               `json:"reasoning"`
-	Parts               []playgroundWirePart `json:"parts"`
-	GeneratedAt         int64                `json:"generatedAt"`
-	ModelName           string               `json:"modelName"`
-	StartedAt           int64                `json:"startedAt"`
-	FirstTokenAt        int64                `json:"firstTokenAt"`
-	FinishedAt          int64                `json:"finishedAt"`
-	OutputTokens        int64                `json:"outputTokens"`
-	GenerationMs        int64                `json:"generationMs"`
-	MessageIndex        int64                `json:"messageIndex"`
-	ImageReference      string               `json:"imageReference,omitempty"`
-	DirectImage         bool                 `json:"directImage"`
-	AudioReference      string               `json:"audioReference,omitempty"`
-	DirectTranscription bool                 `json:"directTranscription"`
+	Role                string                        `json:"role"`
+	Content             string                        `json:"content"`
+	Synthetic           bool                          `json:"synthetic"`
+	Reasoning           string                        `json:"reasoning"`
+	Parts               []playgroundWirePart          `json:"parts"`
+	GeneratedAt         int64                         `json:"generatedAt"`
+	ModelName           string                        `json:"modelName"`
+	StartedAt           int64                         `json:"startedAt"`
+	FirstTokenAt        int64                         `json:"firstTokenAt"`
+	FinishedAt          int64                         `json:"finishedAt"`
+	OutputTokens        int64                         `json:"outputTokens"`
+	GenerationMs        int64                         `json:"generationMs"`
+	PromptCache         *playgroundPromptCacheDetails `json:"promptCache,omitempty"`
+	MessageIndex        int64                         `json:"messageIndex"`
+	ImageReference      string                        `json:"imageReference,omitempty"`
+	DirectImage         bool                          `json:"directImage"`
+	AudioReference      string                        `json:"audioReference,omitempty"`
+	DirectTranscription bool                          `json:"directTranscription"`
+}
+
+func playgroundWirePromptCache(status *playgroundPromptCacheStatus) *playgroundPromptCacheDetails {
+	if status == nil || (len(status.ResetReasons) == 0 && status.Usage == nil && status.Drop == nil) {
+		return nil
+	}
+	return &status.playgroundPromptCacheDetails
 }
 
 type playgroundWireModelSummary struct {
@@ -578,6 +586,7 @@ func (app *InferencePlaygroundApp) prepareWireMessages(src []playgroundChatMessa
 			FinishedAt:          m.FinishedAt,
 			OutputTokens:        m.OutputTokens,
 			GenerationMs:        m.GenerationMs,
+			PromptCache:         playgroundWirePromptCache(m.PromptCache),
 			MessageIndex:        int64(idx),
 			DirectImage:         m.DirectImage,
 			DirectTranscription: m.DirectTranscription,
@@ -899,17 +908,18 @@ func (app *InferencePlaygroundApp) hubBroadcastMessagePartLocked(threadId string
 	})
 }
 
-func (app *InferencePlaygroundApp) hubBroadcastMessageFinishLocked(threadId string, rev int64, msgIdx int, content string, reasoning string, firstTokenAt int64, finishedAt int64, outputTokens int64, generationMs int64) {
+func (app *InferencePlaygroundApp) hubBroadcastMessageFinishLocked(threadId string, rev int64, msgIdx int, msg playgroundChatMessage) {
 	app.hubEmitThreadLocked(threadId, playgroundOpMessageFinish, map[string]any{
 		"threadId":     threadId,
 		"rev":          rev,
 		"msgIdx":       msgIdx,
-		"content":      content,
-		"reasoning":    reasoning,
-		"firstTokenAt": firstTokenAt,
-		"finishedAt":   finishedAt,
-		"outputTokens": outputTokens,
-		"generationMs": generationMs,
+		"content":      msg.Content,
+		"reasoning":    msg.Reasoning,
+		"firstTokenAt": msg.FirstTokenAt,
+		"finishedAt":   msg.FinishedAt,
+		"outputTokens": msg.OutputTokens,
+		"generationMs": msg.GenerationMs,
+		"promptCache":  playgroundWirePromptCache(msg.PromptCache),
 	})
 }
 

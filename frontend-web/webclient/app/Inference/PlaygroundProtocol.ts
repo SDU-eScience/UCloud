@@ -177,6 +177,12 @@ export interface PlaygroundMessagePart {
     interfacePath: string;
 }
 
+export interface PlaygroundPromptCache {
+    resetReasons?: string[];
+    usage?: {input: number; cached: number};
+    drop?: {before: number; after: number};
+}
+
 export interface PlaygroundChatMessage {
     role: string;
     content: string;
@@ -190,6 +196,7 @@ export interface PlaygroundChatMessage {
     finishedAt: number;
     outputTokens: number;
     generationMs: number;
+    promptCache?: PlaygroundPromptCache;
     messageIndex: number;
     directImage: boolean;
     directTranscription: boolean;
@@ -443,7 +450,7 @@ export interface PlaygroundClientCallbacks {
     onThreadLoading(threadId: string, loading: boolean): void;
     onMessageAppend(threadId: string, rev: number, startIndex: number, messages: PlaygroundChatMessage[]): void;
     onMessagePart(threadId: string, msgIdx: number, partIdx: number, replace: boolean, part: PlaygroundMessagePart): void;
-    onMessageFinish(threadId: string, rev: number, msgIdx: number, content: string, reasoning: string, firstTokenAt: number, finishedAt: number, outputTokens: number, generationMs: number): void;
+    onMessageFinish(threadId: string, rev: number, msgIdx: number, content: string, reasoning: string, firstTokenAt: number, finishedAt: number, outputTokens: number, generationMs: number, promptCache?: PlaygroundPromptCache): void;
     onMessagesTruncate(threadId: string, rev: number, newLen: number): void;
     onUsageUpdate(threadId: string, session: PlaygroundTokenUsage, lastQuery: PlaygroundTokenUsage): void;
     onCompactionStatus(threadId: string, compacting: boolean, status: string): void;
@@ -687,7 +694,7 @@ export function createPlaygroundClient(
                 callbacks.onMessagePart(msg.threadId, msg.msgIdx ?? 0, msg.partIdx ?? 0, Boolean(msg.replace), msg.part);
                 break;
             case PlaygroundOp.MessageFinish:
-                callbacks.onMessageFinish(msg.threadId, Number(msg.rev ?? 0), msg.msgIdx ?? 0, msg.content ?? "", msg.reasoning ?? "", msg.firstTokenAt ?? 0, msg.finishedAt ?? 0, msg.outputTokens ?? 0, msg.generationMs ?? 0);
+                callbacks.onMessageFinish(msg.threadId, Number(msg.rev ?? 0), msg.msgIdx ?? 0, msg.content ?? "", msg.reasoning ?? "", msg.firstTokenAt ?? 0, msg.finishedAt ?? 0, msg.outputTokens ?? 0, msg.generationMs ?? 0, msg.promptCache ?? undefined);
                 break;
             case PlaygroundOp.MessagesTruncate:
                 callbacks.onMessagesTruncate(msg.threadId, Number(msg.rev ?? 0), msg.newLen ?? 0);

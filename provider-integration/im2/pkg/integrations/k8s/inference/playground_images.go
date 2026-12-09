@@ -455,16 +455,12 @@ func (app *InferencePlaygroundApp) playgroundUpdateImagePart(threadId string, me
 	}
 }
 
-func (app *InferencePlaygroundApp) playgroundImageRequestMessages(original []InferenceChatMessage,
-	history []playgroundChatMessage, vision bool, inlineImages bool, nativeAudio bool) []InferenceChatMessage {
+func (app *InferencePlaygroundApp) playgroundImageRequestMessages(history []playgroundChatMessage, vision bool, inlineImages bool, nativeAudio bool) ([]InferenceChatMessage, int) {
 	messages := []InferenceChatMessage{}
-	for _, message := range original {
-		if message.Role == "system" {
-			messages = append(messages, message)
-		}
-	}
+	lastMessageStart := 0
 	inlineBudget := int64(playgroundInlineImageBudget)
 	for _, message := range history {
+		lastMessageStart = len(messages)
 		images := []playgroundChatMessagePart{}
 		for _, part := range message.Parts {
 			if part.Kind == "image" {
@@ -525,7 +521,7 @@ func (app *InferencePlaygroundApp) playgroundImageRequestMessages(original []Inf
 		}
 		messages = append(messages, InferenceChatMessage{Role: message.Role, Content: content})
 	}
-	return messages
+	return messages, lastMessageStart
 }
 
 func (app *InferencePlaygroundApp) playgroundImageVisionURL(part playgroundChatMessagePart, inline bool,
@@ -819,7 +815,7 @@ func (app *InferencePlaygroundApp) playgroundRunDirectImage(ctx context.Context,
 
 func (app *InferencePlaygroundApp) playgroundFinishTurn(turn *playgroundTurn, text string) {
 	finishedAt := time.Now().UnixMilli()
-	app.finishThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", turn.ChatModel, turn.StartedAt, turn.StartedAt, finishedAt, 0, 0)
+	app.finishThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", turn.ChatModel, turn.StartedAt, turn.StartedAt, finishedAt, 0, 0, nil)
 	app.unregisterChatCancel(turn.ThreadId)
 	app.setThreadLoading(turn.ThreadId, false)
 	app.mu.Lock()

@@ -136,29 +136,6 @@ func playgroundCompactionEstimateTextTokens(text string) int {
 	return inferencetools.WebFetchEstimateTokens(text)
 }
 
-func playgroundCompactionIsOverflowError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{
-		"context_length_exceeded",
-		"context length",
-		"maximum context",
-		"max context",
-		"too many tokens",
-		"prompt is too long",
-		"input is too long",
-		"exceeds the model",
-		"token limit",
-	} {
-		if strings.Contains(msg, needle) {
-			return true
-		}
-	}
-	return false
-}
-
 func playgroundCompactionContinuationMessages(summary string, nextRole string) []InferenceChatMessage {
 	content := playgroundCompactionPrefixTag + "\n\n" + strings.Trim(summary, "\r\n") + "\n\n" + playgroundCompactionContinuationText
 	msgs := []InferenceChatMessage{{
@@ -477,19 +454,31 @@ func (app *InferencePlaygroundApp) playgroundRunCompactionLLM(
 		},
 	}
 
-	chunks, httpErr := InferenceChatStreaming(inferenceAuditSource(ctx, "playground-compaction"), app.walletOwner(), app.tokenUsername(), req)
+	var streamStatus inferenceChatStreamStatus
+	chunks, httpErr := inferenceChatStreaming(inferenceAuditSource(ctx, "playground-compaction"), app.walletOwner(), app.tokenUsername(), req, &streamStatus)
 	if httpErr != nil {
 		return "", InferenceChatUsage{}, errors.New(httpErr.Why)
 	}
 	var out strings.Builder
 	var usage InferenceChatUsage
+	finishReason := ""
 	for chunk := range chunks {
 		if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
 			usage = chunk.Usage
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			out.WriteString(chunk.Choices[0].Delta.Content)
+		if len(chunk.Choices) > 0 {
+			choice := chunk.Choices[0]
+			out.WriteString(choice.Delta.Content)
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
+			}
 		}
+	}
+	if streamStatus.Error != nil {
+		return "", usage, errors.New(streamStatus.Error.Why)
+	}
+	if ctx.Err() != nil || (finishReason != "stop" && (finishReason != "" || !streamStatus.Done)) {
+		return "", usage, errors.New("compaction stream did not complete")
 	}
 	summary := strings.TrimSpace(out.String())
 	if summary == "" {
@@ -609,6 +598,7 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.
 		}
 	}
 	tokensBefore := thread.LastQuery.Input
+	revision := thread.Revision
 	pending := app.pendingCompactions[threadId]
 	if pending != nil {
 		usable := trigger != "manual" && pending.cutIndex >= cutIdx && pending.modelId == modelId
@@ -660,7 +650,7 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	thread, ok = app.threadByIdLocked(threadId)
-	if !ok {
+	if !ok || thread.Revision != revision {
 		return false
 	}
 	tokensAfter := int64(playgroundCompactionEstimateTextTokens(summary))
@@ -677,6 +667,7 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.
 		UsedPrecompaction: usedPre,
 	}
 	thread.Compactions = append(thread.Compactions, rec)
+	thread.ModelContext = nil
 	app.addUsageToThreadLocked(thread, usage)
 	thread.LastQuery = InferencePlaygroundTokenUsage{Input: tokensAfter, Reported: 1}
 	thread.Revision++

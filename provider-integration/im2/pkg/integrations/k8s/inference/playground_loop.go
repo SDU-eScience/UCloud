@@ -2,8 +2,10 @@ package inference
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +19,7 @@ const (
 	playgroundDoomLoopThreshold   = 3
 	playgroundWebFetchMaxParallel = 3
 	playgroundReadOnlyMaxParallel = 8
-	playgroundKeepRecentToolCount = 6
+	playgroundToolOutputMaxTokens = 16 * 1024
 )
 
 type playgroundDoomLoopState struct {
@@ -108,7 +110,7 @@ func (app *InferencePlaygroundApp) playgroundWaitForJobReady(ctx context.Context
 	return nil, "timed out waiting for workbench job to start"
 }
 
-func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playgroundTurn, baseReq InferenceChatRequest, attachments []playgroundChatAttachment) {
+func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playgroundTurn, baseReq InferenceChatRequest, history *playgroundTurnHistory, attachments []playgroundChatAttachment) {
 	threadId := turn.ThreadId
 	assistantIdx := turn.AssistantIndex
 	modelId := baseReq.Model
@@ -119,6 +121,8 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 	var firstTokenAt int64
 	var fullContent strings.Builder
 	var fullReasoning strings.Builder
+	var completedContext *playgroundModelContext
+	var promptCache playgroundPromptCacheStatus
 
 	finishTurn := func(errText string) {
 		finishedAt := time.Now().UnixMilli()
@@ -130,9 +134,16 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 		if errText != "" && strings.TrimSpace(finalContent) == "" {
 			finalContent = errText
 		}
-		app.finishThreadAssistant(threadId, assistantIdx, finalContent, fullReasoning.String(), modelId, startedAt, firstTokenAt, finishedAt, totalUsage.Output, genMs)
+		app.finishThreadAssistant(threadId, assistantIdx, finalContent, fullReasoning.String(), modelId, startedAt, firstTokenAt, finishedAt, totalUsage.Output, genMs, &promptCache)
 		app.mu.Lock()
+		if errText != "" && strings.TrimSpace(fullContent.String()) != "" {
+			app.hubBroadcastNoticeLocked(threadId, 1, errText)
+		}
 		if thread, ok := app.threadByIdLocked(threadId); ok {
+			if history != nil && completedContext != nil && errText == "" && ctx.Err() == nil &&
+				len(thread.Messages) == assistantIdx+1 && len(thread.Compactions) == history.CompactionCount {
+				thread.ModelContext = completedContext
+			}
 			if ctx.Err() != nil {
 				thread.RunState = playgroundRunStateInterrupted
 			} else {
@@ -154,29 +165,100 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 	seenNested := map[string]bool{}
 	var doom playgroundDoomLoopState
 	compactionsThisTurn := 0
+	overflowRetried := false
 	contextWindow := app.playgroundModelContextWindow(modelId)
-	compactionThreshold := playgroundCompactionThreshold(contextWindow, playgroundCompactionMaxOutputTokens)
+	completionReserve := req.MaxCompletionTokens.GetOrDefault(playgroundDefaultCompletionTokens)
+	compactionThreshold := playgroundCompactionThreshold(contextWindow, completionReserve)
+	var initScript playgroundTurnInitScript
 
-	checkWorkspace := func() (*playgroundWorkspaceContext, *orcapi.Job) {
-		wsCtx, job := app.buildWorkspaceContext(threadId)
-		if wsCtx == nil || job == nil {
-			return nil, nil
+	checkWorkspace := func(wait bool) *playgroundWorkspaceContext {
+		wsCtx, job := app.buildWorkspaceContext(threadId, &initScript)
+		if job == nil {
+			return nil
 		}
 		if job.Status.State != orcapi.JobStateRunning {
+			if !wait {
+				return nil
+			}
 			startedJob, errMsg := app.playgroundWaitForJobReady(ctx, threadId, assistantIdx, modelId, startedAt, job.Id)
 			if errMsg != "" || startedJob == nil {
-				return nil, nil
+				return nil
 			}
-			wsCtx, job = app.buildWorkspaceContext(threadId)
+			wsCtx, job = app.buildWorkspaceContext(threadId, &initScript)
 		}
-		if wsCtx != nil && job != nil && len(attachments) > 0 {
+		if wsCtx == nil || job == nil || job.Status.State != orcapi.JobStateRunning {
+			return nil
+		}
+		if len(attachments) > 0 {
 			app.playgroundCopyAttachmentsToWorkspaceJob(job, wsCtx.FolderPath, threadId, attachments)
 			attachments = nil
 		}
-		return wsCtx, job
+		return wsCtx
 	}
 
-	wsCtx, _ := checkWorkspace()
+	wsCtx := checkWorkspace(true)
+	environment, customizationFolder := app.playgroundTurnEnvironment(threadId, wsCtx, &initScript, nil)
+	promptOpts := app.playgroundSystemPromptOptions(threadId, modelId)
+	req.Tools = app.playgroundToolCatalog(promptOpts)
+	req.ToolChoice = nil
+	if len(req.Tools) > 0 {
+		req.ToolChoice = "auto"
+	}
+	for _, tool := range req.Tools {
+		promptOpts.AvailableTools = append(promptOpts.AvailableTools, tool.Function.Name)
+	}
+	customizations := playgroundResolveInstructionsAndSkills(app.Owner, customizationFolder, "")
+	hasSkills := len(customizations.Skills) > 0
+	hasInstructions := len(customizations.Instructions) > 0
+	customizationSection := playgroundCustomizationSection(customizations, promptOpts.DisableTools)
+	system := playgroundBuildSystemPrompt(promptOpts)
+	model, _ := InferenceCatalogModelByName(modelId)
+	fingerprint := playgroundPrefixFingerprint(req, system, model)
+	workspaceScope := playgroundModelWorkspaceScope(environment)
+	mountedFolders := playgroundModelMountedFolders(environment)
+	saved := playgroundReusableModelContext(history, assistantIdx, fingerprint, workspaceScope, mountedFolders)
+	promptCache.ResetReasons = playgroundPromptCacheResetReasons(history, fingerprint, workspaceScope, mountedFolders, assistantIdx)
+	var previousCacheUsage *playgroundPromptCacheUsage
+	if saved != nil && saved.MessageCount == assistantIdx-1 && len(promptCache.ResetReasons) == 0 {
+		if previous := history.PreviousMessage.PromptCache; previous != nil && previous.PrefixFingerprint == fingerprint {
+			previousCacheUsage = previous.Usage
+		}
+	}
+	prefix, input := app.playgroundModelTurnInput(req, turn, history, model, saved)
+	req.Messages = make([]InferenceChatMessage, 0, 1+len(prefix)+len(input))
+	req.Messages = append(req.Messages, InferenceChatMessage{Role: "system", Content: inferenceChatTextContent(system)})
+	req.Messages = append(req.Messages, prefix...)
+	toolTokens := 0
+	if len(req.Tools) > 0 {
+		encoded, _ := json.Marshal(req.Tools)
+		toolTokens = playgroundCompactionEstimateTextTokens(string(encoded))
+	}
+	dateSection := fmt.Sprintf("Current date is: %s\n", time.Now().Format("Mon January _2 2006"))
+	var previousEnvironment []string
+	var currentEnvironment []string
+	environmentMessages := map[int]bool{}
+	if saved != nil {
+		previousEnvironment = saved.Environment
+		for _, index := range saved.EnvironmentIndices {
+			environmentMessages[index+1] = true
+		}
+	}
+	appendEnvironment := func(full bool) {
+		var changed []string
+		for i, section := range currentEnvironment {
+			if full || i >= len(previousEnvironment) || section != previousEnvironment[i] {
+				changed = append(changed, section)
+			}
+		}
+		if len(changed) > 0 {
+			environmentMessages[len(req.Messages)] = true
+			req.Messages = append(req.Messages, InferenceChatMessage{
+				Role:    "user",
+				Content: inferenceChatTextContent("[Current environment]\n\n" + strings.TrimSpace(strings.Join(changed, "\n"))),
+			})
+		}
+		previousEnvironment = currentEnvironment
+	}
 
 	if wsCtx != nil && len(turn.PreloadedSkills) > 0 {
 		for i := range turn.PreloadedSkills {
@@ -192,16 +274,22 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 		if compactionsThisTurn >= playgroundCompactionMaxPerTurn {
 			return false
 		}
+		messages := make([]InferenceChatMessage, 0, len(req.Messages)-len(environmentMessages))
+		for i, message := range req.Messages {
+			if !environmentMessages[i] {
+				messages = append(messages, message)
+			}
+		}
 		startIdx := 0
-		if len(req.Messages) > 0 && req.Messages[0].Role == "system" {
+		if len(messages) > 0 && messages[0].Role == "system" {
 			startIdx = 1
 		}
-		prevSummary, bodyStart := playgroundCompactionExtractPreviousSummary(req.Messages, startIdx)
+		prevSummary, bodyStart := playgroundCompactionExtractPreviousSummary(messages, startIdx)
 		keepRecent := playgroundCompactionKeepRecentTokens(contextWindow)
 		if trigger == "overflow" {
 			keepRecent = keepRecent / 2
 		}
-		cutIdx := playgroundCompactionFindCutIndex(req.Messages, bodyStart, keepRecent)
+		cutIdx := playgroundCompactionFindCutIndex(messages, bodyStart, keepRecent)
 		if cutIdx <= bodyStart {
 			return false
 		}
@@ -209,7 +297,7 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 		app.mu.Lock()
 		app.playgroundSetCompactingLocked(threadId, true, "Compacting conversation context...")
 		app.mu.Unlock()
-		summary, usage, err := app.playgroundRunCompactionLLM(ctx, modelId, contextWindow, prevSummary, req.Messages[bodyStart:cutIdx], "")
+		summary, usage, err := app.playgroundRunCompactionLLM(ctx, modelId, contextWindow, prevSummary, messages[bodyStart:cutIdx], "")
 		app.mu.Lock()
 		app.playgroundSetCompactingLocked(threadId, false, "")
 		app.mu.Unlock()
@@ -217,16 +305,22 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 			return false
 		}
 		nextRole := ""
-		if cutIdx < len(req.Messages) {
-			nextRole = req.Messages[cutIdx].Role
+		if cutIdx < len(messages) {
+			nextRole = messages[cutIdx].Role
 		}
 		cont := playgroundCompactionContinuationMessages(summary, nextRole)
-		nextMsgs := make([]InferenceChatMessage, 0, startIdx+len(cont)+len(req.Messages)-cutIdx)
-		nextMsgs = append(nextMsgs, req.Messages[:startIdx]...)
+		nextMsgs := make([]InferenceChatMessage, 0, startIdx+len(cont)+len(messages)-cutIdx)
+		nextMsgs = append(nextMsgs, messages[:startIdx]...)
 		nextMsgs = append(nextMsgs, cont...)
-		nextMsgs = append(nextMsgs, req.Messages[cutIdx:]...)
+		nextMsgs = append(nextMsgs, messages[cutIdx:]...)
 		req.Messages = nextMsgs
+		clear(environmentMessages)
+		appendEnvironment(true)
 		compactionsThisTurn++
+		previousCacheUsage = nil
+		if !slices.Contains(promptCache.ResetReasons, "compaction") {
+			promptCache.ResetReasons = append(promptCache.ResetReasons, "compaction")
+		}
 
 		tokensAfter := int64(playgroundCompactionEstimateMessageTokens(req.Messages))
 		rec := playgroundCompactionRecord{
@@ -246,6 +340,8 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 	}
 
 	turnCtx := context.WithValue(ctx, playgroundTurnKey{}, turn)
+	firstRequest := true
+	waitForWorkspace := false
 
 	for {
 		if ctx.Err() != nil {
@@ -253,62 +349,69 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 			return
 		}
 
-		if wsCtx != nil {
-			if fresh, _ := app.buildWorkspaceContext(threadId); fresh != nil {
-				wsCtx = fresh
+		if !firstRequest {
+			wsCtx = checkWorkspace(waitForWorkspace)
+			waitForWorkspace = false
+			var folder string
+			environment, folder = app.playgroundTurnEnvironment(threadId, wsCtx, &initScript, environment.WorkbenchStatus)
+			scope := playgroundModelWorkspaceScope(environment)
+			if workspaceScope != "" && scope != workspaceScope {
+				finishTurn("Error: the attached workbench changed during the turn")
+				return
+			}
+			workspaceScope = scope
+			folders := playgroundModelMountedFolders(environment)
+			if playgroundModelContextLostMount(mountedFolders, folders) {
+				finishTurn("Error: a mounted folder became unavailable during the turn")
+				return
+			}
+			mountedFolders = folders
+			if folder != customizationFolder {
+				customizationFolder = folder
+				current := playgroundResolveInstructionsAndSkills(app.Owner, customizationFolder, "")
+				hasSkills = len(current.Skills) > 0
+				hasInstructions = len(current.Instructions) > 0
+				customizationSection = playgroundCustomizationSection(current, promptOpts.DisableTools)
 			}
 		}
-
-		hasSkills := false
-		if wsCtx != nil {
-			hasSkills = len(wsCtx.Skills) > 0
-		} else {
-			app.mu.Lock()
-			wbFolder := ""
-			if t, ok := app.threadByIdLocked(threadId); ok {
-				wbFolder = t.WorkspaceFolder
+		available := map[string]bool{}
+		for _, name := range promptOpts.AvailableTools {
+			if playgroundToolAvailable(name, environment, hasSkills) {
+				available[name] = true
+				environment.AvailableTools = append(environment.AvailableTools, name)
 			}
-			owner := app.Owner
-			app.mu.Unlock()
-			hasSkills = len(playgroundResolveInstructionsAndSkills(owner, wbFolder, "").Skills) > 0
 		}
-
-		tools := app.playgroundToolsForRun(threadId, wsCtx, hasSkills)
-		if model, ok := app.modelByName(modelId); ok && model.ChatSettings.DisableTools {
-			tools = nil
+		currentEnvironment = nil
+		if len(req.Tools) > 0 {
+			currentEnvironment = []string{dateSection}
+			currentEnvironment = append(currentEnvironment, playgroundPromptEnvironmentSections(environment)...)
+			currentEnvironment = append(currentEnvironment, customizationSection)
+		} else if hasInstructions || len(previousEnvironment) > 0 {
+			currentEnvironment = []string{customizationSection}
 		}
-		sysPrompt := app.buildSystemPromptForThread(threadId, modelId, wsCtx, tools)
-		if len(req.Messages) > 0 && req.Messages[0].Role == "system" {
-			req.Messages[0] = InferenceChatMessage{Role: "system", Content: inferenceChatTextContent(sysPrompt)}
-		} else {
-			req.Messages = append([]InferenceChatMessage{{Role: "system", Content: inferenceChatTextContent(sysPrompt)}}, req.Messages...)
+		appendEnvironment(false)
+		if firstRequest {
+			req.Messages = append(req.Messages, input...)
+			firstRequest = false
 		}
-		req.Tools = tools
-		if len(tools) > 0 {
-			req.ToolChoice = "auto"
-		} else {
-			req.ToolChoice = nil
-		}
-
-		playgroundPruneToolHistory(req.Messages, playgroundKeepRecentToolCount)
-		if compactionThreshold > 0 && playgroundCompactionEstimateMessageTokens(req.Messages) >= compactionThreshold {
+		if compactionThreshold > 0 && playgroundCompactionEstimateMessageTokens(req.Messages)+toolTokens >= compactionThreshold {
 			runIntraTurnCompaction("auto")
 		}
 
-		chunks, httpErr := InferenceChatStreaming(inferenceAuditSource(turnCtx, "playground"), app.walletOwner(), app.tokenUsername(), req)
+		var streamStatus inferenceChatStreamStatus
+		chunks, httpErr := inferenceChatStreaming(inferenceAuditSource(turnCtx, "playground"), app.walletOwner(), app.tokenUsername(), req, &streamStatus)
 		if httpErr != nil {
-			if playgroundCompactionIsOverflowError(errors.New(httpErr.Why)) && runIntraTurnCompaction("overflow") {
-				continue
-			}
 			finishTurn("Error: " + httpErr.Why)
 			return
 		}
+		promptCache.PrefixFingerprint = fingerprint
 
 		pub := playgroundStartStreamingPublisher(app, threadId, assistantIdx, modelId, startedAt)
 		var iterContent strings.Builder
 		var iterReasoning strings.Builder
 		var iterUsage InferenceChatUsage
 		var toolCalls []*playgroundStreamingToolCall
+		finishReason := ""
 
 		for chunk := range chunks {
 			if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
@@ -318,7 +421,11 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 			if len(chunk.Choices) == 0 {
 				continue
 			}
-			delta := chunk.Choices[0].Delta
+			choice := chunk.Choices[0]
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
+			}
+			delta := choice.Delta
 			if delta.Reasoning != "" {
 				if firstTokenAt == 0 {
 					firstTokenAt = time.Now().UnixMilli()
@@ -359,6 +466,13 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 			}
 		}
 		pub.stop()
+		if streamStatus.Error == nil {
+			playgroundRecordPromptCacheUsage(&promptCache, previousCacheUsage, iterUsage)
+			previousCacheUsage = promptCache.Usage
+		} else {
+			promptCache.Usage = nil
+			previousCacheUsage = nil
+		}
 
 		app.mu.Lock()
 		if t, ok := app.threadByIdLocked(threadId); ok {
@@ -368,6 +482,21 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 			app.hubBroadcastUsageLocked(threadId, totalUsage, lastUsage)
 		}
 		app.mu.Unlock()
+
+		if ctx.Err() != nil {
+			finishTurn("")
+			return
+		}
+		if streamError := streamStatus.Error; streamError != nil {
+			if ctx.Err() == nil && !overflowRetried && iterContent.Len() == 0 && iterReasoning.Len() == 0 && len(toolCalls) == 0 &&
+				(streamError.StatusCode == http.StatusRequestEntityTooLarge || inferenceChatIsContextOverflow(streamError.Why)) && runIntraTurnCompaction("overflow") {
+				overflowRetried = true
+				continue
+			}
+			finishTurn("Error: " + streamError.Why)
+			return
+		}
+		overflowRetried = false
 
 		var completedCalls []InferenceChatToolCall
 		for i, tc := range toolCalls {
@@ -393,7 +522,44 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 		}
 
 		if len(completedCalls) == 0 {
+			if history != nil && fingerprint != "" && (streamStatus.Done || finishReason == "stop" || finishReason == "length") {
+				finalMessage := InferenceChatMessage{Role: "assistant", Content: inferenceChatTextContent(iterContent.String())}
+				if iterReasoning.Len() > 0 {
+					finalMessage.Reasoning = inferenceChatTextContent(iterReasoning.String())
+				}
+				messages := append(req.Messages[1:], finalMessage)
+				indices := make([]int, 0, len(environmentMessages))
+				for index := range environmentMessages {
+					indices = append(indices, index-1)
+				}
+				slices.Sort(indices)
+				candidate := &playgroundModelContext{
+					PrefixFingerprint:  fingerprint,
+					WorkspaceScope:     workspaceScope,
+					MountedFolders:     mountedFolders,
+					MessageCount:       assistantIdx + 1,
+					CompactionCount:    history.CompactionCount,
+					Messages:           messages,
+					Environment:        currentEnvironment,
+					EnvironmentIndices: indices,
+				}
+				if len(playgroundEncodeModelContext(candidate)) > 0 {
+					completedContext = candidate
+				}
+			}
 			finishTurn("")
+			return
+		}
+
+		switch finishReason {
+		case "tool_calls", "function_call", "stop":
+		case "":
+			if !streamStatus.Done {
+				finishTurn("Error: inference stream ended before returning a complete tool call")
+				return
+			}
+		default:
+			finishTurn("Error: inference stopped before completing its tool calls")
 			return
 		}
 
@@ -415,12 +581,17 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 		}
 		req.Messages = append(req.Messages, assistantMsg)
 
-		results := app.playgroundExecuteToolBatch(turnCtx, turn, wsCtx, completedCalls, seenNested)
+		resultTokens := playgroundToolOutputMaxTokens
+		if usable := playgroundCompactionUsableWindow(contextWindow, completionReserve); usable > 0 {
+			remaining := usable - playgroundCompactionEstimateMessageTokens(req.Messages) - toolTokens
+			resultTokens = min(resultTokens, max(512, remaining/len(completedCalls)))
+		}
+		batchCtx := context.WithValue(turnCtx, playgroundToolOutputBudgetKey{}, resultTokens)
+		results := app.playgroundExecuteToolBatch(batchCtx, turn, environment, completedCalls, seenNested, available)
 
-		handoff := false
 		var nestedMsgs []string
-		for _, res := range results {
-			req.Messages = append(req.Messages, res.Message)
+		for i, res := range results {
+			req.Messages = append(req.Messages, playgroundToolModelMessage(completedCalls[i], res.Message, resultTokens))
 			for _, p := range res.Parts {
 				app.appendThreadAssistantPart(threadId, assistantIdx, p, modelId, startedAt)
 			}
@@ -428,7 +599,7 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 				nestedMsgs = append(nestedMsgs, fmt.Sprintf("Instructions from %s:\n%s", n.Label, n.Content))
 			}
 			if res.HandoffToWorkspace {
-				handoff = true
+				waitForWorkspace = true
 			}
 		}
 		if len(nestedMsgs) > 0 {
@@ -437,31 +608,44 @@ func (app *InferencePlaygroundApp) runAgentLoop(ctx context.Context, turn *playg
 				Content: inferenceChatTextContent("[Directory instructions loaded]\n\n" + strings.Join(nestedMsgs, "\n\n")),
 			})
 		}
-		if handoff {
-			wsCtx, _ = checkWorkspace()
-		}
 	}
 }
 
 func (app *InferencePlaygroundApp) playgroundExecuteToolBatch(
 	ctx context.Context,
 	turn *playgroundTurn,
-	wsCtx *playgroundWorkspaceContext,
+	environment playgroundPromptEnvironment,
 	calls []InferenceChatToolCall,
 	seenNested map[string]bool,
+	available map[string]bool,
 ) []playgroundToolResult {
 	results := make([]playgroundToolResult, len(calls))
 	allParallel := len(calls) > 1
 	for _, c := range calls {
-		if !playgroundIsParallelSafeTool(c.Function.Name) {
+		if !available[strings.TrimSpace(c.Function.Name)] || !playgroundIsParallelSafeTool(c.Function.Name) {
 			allParallel = false
 			break
 		}
 	}
 
+	execute := func(call InferenceChatToolCall, seen map[string]bool) playgroundToolResult {
+		name := strings.TrimSpace(call.Function.Name)
+		if !available[name] {
+			return playgroundToolFail(call.Id, "tool is unavailable in the current environment")
+		}
+		var arguments map[string]json.RawMessage
+		if playgroundToolDecodeArgs(call, &arguments) != "" || arguments == nil {
+			return playgroundToolFail(call.Id, "tool arguments must be a complete JSON object")
+		}
+		wsCtx, errMsg := app.playgroundToolDispatchWorkspace(turn.ThreadId, name, environment)
+		if errMsg != "" {
+			return playgroundToolFail(call.Id, errMsg)
+		}
+		return app.playgroundExecuteTool(ctx, turn, wsCtx, call, seen)
+	}
 	runOne := func(idx int, call InferenceChatToolCall) {
 		app.appendThreadAssistantPart(turn.ThreadId, turn.AssistantIndex, playgroundToolChatPart(call, "running", ""), turn.ChatModel, turn.StartedAt)
-		res := app.playgroundExecuteTool(ctx, turn, wsCtx, call, seenNested)
+		res := execute(call, seenNested)
 		app.appendThreadAssistantPart(turn.ThreadId, turn.AssistantIndex, playgroundToolChatPart(call, playgroundToolStatus(res), playgroundToolPartBody(call, res)), turn.ChatModel, turn.StartedAt)
 		results[idx] = res
 	}
@@ -500,7 +684,7 @@ func (app *InferencePlaygroundApp) playgroundExecuteToolBatch(
 				localSeen[k] = true
 			}
 			mu.Unlock()
-			res := app.playgroundExecuteTool(ctx, turn, wsCtx, c, localSeen)
+			res := execute(c, localSeen)
 			mu.Lock()
 			for k := range localSeen {
 				seenNested[k] = true

@@ -524,7 +524,26 @@ func playgroundJobFailureLog(job *orcapi.Job) (string, string) {
 	return "", ""
 }
 
-func (app *InferencePlaygroundApp) buildWorkspaceContext(threadId string) (*playgroundWorkspaceContext, *orcapi.Job) {
+type playgroundTurnInitScript struct {
+	workbenchId string
+	path        string
+	updatedAt   int64
+	content     string
+}
+
+func playgroundReadTurnInitScript(cache *playgroundTurnInitScript, owner orcapi.ResourceOwner, workbench playgroundWorkbench) string {
+	if cache.workbenchId != workbench.Id || cache.path != workbench.InitScriptPath || cache.updatedAt != workbench.UpdatedAt {
+		*cache = playgroundTurnInitScript{
+			workbenchId: workbench.Id,
+			path:        workbench.InitScriptPath,
+			updatedAt:   workbench.UpdatedAt,
+			content:     inferencePlaygroundWorkbenchReadInitScriptFor(owner, workbench),
+		}
+	}
+	return cache.content
+}
+
+func (app *InferencePlaygroundApp) buildWorkspaceContext(threadId string, initScript *playgroundTurnInitScript) (*playgroundWorkspaceContext, *orcapi.Job) {
 	app.mu.Lock()
 	thread, ok := app.threadByIdLocked(threadId)
 	if !ok {
@@ -569,6 +588,9 @@ func (app *InferencePlaygroundApp) buildWorkspaceContext(threadId string) (*play
 	job, errMsg := playgroundValidateWorkspaceJob(owner, jobId)
 	if errMsg != "" || job == nil {
 		return nil, nil
+	}
+	if job.Status.State != orcapi.JobStateRunning {
+		return nil, job
 	}
 	ctx := &playgroundWorkspaceContext{
 		JobId:              job.Id,
@@ -632,8 +654,7 @@ func (app *InferencePlaygroundApp) buildWorkspaceContext(threadId string) (*play
 			ctx.FolderPath = wbCopy.FolderPath
 		}
 		ctx.InitScriptPath = wbCopy.InitScriptPath
-		ctx.InitScript = inferencePlaygroundWorkbenchReadInitScriptFor(owner, *wbCopy)
-		ctx.InitScriptCacheEnabled = shared.ServiceConfig.Registry.Enabled
+		ctx.InitScript = playgroundReadTurnInitScript(initScript, owner, *wbCopy)
 		if playgroundJobHasInitScript(job) {
 			ctx.InitScriptApplied = true
 		} else if strings.TrimSpace(ctx.InitScript) != "" {
@@ -652,9 +673,6 @@ func (app *InferencePlaygroundApp) buildWorkspaceContext(threadId string) (*play
 			}
 		}
 	}
-	resolved := playgroundResolveInstructionsAndSkills(owner, ctx.FolderPath, ctx.WorkDir)
-	ctx.Instructions = resolved.Instructions
-	ctx.Skills = playgroundSkillSummaries(resolved.Skills)
 	return ctx, job
 }
 

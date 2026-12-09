@@ -102,13 +102,10 @@ type playgroundWorkspaceContext struct {
 	InitScriptPath          string                         `json:"initScriptPath,omitempty"`
 	InitScriptPending       bool                           `json:"initScriptPending,omitempty"`
 	InitScriptApplied       bool                           `json:"initScriptApplied,omitempty"`
-	InitScriptCacheEnabled  bool                           `json:"initScriptCacheEnabled,omitempty"`
 	InitScript              string                         `json:"initScript,omitempty"`
 	InternetAccess          string                         `json:"internetAccess,omitempty"`
 	InternetAccessRequested bool                           `json:"internetAccessRequested,omitempty"`
 	AllowExposePorts        bool                           `json:"allowExposePorts,omitempty"`
-	Instructions            []playgroundInstructionEntry   `json:"instructions,omitempty"`
-	Skills                  []playgroundSkillSummary       `json:"skills,omitempty"`
 }
 
 type playgroundQuestionOption struct {
@@ -220,6 +217,7 @@ type playgroundPersistedThread struct {
 	RunState        string                        `json:"runState,omitempty"`
 	PendingApproval *playgroundPendingApproval    `json:"pendingApproval,omitempty"`
 	Compactions     []playgroundCompactionRecord  `json:"compactions,omitempty"`
+	ModelContext    json.RawMessage               `json:"modelContext,omitempty"`
 	ParentThreadId  string                        `json:"parentThreadId,omitempty"`
 	SubagentMode    string                        `json:"subagentMode,omitempty"`
 	SubagentStatus  string                        `json:"subagentStatus,omitempty"`
@@ -228,22 +226,23 @@ type playgroundPersistedThread struct {
 }
 
 type playgroundPersistedMessage struct {
-	Role                string                      `json:"role"`
-	Content             string                      `json:"content"`
-	Synthetic           bool                        `json:"synthetic,omitempty"`
-	Reasoning           string                      `json:"reasoning,omitempty"`
-	Parts               []playgroundChatMessagePart `json:"parts,omitempty"`
-	GeneratedAt         string                      `json:"generatedAt,omitempty"`
-	ModelName           string                      `json:"modelName,omitempty"`
-	StartedAt           string                      `json:"startedAt,omitempty"`
-	FirstTokenAt        string                      `json:"firstTokenAt,omitempty"`
-	FinishedAt          string                      `json:"finishedAt,omitempty"`
-	OutputTokens        int64                       `json:"outputTokens,omitempty"`
-	GenerationMs        int64                       `json:"generationMs,omitempty"`
-	ImageReference      string                      `json:"imageReference,omitempty"`
-	DirectImage         bool                        `json:"directImage,omitempty"`
-	AudioReference      string                      `json:"audioReference,omitempty"`
-	DirectTranscription bool                        `json:"directTranscription,omitempty"`
+	Role                string                       `json:"role"`
+	Content             string                       `json:"content"`
+	Synthetic           bool                         `json:"synthetic,omitempty"`
+	Reasoning           string                       `json:"reasoning,omitempty"`
+	Parts               []playgroundChatMessagePart  `json:"parts,omitempty"`
+	GeneratedAt         string                       `json:"generatedAt,omitempty"`
+	ModelName           string                       `json:"modelName,omitempty"`
+	StartedAt           string                       `json:"startedAt,omitempty"`
+	FirstTokenAt        string                       `json:"firstTokenAt,omitempty"`
+	FinishedAt          string                       `json:"finishedAt,omitempty"`
+	OutputTokens        int64                        `json:"outputTokens,omitempty"`
+	GenerationMs        int64                        `json:"generationMs,omitempty"`
+	PromptCache         *playgroundPromptCacheStatus `json:"promptCache,omitempty"`
+	ImageReference      string                       `json:"imageReference,omitempty"`
+	DirectImage         bool                         `json:"directImage,omitempty"`
+	AudioReference      string                       `json:"audioReference,omitempty"`
+	DirectTranscription bool                         `json:"directTranscription,omitempty"`
 }
 
 type playgroundPersistedWorkbench struct {
@@ -494,6 +493,7 @@ func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedT
 			FinishedAt:          playgroundFormatTime(msg.FinishedAt),
 			OutputTokens:        msg.OutputTokens,
 			GenerationMs:        msg.GenerationMs,
+			PromptCache:         msg.PromptCache,
 			ImageReference:      msg.ImageReference,
 			DirectImage:         msg.DirectImage,
 			AudioReference:      msg.AudioReference,
@@ -523,6 +523,7 @@ func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedT
 		RunState:        thread.RunState,
 		PendingApproval: pendingPtr,
 		Compactions:     thread.Compactions,
+		ModelContext:    playgroundEncodeModelContext(thread.ModelContext),
 		ParentThreadId:  thread.ParentThreadId,
 		SubagentMode:    thread.SubagentMode,
 		SubagentStatus:  thread.SubagentStatus,
@@ -571,6 +572,7 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 			FinishedAt:          finishedAt,
 			OutputTokens:        msg.OutputTokens,
 			GenerationMs:        msg.GenerationMs,
+			PromptCache:         msg.PromptCache,
 			ImageReference:      msg.ImageReference,
 			DirectImage:         msg.DirectImage,
 			AudioReference:      msg.AudioReference,
@@ -592,6 +594,10 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 	if persisted.PendingApproval != nil && persisted.PendingApproval.Active {
 		pending = *persisted.PendingApproval
 	}
+	modelContext := playgroundDecodeModelContext(persisted.ModelContext)
+	if modelContext != nil && (modelContext.MessageCount > len(messages) || modelContext.CompactionCount != len(persisted.Compactions)) {
+		modelContext = nil
+	}
 	return playgroundChatThread{
 		Id:              id,
 		Title:           title,
@@ -609,12 +615,29 @@ func playgroundThreadFromPersisted(persisted playgroundPersistedThread) (playgro
 		RunState:        persisted.RunState,
 		PendingApproval: pending,
 		Compactions:     persisted.Compactions,
+		ModelContext:    modelContext,
 		ParentThreadId:  persisted.ParentThreadId,
 		SubagentMode:    persisted.SubagentMode,
 		SubagentStatus:  persisted.SubagentStatus,
 		StartedAt:       startedAt,
 		FinishedAt:      finishedAt,
 	}, true
+}
+
+func playgroundWriteThreadJSON(path string, thread playgroundChatThread) *util.HttpError {
+	record := playgroundThreadPersisted(thread)
+	if len(record.ModelContext) == 0 {
+		return playgroundWriteJSONAtomic(path, record, playgroundThreadMaxJSONSize)
+	}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return util.ServerHttpError("Could not encode record")
+	}
+	if len(data)+1 > playgroundThreadMaxJSONSize {
+		record.ModelContext = nil
+		return playgroundWriteJSONAtomic(path, record, playgroundThreadMaxJSONSize)
+	}
+	return filesystem.WriteFileAtomic(path, append(data, '\n'), 0o660)
 }
 
 func playgroundPersistedLastQueryFallback(usage InferencePlaygroundTokenUsage, messages []playgroundChatMessage) InferencePlaygroundTokenUsage {
@@ -746,7 +769,7 @@ func inferencePlaygroundThreadsFlush(owner string, project util.Option[string], 
 		if targetPath == "" {
 			targetPath = playgroundThreadPath(root, thread.CreatedAt, thread.Id)
 		}
-		if writeErr := playgroundWriteJSONAtomic(targetPath, playgroundThreadPersisted(thread), playgroundThreadMaxJSONSize); writeErr != nil {
+		if writeErr := playgroundWriteThreadJSON(targetPath, thread); writeErr != nil {
 			if firstErr == nil {
 				firstErr = writeErr
 			}
@@ -786,7 +809,7 @@ func inferencePlaygroundThreadWriteSingle(owner string, project util.Option[stri
 			targetPath = playgroundThreadPath(root, thread.CreatedAt, thread.Id)
 		}
 	}
-	if writeErr := playgroundWriteJSONAtomic(targetPath, playgroundThreadPersisted(thread), playgroundThreadMaxJSONSize); writeErr != nil {
+	if writeErr := playgroundWriteThreadJSON(targetPath, thread); writeErr != nil {
 		return "", writeErr
 	}
 	return targetPath, nil
@@ -844,7 +867,7 @@ func inferencePlaygroundSubagentWriteSingle(owner string, project util.Option[st
 	if targetPath == "" {
 		targetPath = filepath.Join(dir, sub.Id+".json")
 	}
-	if writeErr := playgroundWriteJSONAtomic(targetPath, playgroundThreadPersisted(sub), playgroundThreadMaxJSONSize); writeErr != nil {
+	if writeErr := playgroundWriteThreadJSON(targetPath, sub); writeErr != nil {
 		return "", writeErr
 	}
 	return targetPath, nil

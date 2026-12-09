@@ -56,6 +56,7 @@ import {
     PlaygroundCompactionRecord,
     PlaygroundMessagePart,
     PlaygroundPendingApproval,
+    PlaygroundPromptCache,
     PlaygroundSendAttachment,
 } from "./PlaygroundProtocol";
 import {PlaygroundSettingsModal} from "./PlaygroundSettingsModal";
@@ -98,6 +99,7 @@ type ChatMessageViewModel = {
     firstTokenAt: number;
     finishedAt: number;
     generationMs: number;
+    promptCache?: PlaygroundPromptCache;
     outputTokens: number;
     messageIndex: number;
     hidden: boolean;
@@ -1036,10 +1038,45 @@ const ChatMessageNode = React.memo(function ChatMessageNode({message, modelOptio
                     </Tooltip>
                 )}
                 {!message.directImage && !message.directTranscription ? <span>{formatTokensPerSecond(message.outputTokens, message.generationMs)}</span> : null}
+                {message.promptCache ? <PromptCacheStatus cache={message.promptCache}/> : null}
             </Flex>
         )}
     </Flex>;
 });
+
+const promptCacheResetLabels: Record<string, string> = {
+    prefixChanged: "The model, system prompt, tool definitions, or request settings changed.",
+    compaction: "Compaction replaced part of the conversation history.",
+    workspaceChanged: "The workbench or its mounted folders changed.",
+};
+
+function PromptCacheStatus({cache}: {cache: PlaygroundPromptCache}): React.ReactNode {
+    const resetReasons = cache.resetReasons ?? [];
+    const reset = resetReasons.length > 0;
+    const highlight = reset || cache.drop !== undefined;
+    const percentage = cache.usage && cache.usage.input > 0
+        ? `${Math.round(cache.usage.cached / cache.usage.input * 100)}%`
+        : "";
+    if (!highlight && !percentage) return null;
+
+    const label = reset && cache.drop ? "Cache reset + drop" : reset ? "Cache reset" : cache.drop ? "Cache dropped" : "Cache";
+    return <Tooltip tooltipContentWidth={280} trigger={
+        <span tabIndex={0} style={highlight ? {
+            background: "var(--warningLight)",
+            color: "var(--warningContrast)",
+            borderRadius: 6,
+            padding: "2px 6px",
+        } : undefined}>
+            {label}{percentage ? `${highlight ? " · " : " "}${percentage}` : ""}
+        </span>
+    }>
+        <Flex flexDirection="column" gap="4px">
+            {cache.usage ? <span>Last model call: {formatNumber(cache.usage.cached)} of {formatNumber(cache.usage.input)} input tokens read from cache.</span> : null}
+            {resetReasons.map(reason => <span key={reason}>{promptCacheResetLabels[reason] ?? "Playground rebuilt the request prefix."}</span>)}
+            {cache.drop ? <span>Cached tokens fell from {formatNumber(cache.drop.before)} to {formatNumber(cache.drop.after)} on an append-only request. This can happen when the cache expires, is evicted, or the request goes to a different backend.</span> : null}
+        </Flex>
+    </Tooltip>;
+}
 
 function SubagentComposerNotice({parentTitle, onBack, onInterrupt}: {
     parentTitle: string;
@@ -1761,6 +1798,7 @@ function buildChatMessageViewModels(messages: PlaygroundChatMessage[], currentTh
             firstTokenAt: item.firstTokenAt,
             finishedAt: item.finishedAt,
             generationMs: item.generationMs,
+            promptCache: item.promptCache,
             outputTokens: item.outputTokens,
             messageIndex,
             hidden,

@@ -96,6 +96,7 @@ type playgroundChatMessage struct {
 	FinishedAt          int64
 	OutputTokens        int64
 	GenerationMs        int64
+	PromptCache         *playgroundPromptCacheStatus
 	MessageIndex        int64
 	ImageReference      string
 	DirectImage         bool
@@ -160,6 +161,7 @@ type playgroundChatThread struct {
 	RunState        string
 	PendingApproval playgroundPendingApproval
 	Compactions     []playgroundCompactionRecord
+	ModelContext    *playgroundModelContext
 	ParentThreadId  string
 	SubagentMode    string
 	SubagentStatus  string
@@ -316,7 +318,12 @@ func (app *InferencePlaygroundApp) flushDirtyThreads() {
 	var dirty []playgroundChatThread
 	for i := range app.Threads {
 		if app.Threads[i].Dirty && len(app.Threads[i].Messages) > 0 {
-			dirty = append(dirty, app.Threads[i])
+			snapshot := app.Threads[i]
+			snapshot.Messages = slices.Clone(snapshot.Messages)
+			for j := range snapshot.Messages {
+				snapshot.Messages[j].Parts = slices.Clone(snapshot.Messages[j].Parts)
+			}
+			dirty = append(dirty, snapshot)
 		}
 	}
 	deleted := append([]string(nil), app.DeletedThreadPaths...)
@@ -332,10 +339,18 @@ func (app *InferencePlaygroundApp) flushDirtyThreads() {
 		return
 	}
 	app.mu.Lock()
-	for i := range app.Threads {
-		if p, ok := writtenPaths[app.Threads[i].Id]; ok {
-			app.Threads[i].StoragePath = p
-			app.Threads[i].Dirty = false
+	for _, snapshot := range dirty {
+		path, written := writtenPaths[snapshot.Id]
+		if !written {
+			continue
+		}
+		if thread, ok := app.threadByIdLocked(snapshot.Id); ok {
+			thread.StoragePath = path
+			if thread.Revision == snapshot.Revision && thread.ModelContext == snapshot.ModelContext {
+				thread.Dirty = false
+			} else {
+				app.signalFlush()
+			}
 		}
 	}
 	app.mu.Unlock()
@@ -594,6 +609,16 @@ func (app *InferencePlaygroundApp) regenerateThreadLocked(threadId string, model
 		modelId = app.firstModelFor(InferenceTextGeneration)
 	}
 	now := time.Now().UnixMilli()
+	if thread.ModelContext != nil && thread.ModelContext.MessageCount >= messageIndex {
+		thread.ModelContext = nil
+	}
+	thread.Compactions = slices.DeleteFunc(slices.Clone(thread.Compactions), func(record playgroundCompactionRecord) bool {
+		return record.CutMessageIndex >= messageIndex
+	})
+	if pending := app.pendingCompactions[threadId]; pending != nil {
+		pending.cancel()
+		delete(app.pendingCompactions, threadId)
+	}
 	thread.Messages = thread.Messages[:messageIndex]
 	thread.Revision++
 	app.hubBroadcastMessagesTruncateLocked(threadId, thread.Revision, len(thread.Messages))
@@ -706,33 +731,22 @@ func (app *InferencePlaygroundApp) startThreadTurnLocked(
 				history = history[:cutoff]
 			}
 		}
-		historyCopy := slices.Clone(history)
-		model, _ := app.modelByName(modelId)
+		turnHistory := playgroundTurnHistory{
+			Messages:        slices.Clone(history),
+			Compaction:      latestCompaction,
+			CompactionCount: len(t.Compactions),
+			ModelContext:    t.ModelContext,
+		}
+		if assistantIdx >= 2 && assistantIdx-2 < len(t.Messages) && t.Messages[assistantIdx-2].Role == "assistant" {
+			turnHistory.PreviousMessage = t.Messages[assistantIdx-2]
+		}
 		app.mu.Unlock()
 
 		req := InferenceChatRequest{Model: modelId}
 		if reasoningEffort != "" {
 			req.ReasoningEffort = util.OptValue(reasoningEffort)
 		}
-		req.Messages = app.playgroundImageRequestMessages(
-			nil,
-			historyCopy,
-			slices.Contains(model.Capabilities, InferenceVision),
-			inferenceModelEndpointIsLocal(model),
-			slices.Contains(model.Capabilities, InferenceAudio),
-		)
-		if turn.InvokedSkillPrompt != "" && len(req.Messages) > 0 {
-			for i := len(req.Messages) - 1; i >= 0; i-- {
-				if req.Messages[i].Role == "user" {
-					req.Messages[i].Content = inferenceChatTextContent(turn.InvokedSkillPrompt)
-					break
-				}
-			}
-		}
-		req.Messages = playgroundInsertCompactionMessages(req.Messages, latestCompaction)
-		app.playgroundAddTranscriptHistory(&req, historyCopy)
-
-		app.runAgentLoop(turnCtx, turn, req, attachments)
+		app.runAgentLoop(turnCtx, turn, req, &turnHistory, attachments)
 	}()
 }
 
@@ -895,7 +909,7 @@ func (app *InferencePlaygroundApp) updateThreadAssistant(
 	outputTokens int64,
 	generationMs int64,
 ) {
-	app.finishThreadAssistant(threadId, assistantIdx, content, reasoning, modelId, startedAt, firstTokenAt, finishedAt, outputTokens, generationMs)
+	app.finishThreadAssistant(threadId, assistantIdx, content, reasoning, modelId, startedAt, firstTokenAt, finishedAt, outputTokens, generationMs, nil)
 }
 
 func (app *InferencePlaygroundApp) finishThreadAssistant(
@@ -909,6 +923,7 @@ func (app *InferencePlaygroundApp) finishThreadAssistant(
 	finishedAt int64,
 	outputTokens int64,
 	generationMs int64,
+	promptCache *playgroundPromptCacheStatus,
 ) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
@@ -917,6 +932,7 @@ func (app *InferencePlaygroundApp) finishThreadAssistant(
 		return
 	}
 	msg := &thread.Messages[assistantIdx]
+	msg.PromptCache = promptCache
 	msg.Content = content
 	if reasoning != "" {
 		msg.Reasoning = reasoning
@@ -959,7 +975,7 @@ func (app *InferencePlaygroundApp) finishThreadAssistant(
 	thread.Revision++
 	thread.UpdatedAt = time.Now().UnixMilli()
 	thread.Dirty = true
-	app.hubBroadcastMessageFinishLocked(threadId, thread.Revision, assistantIdx, msg.Content, msg.Reasoning, msg.FirstTokenAt, msg.FinishedAt, msg.OutputTokens, msg.GenerationMs)
+	app.hubBroadcastMessageFinishLocked(threadId, thread.Revision, assistantIdx, *msg)
 }
 
 func playgroundBuildUserMessageParts(prompt string, attachments []playgroundChatAttachment) []playgroundChatMessagePart {

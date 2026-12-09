@@ -308,7 +308,7 @@ func (app *InferencePlaygroundApp) runSubagentTurn(ctx context.Context, parentCo
 			{Role: "user", Content: inferenceChatTextContent(prompt)},
 		},
 	}
-	app.runAgentLoop(ctx, turn, req, nil)
+	app.runAgentLoop(ctx, turn, req, nil, nil)
 }
 
 func playgroundSubagentSummaryMap(sub *playgroundChatThread, includeResult bool) map[string]any {

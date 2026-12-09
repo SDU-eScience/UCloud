@@ -484,7 +484,23 @@ func (u InferenceChatUsage) MarshalJSON() ([]byte, error) {
 }
 
 type InferenceChatTokenDetails struct {
-	CachedTokens int `json:"cached_tokens"`
+	CachedTokens         int `json:"cached_tokens"`
+	cachedTokensReported bool
+}
+
+func (d *InferenceChatTokenDetails) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		CachedTokens *int `json:"cached_tokens"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*d = InferenceChatTokenDetails{}
+	if wire.CachedTokens != nil {
+		d.CachedTokens = *wire.CachedTokens
+		d.cachedTokensReported = true
+	}
+	return nil
 }
 
 type InferenceChatTool struct {
@@ -830,6 +846,15 @@ func InferenceChatEx(ctx context.Context, owner apm.WalletOwner, username string
 }
 
 func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username string, history InferenceChatRequest) (chan InferenceChatStreamingResponse, *util.HttpError) {
+	return inferenceChatStreaming(ctx, owner, username, history, nil)
+}
+
+type inferenceChatStreamStatus struct {
+	Error *util.HttpError
+	Done  bool
+}
+
+func inferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username string, history InferenceChatRequest, status *inferenceChatStreamStatus) (chan InferenceChatStreamingResponse, *util.HttpError) {
 	requestStartedAt := time.Now()
 	requestModel := "unknown"
 	auditModel := history.Model
@@ -913,9 +938,15 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 		var outputSeen strings.Builder
 		body, err := inferenceMarshalUpstreamChatRequest(history)
 		if err != nil {
+			if status != nil {
+				status.Error = util.HttpErr(http.StatusBadRequest, "invalid chat request")
+			}
 			return
 		}
 		if len(body) > inferenceMaxJSONRequestBytes {
+			if status != nil {
+				status.Error = util.HttpErr(http.StatusRequestEntityTooLarge, "chat request exceeds the maximum request size")
+			}
 			return
 		}
 
@@ -972,6 +1003,9 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 				auditAborted = true
 			} else {
 				streamOutcome = "upstream_error"
+				if status != nil {
+					status.Error = httpErr
+				}
 			}
 			return
 		}
@@ -981,6 +1015,7 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 		usageDelivered := false
 		streamCompleted := false
 		streamSendFailed := false
+		streamRejected := false
 		readErr := inferenceReadSSE(streamCtx, resp.Body, touch, func(event []byte) bool {
 			raw := strings.TrimSpace(string(event))
 			if raw == "" {
@@ -998,6 +1033,19 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 			if raw == "[DONE]" {
 				streamCompleted = true
 				return true
+			}
+			if status != nil && strings.Contains(raw, `"error"`) {
+				var rejected struct {
+					Error json.RawMessage `json:"error"`
+				}
+				if json.Unmarshal([]byte(raw), &rejected) == nil && len(rejected.Error) > 0 && string(rejected.Error) != "null" {
+					status.Error = util.HttpErr(http.StatusBadGateway, "inference backend rejected the stream")
+					if inferenceChatIsContextOverflow(string(rejected.Error)) {
+						status.Error = util.HttpErr(http.StatusBadRequest, "model context length exceeded")
+					}
+					streamRejected = true
+					return false
+				}
 			}
 			if resp, usage, ok, chunkUsagePresent := inferenceChatStreamingResponseFromRaw([]byte(raw), model.Name, usageSeen); ok {
 				usageSeen = usage
@@ -1022,6 +1070,12 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 			}
 			return true
 		})
+		if status != nil {
+			status.Done = streamCompleted
+			if status.Error == nil && ctx.Err() == nil && (readErr != nil || streamCtx.Err() != nil || streamSendFailed) {
+				status.Error = util.HttpErr(http.StatusBadGateway, "inference stream was interrupted")
+			}
+		}
 		if readErr != nil && streamCtx.Err() == nil {
 			log.Warn("Inference upstream chat stream failed: model=%s err=%v", model.Name, readErr)
 		}
@@ -1032,7 +1086,7 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 		} else if streamCtx.Err() != nil {
 			streamOutcome = "stream_timeout"
 			auditAborted = true
-		} else if readErr != nil {
+		} else if readErr != nil || streamRejected {
 			streamOutcome = "upstream_error"
 		} else if streamSendFailed {
 			streamOutcome = "stream_timeout"
@@ -1347,10 +1401,27 @@ func inferenceBackendRequestWithHeaders(
 		detail := inferenceUpstreamErrorDetail(resp.Body)
 		util.SilentClose(resp.Body)
 		log.Info("Inference upstream rejected request: method=%s path=%s status=%d requestBytes=%d detail=%q", method, path, resp.StatusCode, len(body), detail)
+		if path == "/chat/completions" && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && inferenceChatIsContextOverflow(detail) {
+			return nil, util.HttpErr(resp.StatusCode, "model context length exceeded")
+		}
 		return nil, util.HttpErr(resp.StatusCode, "invalid request")
 	}
 
 	return resp, nil
+}
+
+func inferenceChatIsContextOverflow(message string) bool {
+	message = strings.ToLower(message)
+	for _, needle := range []string{
+		"context_length_exceeded", "context length", "maximum context", "max context",
+		"context window", "too many tokens", "prompt is too long", "input is too long",
+		"exceeds the model", "input token limit", "prompt token limit",
+	} {
+		if strings.Contains(message, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func inferenceExternalEndpointAllowed(endpoint *url.URL, externalHosts []string) bool {
