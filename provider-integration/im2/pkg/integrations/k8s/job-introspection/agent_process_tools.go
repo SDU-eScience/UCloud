@@ -587,6 +587,7 @@ func agentExecCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration,
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = agentProcessKillTimeout
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
@@ -613,6 +614,9 @@ func agentExecCommand(ctx context.Context, cmd *exec.Cmd, timeout time.Duration,
 	if waitErr != nil {
 		if exitErr, ok := waitErr.(*exec.ExitError); ok {
 			exitCode = exitErr.ExitCode()
+		} else if waitErr == exec.ErrWaitDelay && cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+			waitErr = nil
 		} else {
 			exitCode = 1
 		}

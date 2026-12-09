@@ -143,8 +143,6 @@ func agentHostRunCli(args []string) {
 		os.Exit(2)
 	}
 	switch args[0] {
-	case "probe":
-		os.Exit(0)
 	case "daemon":
 		if err := agentHostRunDaemon(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

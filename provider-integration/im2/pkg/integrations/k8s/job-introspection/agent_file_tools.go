@@ -1,21 +1,24 @@
 package job_introspection
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -23,6 +26,7 @@ const (
 	agentFileReadOutputMaxBytes   = 50 * 1024
 	agentFileReadDefaultLimit     = 2000
 	agentFileReadMaxLimit         = 2000
+	agentFileReadMaxLineChars     = 2000
 	agentFileBinarySniffBytes     = 8 * 1024
 	agentFileGlobDefaultLimit     = 200
 	agentFileGlobMaxLimit         = 1000
@@ -50,7 +54,7 @@ type agentFileReadResult struct {
 	StartLine  int    `json:"start_line"`
 	EndLine    int    `json:"end_line"`
 	Lines      int    `json:"lines"`
-	TotalLines int    `json:"total_lines"`
+	TotalLines int    `json:"total_lines,omitempty"`
 	Truncated  bool   `json:"truncated"`
 }
 
@@ -185,17 +189,185 @@ func agentFileToolRead(rawArgs string, workDir string, seenNested map[string]boo
 		return agentFileToolOutput{Error: fmt.Sprintf("cannot read non-regular file: %s", resolved)}
 	}
 
-	data, bytesTruncated, err := agentFileReadLimited(resolved, agentFileReadScanMaxBytes)
-	if err != nil {
-		return agentFileToolOutput{Error: fmt.Sprintf("failed to read file: %v", err)}
+	res, errMsg := agentFileReadStream(resolved, info.Size(), args.Offset, args.Limit)
+	if errMsg != "" {
+		return agentFileToolOutput{Error: errMsg}
 	}
-	if agentFileIsBinary(data) {
-		return agentFileToolOutput{Error: fmt.Sprintf("cannot read binary file: %s", resolved)}
+	return agentFileToolOutput{Output: agentFileEncodeJSON(res), NestedInstructions: nested}
+}
+
+func agentFileReadNextLine(br *bufio.Reader, captureLimit int) (string, bool, bool, error) {
+	var buf []byte
+	lineClipped := false
+	gotAny := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			gotAny = true
+			if captureLimit > 0 {
+				need := captureLimit - len(buf)
+				if need > 0 {
+					if len(frag) <= need {
+						buf = append(buf, frag...)
+					} else {
+						buf = append(buf, frag[:need]...)
+						lineClipped = true
+					}
+				} else {
+					lineClipped = true
+				}
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && err != io.EOF {
+			return "", false, false, err
+		}
+		eof := err == io.EOF
+		if !gotAny && eof {
+			return "", false, true, nil
+		}
+		if captureLimit <= 0 {
+			return "", true, eof, nil
+		}
+		if !lineClipped {
+			if len(buf) > 0 && buf[len(buf)-1] == '\n' {
+				buf = buf[:len(buf)-1]
+			}
+			if len(buf) > 0 && buf[len(buf)-1] == '\r' {
+				buf = buf[:len(buf)-1]
+			}
+		}
+		text := string(buf)
+		if lineClipped {
+			text = strings.ToValidUTF8(text, "") + "..."
+		}
+		return text, true, eof, nil
+	}
+}
+
+func agentFileReadStream(resolved string, fileSize int64, offset int, limit int) (agentFileReadResult, string) {
+	if offset < 1 {
+		offset = 1
+	}
+	if limit <= 0 {
+		limit = agentFileReadDefaultLimit
+	}
+	limit = min(limit, agentFileReadMaxLimit)
+
+	f, err := os.Open(resolved)
+	if err != nil {
+		return agentFileReadResult{}, fmt.Sprintf("failed to read file: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	head := make([]byte, agentFileBinarySniffBytes)
+	headN, headErr := io.ReadFull(f, head)
+	if headErr != nil && headErr != io.EOF && headErr != io.ErrUnexpectedEOF {
+		return agentFileReadResult{}, fmt.Sprintf("failed to read file: %v", headErr)
+	}
+	head = head[:headN]
+	if agentFileIsBinary(head) {
+		return agentFileReadResult{}, fmt.Sprintf("cannot read binary file: %s", resolved)
 	}
 
-	lines := agentFileSplitLines(string(data))
-	res := agentFilePaginate(resolved, "", lines, args.Offset, args.Limit, true, bytesTruncated)
-	return agentFileToolOutput{Output: agentFileEncodeJSON(res), NestedInstructions: nested}
+	br := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), f), 32*1024)
+	lineNo := 0
+	hitEOF := false
+
+	for lineNo < offset-1 {
+		_, ok, eof, readErr := agentFileReadNextLine(br, 0)
+		if readErr != nil {
+			return agentFileReadResult{}, fmt.Sprintf("failed to read file: %v", readErr)
+		}
+		if ok {
+			lineNo++
+		}
+		if eof {
+			hitEOF = true
+			break
+		}
+	}
+
+	formatted := make([]string, 0, min(limit, 256))
+	outputBytes := 0
+	outputTruncated := false
+
+	for !hitEOF && len(formatted) < limit {
+		text, ok, eof, readErr := agentFileReadNextLine(br, agentFileReadMaxLineChars)
+		if readErr != nil {
+			return agentFileReadResult{}, fmt.Sprintf("failed to read file: %v", readErr)
+		}
+		if ok {
+			lineNo++
+			rendered := fmt.Sprintf("%6d\t%s", lineNo, text)
+			lineBytes := len(rendered)
+			if len(formatted) > 0 {
+				lineBytes++
+			}
+			if outputBytes+lineBytes > agentFileReadOutputMaxBytes {
+				if len(formatted) == 0 {
+					formatted = append(formatted, strings.ToValidUTF8(rendered[:min(len(rendered), agentFileReadOutputMaxBytes)], ""))
+				}
+				outputTruncated = true
+				break
+			}
+			formatted = append(formatted, rendered)
+			outputBytes += lineBytes
+		}
+		if eof {
+			hitEOF = true
+			break
+		}
+	}
+
+	totalLines := 0
+	hasMore := false
+	if hitEOF {
+		totalLines = lineNo
+	} else if fileSize <= agentFileReadScanMaxBytes {
+		remaining := 0
+		var lastByte byte
+		sawBytes := false
+		buf := make([]byte, 32*1024)
+		for {
+			n, readErr := br.Read(buf)
+			if n > 0 {
+				sawBytes = true
+				remaining += bytes.Count(buf[:n], []byte{'\n'})
+				lastByte = buf[n-1]
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		if sawBytes && lastByte != '\n' {
+			remaining++
+		}
+		hasMore = sawBytes
+		totalLines = lineNo + remaining
+	} else {
+		_, peekErr := br.Peek(1)
+		hasMore = peekErr == nil
+	}
+
+	endLine := 0
+	if len(formatted) > 0 {
+		endLine = offset + len(formatted) - 1
+	}
+	return agentFileReadResult{
+		Path:       resolved,
+		Content:    strings.Join(formatted, "\n"),
+		StartLine:  offset,
+		EndLine:    endLine,
+		Lines:      len(formatted),
+		TotalLines: totalLines,
+		Truncated:  outputTruncated || hasMore,
+	}, ""
 }
 
 func agentFilePaginate(resolved string, kind string, items []string, offset int, limit int, numbered bool, bytesTruncated bool) agentFileReadResult {
@@ -484,24 +656,50 @@ func agentFileToolGlob(ctx context.Context, rawArgs string, workDir string) agen
 	}
 	limit = min(limit, agentFileGlobMaxLimit)
 
+	allowHidden := agentFilePatternAllowsHidden(pattern)
+	walkBase, relPrefix := agentFileGlobSplitBase(base, pattern)
+	if walkBase != base {
+		info, statErr := os.Stat(walkBase)
+		if statErr != nil || !info.IsDir() {
+			return agentFileToolOutput{Output: agentFileEncodeJSON(agentFileGlobResult{
+				Pattern: pattern,
+				Path:    base,
+				Matches: []string{},
+			})}
+		}
+	}
+
+	if matches, truncated, ok := agentFileGlobRipgrep(ctx, walkBase, relPrefix, matcher, allowHidden, limit); ok {
+		sort.Strings(matches)
+		return agentFileToolOutput{Output: agentFileEncodeJSON(agentFileGlobResult{
+			Pattern:   pattern,
+			Path:      base,
+			Matches:   matches,
+			Count:     len(matches),
+			Truncated: truncated,
+		})}
+	}
+
+	var mu sync.Mutex
 	matches := make([]string, 0)
 	truncated := false
-	walkErr := agentFileWalk(ctx, base, agentFilePatternAllowsHidden(pattern), func(rel string, _ string) bool {
-		if !matcher.MatchString(rel) {
+	walkErr := agentFileWalkParallel(ctx, walkBase, allowHidden, func(rel string, _ string) bool {
+		fullRel := agentFileJoinRel(relPrefix, rel)
+		if !matcher.MatchString(fullRel) {
 			return false
 		}
-		matches = append(matches, rel)
-		if len(matches) > limit {
+		mu.Lock()
+		if len(matches) >= limit {
 			truncated = true
+			mu.Unlock()
 			return true
 		}
+		matches = append(matches, fullRel)
+		mu.Unlock()
 		return false
 	})
 	if walkErr != nil {
 		return agentFileToolOutput{Error: fmt.Sprintf("failed to scan files: %v", walkErr)}
-	}
-	if len(matches) > limit {
-		matches = matches[:limit]
 	}
 	sort.Strings(matches)
 	return agentFileToolOutput{Output: agentFileEncodeJSON(agentFileGlobResult{
@@ -528,13 +726,18 @@ func agentFileToolGrep(ctx context.Context, rawArgs string, workDir string) agen
 	if pattern == "" {
 		return agentFileToolOutput{Error: "pattern is required"}
 	}
+	caseSensitive := args.CaseSensitive == nil || *args.CaseSensitive
 	expression := pattern
-	if args.CaseSensitive != nil && !*args.CaseSensitive {
+	if !caseSensitive {
 		expression = "(?i)" + expression
 	}
 	matcher, err := regexp.Compile(expression)
 	if err != nil {
 		return agentFileToolOutput{Error: fmt.Sprintf("invalid pattern: %v", err)}
+	}
+	var wholeFileMatcher *regexp.Regexp
+	if !strings.Contains(expression, `\A`) && !strings.Contains(expression, `\z`) {
+		wholeFileMatcher, _ = regexp.Compile("(?m)" + expression)
 	}
 	base := agentFileBaseDir(workDir, args.Path)
 	if msg := agentFileCheckDir(base); msg != "" {
@@ -544,12 +747,25 @@ func agentFileToolGrep(ctx context.Context, rawArgs string, workDir string) agen
 	glob := strings.TrimSpace(args.Glob)
 	var globMatcher *regexp.Regexp
 	allowHidden := false
+	walkBase := base
+	relPrefix := ""
 	if glob != "" {
 		globMatcher, err = agentFileGlobRegexp(glob)
 		if err != nil {
 			return agentFileToolOutput{Error: fmt.Sprintf("invalid glob: %v", err)}
 		}
 		allowHidden = agentFilePatternAllowsHidden(glob)
+		walkBase, relPrefix = agentFileGlobSplitBase(base, glob)
+		if walkBase != base {
+			info, statErr := os.Stat(walkBase)
+			if statErr != nil || !info.IsDir() {
+				return agentFileToolOutput{Output: agentFileEncodeJSON(agentFileGrepResult{
+					Pattern: pattern,
+					Path:    base,
+					Matches: []agentFileGrepMatch{},
+				})}
+			}
+		}
 	}
 	limit := args.Limit
 	if limit <= 0 {
@@ -557,19 +773,50 @@ func agentFileToolGrep(ctx context.Context, rawArgs string, workDir string) agen
 	}
 	limit = min(limit, agentFileGrepMaxLimit)
 
+	if matches, truncated, ok := agentFileGrepRipgrep(ctx, walkBase, relPrefix, pattern, caseSensitive, globMatcher, allowHidden, limit); ok {
+		sort.Slice(matches, func(i, j int) bool {
+			if matches[i].Path != matches[j].Path {
+				return matches[i].Path < matches[j].Path
+			}
+			return matches[i].Line < matches[j].Line
+		})
+		return agentFileToolOutput{Output: agentFileEncodeJSON(agentFileGrepResult{
+			Pattern:   pattern,
+			Path:      base,
+			Matches:   matches,
+			Count:     len(matches),
+			Truncated: truncated,
+		})}
+	}
+
+	var mu sync.Mutex
 	matches := make([]agentFileGrepMatch, 0)
 	truncated := false
-	walkErr := agentFileWalk(ctx, base, allowHidden, func(rel string, abs string) bool {
-		if globMatcher != nil && !globMatcher.MatchString(rel) {
+	walkErr := agentFileWalkParallel(ctx, walkBase, allowHidden, func(rel string, abs string) bool {
+		fullRel := agentFileJoinRel(relPrefix, rel)
+		if globMatcher != nil && !globMatcher.MatchString(fullRel) {
 			return false
 		}
-		matches = append(matches, agentFileGrepRead(abs, rel, matcher, limit-len(matches)+1)...)
+		mu.Lock()
+		remaining := limit - len(matches)
+		mu.Unlock()
+		if remaining <= 0 {
+			return true
+		}
+		fileMatches := agentFileGrepRead(abs, fullRel, matcher, wholeFileMatcher, remaining+1)
+		if len(fileMatches) == 0 {
+			return false
+		}
+		mu.Lock()
+		matches = append(matches, fileMatches...)
+		stop := false
 		if len(matches) > limit {
 			matches = matches[:limit]
 			truncated = true
-			return true
+			stop = true
 		}
-		return false
+		mu.Unlock()
+		return stop
 	})
 	if walkErr != nil {
 		return agentFileToolOutput{Error: fmt.Sprintf("failed to scan files: %v", walkErr)}
@@ -719,6 +966,12 @@ func agentFileGlobRegexp(pattern string) (*regexp.Regexp, error) {
 	pattern = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(pattern), "./"))
 	var out strings.Builder
 	out.WriteString("^")
+	agentFileGlobWriteRegexp(&out, pattern)
+	out.WriteString("$")
+	return regexp.Compile(out.String())
+}
+
+func agentFileGlobWriteRegexp(out *strings.Builder, pattern string) {
 	for i := 0; i < len(pattern); i++ {
 		switch pattern[i] {
 		case '*':
@@ -749,104 +1002,503 @@ func agentFileGlobRegexp(pattern string) (*regexp.Regexp, error) {
 			out.WriteString(class)
 			out.WriteByte(']')
 			i += end + 1
-		case '.', '+', '(', ')', '|', '^', '$', '{', '}', '\\':
+		case '{':
+			end, alts := agentFileGlobParseBraces(pattern, i)
+			if end < 0 {
+				out.WriteString(`\{`)
+				continue
+			}
+			out.WriteString("(?:")
+			for altIdx, alt := range alts {
+				if altIdx > 0 {
+					out.WriteByte('|')
+				}
+				agentFileGlobWriteRegexp(out, alt)
+			}
+			out.WriteByte(')')
+			i = end
+		case '.', '+', '(', ')', '|', '^', '$', '}', '\\':
 			out.WriteByte('\\')
 			out.WriteByte(pattern[i])
 		default:
 			out.WriteByte(pattern[i])
 		}
 	}
-	out.WriteString("$")
-	return regexp.Compile(out.String())
+}
+
+func agentFileGlobParseBraces(pattern string, openIdx int) (int, []string) {
+	depth := 0
+	var alts []string
+	start := openIdx + 1
+	for i := openIdx; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				if len(alts) == 0 {
+					return -1, nil
+				}
+				alts = append(alts, pattern[start:i])
+				return i, alts
+			}
+		case ',':
+			if depth == 1 {
+				alts = append(alts, pattern[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return -1, nil
+}
+
+func agentFileGlobSplitBase(base string, pattern string) (string, string) {
+	norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(pattern), "./"))
+	segs := strings.Split(norm, "/")
+	if len(segs) <= 1 {
+		return base, ""
+	}
+	var prefix []string
+	for _, seg := range segs[:len(segs)-1] {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "*?[{") {
+			break
+		}
+		prefix = append(prefix, seg)
+	}
+	if len(prefix) == 0 {
+		return base, ""
+	}
+	relPrefix := strings.Join(prefix, "/")
+	return filepath.Join(base, filepath.FromSlash(relPrefix)), relPrefix
+}
+
+func agentFileJoinRel(prefix string, rel string) string {
+	rel = filepath.ToSlash(strings.TrimPrefix(rel, "./"))
+	if prefix == "" {
+		return rel
+	}
+	if rel == "" || rel == "." {
+		return prefix
+	}
+	return prefix + "/" + rel
+}
+
+func agentFileGlobRipgrep(ctx context.Context, walkBase string, relPrefix string, matcher *regexp.Regexp, allowHidden bool, limit int) ([]string, bool, bool) {
+	rgPath, err := exec.LookPath("rg")
+	if err != nil {
+		return nil, false, false
+	}
+	rgCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	rgArgs := []string{"--files", "--color=never", "--no-config"}
+	if allowHidden {
+		rgArgs = append(rgArgs, "--hidden")
+	}
+	rgArgs = append(rgArgs, agentFileRipgrepSkipArgs()...)
+	cmd := exec.CommandContext(rgCtx, rgPath, rgArgs...)
+	cmd.Dir = walkBase
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, false
+	}
+
+	br := bufio.NewReaderSize(stdout, 32*1024)
+	matches := make([]string, 0)
+	truncated := false
+	for {
+		line, readErr := br.ReadString('\n')
+		if len(line) > 0 {
+			rel := strings.TrimRight(line, "\r\n")
+			if rel != "" {
+				fullRel := agentFileJoinRel(relPrefix, rel)
+				if matcher.MatchString(fullRel) {
+					if len(matches) >= limit {
+						truncated = true
+						cancel()
+						break
+					}
+					matches = append(matches, fullRel)
+				}
+			}
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	waitErr := cmd.Wait()
+	if truncated {
+		return matches, true, true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, false, false
+	}
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1 {
+			return matches, false, true
+		}
+		return nil, false, false
+	}
+	return matches, false, true
+}
+
+func agentFileGrepRipgrep(ctx context.Context, walkBase string, relPrefix string, pattern string, caseSensitive bool, globMatcher *regexp.Regexp, allowHidden bool, limit int) ([]agentFileGrepMatch, bool, bool) {
+	rgPath, err := exec.LookPath("rg")
+	if err != nil {
+		return nil, false, false
+	}
+	rgCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	rgArgs := []string{"--null", "--line-number", "--no-heading", "--with-filename", "--color=never", "--no-config", "--max-filesize", strconv.Itoa(agentFileGrepMaxBytes)}
+	if caseSensitive {
+		rgArgs = append(rgArgs, "-s")
+	} else {
+		rgArgs = append(rgArgs, "-i")
+	}
+	if allowHidden {
+		rgArgs = append(rgArgs, "--hidden")
+	}
+	rgArgs = append(rgArgs, agentFileRipgrepSkipArgs()...)
+	rgArgs = append(rgArgs, "--", pattern, ".")
+
+	cmd := exec.CommandContext(rgCtx, rgPath, rgArgs...)
+	cmd.Dir = walkBase
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false, false
+	}
+
+	br := bufio.NewReaderSize(stdout, 64*1024)
+	matches := make([]agentFileGrepMatch, 0)
+	truncated := false
+	for {
+		line, readErr := br.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimRight(line, "\r\n")
+			nulIdx := strings.IndexByte(line, 0)
+			if nulIdx > 0 {
+				rawPath := line[:nulIdx]
+				rest := line[nulIdx+1:]
+				colonIdx := strings.IndexByte(rest, ':')
+				if colonIdx > 0 {
+					lineNum, convErr := strconv.Atoi(rest[:colonIdx])
+					if convErr == nil {
+						fullRel := agentFileJoinRel(relPrefix, rawPath)
+						if globMatcher == nil || globMatcher.MatchString(fullRel) {
+							if len(matches) >= limit {
+								truncated = true
+								cancel()
+								break
+							}
+							matches = append(matches, agentFileGrepMatch{
+								Path: fullRel,
+								Line: lineNum,
+								Text: agentFileClipText(strings.TrimRightFunc(rest[colonIdx+1:], unicode.IsSpace), agentFileGrepMaxLineChars),
+							})
+						}
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	waitErr := cmd.Wait()
+	if truncated {
+		return matches, true, true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, false, false
+	}
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1 {
+			return matches, false, true
+		}
+		return nil, false, false
+	}
+	return matches, false, true
 }
 
 func agentFilePatternAllowsHidden(pattern string) bool {
 	pattern = filepath.ToSlash(strings.TrimSpace(pattern))
 	for _, segment := range strings.Split(pattern, "/") {
-		if strings.HasPrefix(segment, ".") && segment != "." && segment != ".." {
+		if agentFilePatternSegmentAllowsHidden(segment) {
 			return true
 		}
 	}
 	return false
 }
 
-func agentFileWalk(ctx context.Context, base string, allowHidden bool, visit func(rel string, abs string) bool) error {
-	stopErr := fmt.Errorf("stop")
-	err := filepath.WalkDir(base, func(current string, entry os.DirEntry, walkErr error) error {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if walkErr != nil {
-			if os.IsPermission(walkErr) {
-				if entry != nil && entry.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if current == base {
-				return walkErr
-			}
-			return nil
-		}
-		if current == base {
-			return nil
-		}
-		name := entry.Name()
-		if entry.IsDir() {
-			if (!allowHidden && strings.HasPrefix(name, ".")) || agentFileSkipDir(name) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(base, current)
-		if err != nil {
-			return nil
-		}
-		if visit(filepath.ToSlash(rel), current) {
-			return stopErr
-		}
-		return nil
-	})
-	if err == stopErr {
-		return nil
+func agentFilePatternSegmentAllowsHidden(segment string) bool {
+	if strings.HasPrefix(segment, ".") && segment != "." && segment != ".." {
+		return true
 	}
+	for i := 0; i < len(segment); i++ {
+		if segment[i] != '{' {
+			continue
+		}
+		end, alts := agentFileGlobParseBraces(segment, i)
+		if end < 0 {
+			continue
+		}
+		for _, alt := range alts {
+			if agentFilePatternSegmentAllowsHidden(alt) {
+				return true
+			}
+		}
+		i = end
+	}
+	return false
+}
+
+func agentFileWalkParallel(ctx context.Context, base string, allowHidden bool, visit func(rel string, abs string) bool) error {
+	workers := min(max(runtime.GOMAXPROCS(0), 4), 8)
+	var mu sync.Mutex
+	cond := sync.NewCond(&mu)
+	pendingDirs := []string{base}
+	pendingFiles := []string{}
+	activeWorkers := 0
+	stopped := false
+	var walkErr error
+
+	stopDone := make(chan struct{})
+	watchDone := make(chan struct{})
+	if ctx != nil {
+		go func() {
+			defer close(watchDone)
+			select {
+			case <-ctx.Done():
+				mu.Lock()
+				if walkErr == nil {
+					walkErr = ctx.Err()
+				}
+				stopped = true
+				cond.Broadcast()
+				mu.Unlock()
+			case <-stopDone:
+			}
+		}()
+	} else {
+		close(watchDone)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				for !stopped && len(pendingDirs) == 0 && len(pendingFiles) == 0 && activeWorkers > 0 {
+					cond.Wait()
+				}
+				if stopped || (len(pendingDirs) == 0 && len(pendingFiles) == 0) {
+					mu.Unlock()
+					return
+				}
+				isDir := len(pendingDirs) > 0
+				var current string
+				if isDir {
+					current = pendingDirs[len(pendingDirs)-1]
+					pendingDirs = pendingDirs[:len(pendingDirs)-1]
+				} else {
+					current = pendingFiles[len(pendingFiles)-1]
+					pendingFiles = pendingFiles[:len(pendingFiles)-1]
+				}
+				activeWorkers++
+				mu.Unlock()
+
+				if isDir {
+					entries, err := os.ReadDir(current)
+					if err != nil {
+						mu.Lock()
+						if current == base {
+							if walkErr == nil {
+								walkErr = err
+							}
+							stopped = true
+						}
+						activeWorkers--
+						cond.Broadcast()
+						mu.Unlock()
+						if current == base {
+							return
+						}
+						continue
+					}
+
+					var subDirs []string
+					var files []string
+					for _, entry := range entries {
+						name := entry.Name()
+						abs := filepath.Join(current, name)
+						if entry.IsDir() {
+							if (!allowHidden && strings.HasPrefix(name, ".")) || agentFileSkipDir(name) {
+								continue
+							}
+							subDirs = append(subDirs, abs)
+							continue
+						}
+						if entry.Type().IsRegular() {
+							files = append(files, abs)
+						}
+					}
+
+					mu.Lock()
+					if !stopped {
+						pendingDirs = append(pendingDirs, subDirs...)
+						pendingFiles = append(pendingFiles, files...)
+						cond.Broadcast()
+					}
+					activeWorkers--
+					cond.Broadcast()
+					mu.Unlock()
+					continue
+				}
+
+				if ctx != nil && ctx.Err() != nil {
+					mu.Lock()
+					stopped = true
+					activeWorkers--
+					cond.Broadcast()
+					mu.Unlock()
+					continue
+				}
+				rel, relErr := filepath.Rel(base, current)
+				if relErr == nil && visit(filepath.ToSlash(rel), current) {
+					mu.Lock()
+					stopped = true
+					activeWorkers--
+					cond.Broadcast()
+					mu.Unlock()
+					continue
+				}
+
+				mu.Lock()
+				activeWorkers--
+				cond.Broadcast()
+				mu.Unlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(stopDone)
+	<-watchDone
+
+	mu.Lock()
+	err := walkErr
+	if err == nil && ctx != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	mu.Unlock()
 	return err
 }
 
-func agentFileSkipDir(name string) bool {
-	switch name {
-	case ".git", "node_modules", "vendor", "__pycache__", ".venv", "venv", "dist", "build", "target":
-		return true
-	default:
-		return false
-	}
+var agentFileSkippedDirNames = []string{
+	".git",
+	"node_modules",
+	"vendor",
+	"__pycache__",
+	".venv",
+	"venv",
+	"dist",
+	"build",
+	"target",
 }
 
-func agentFileGrepRead(abs string, rel string, matcher *regexp.Regexp, maxMatches int) []agentFileGrepMatch {
+func agentFileSkipDir(name string) bool {
+	for _, skipped := range agentFileSkippedDirNames {
+		if name == skipped {
+			return true
+		}
+	}
+	return false
+}
+
+func agentFileRipgrepSkipArgs() []string {
+	args := make([]string, 0, 2*len(agentFileSkippedDirNames))
+	for _, name := range agentFileSkippedDirNames {
+		args = append(args, "--glob", "!"+name)
+	}
+	return args
+}
+
+func agentFileGrepRead(abs string, rel string, matcher *regexp.Regexp, wholeFileMatcher *regexp.Regexp, maxMatches int) []agentFileGrepMatch {
 	if maxMatches <= 0 {
 		return nil
 	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > agentFileGrepMaxBytes {
+	f, err := os.Open(abs)
+	if err != nil {
 		return nil
 	}
-	data, _, err := agentFileReadLimited(abs, agentFileGrepMaxBytes)
-	if err != nil || agentFileIsBinary(data) {
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > agentFileGrepMaxBytes {
 		return nil
 	}
-	lines := agentFileSplitLines(string(data))
+
+	size := int(info.Size())
+	headSize := min(size, agentFileBinarySniffBytes)
+	data := make([]byte, size)
+	n, err := io.ReadFull(f, data[:headSize])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil
+	}
+	if agentFileIsBinary(data[:n]) {
+		return nil
+	}
+	if n < size {
+		restN, restErr := io.ReadFull(f, data[n:])
+		if restErr != nil && restErr != io.EOF && restErr != io.ErrUnexpectedEOF {
+			return nil
+		}
+		n += restN
+	}
+	data = data[:n]
+
+	if wholeFileMatcher != nil && bytes.IndexByte(data, '\r') < 0 {
+		if !wholeFileMatcher.Match(data) {
+			return nil
+		}
+	}
+
 	var matches []agentFileGrepMatch
-	for idx, line := range lines {
-		if !matcher.MatchString(line) {
+	rem := data
+	lineNum := 0
+	for len(rem) > 0 {
+		lineNum++
+		nl := bytes.IndexByte(rem, '\n')
+		var lineBytes []byte
+		if nl < 0 {
+			lineBytes = rem
+			rem = nil
+		} else {
+			lineBytes = rem[:nl]
+			rem = rem[nl+1:]
+		}
+		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+			lineBytes = lineBytes[:len(lineBytes)-1]
+		}
+		if !matcher.Match(lineBytes) {
 			continue
 		}
 		matches = append(matches, agentFileGrepMatch{
 			Path: rel,
-			Line: idx + 1,
-			Text: agentFileClipText(strings.TrimRightFunc(line, unicode.IsSpace), agentFileGrepMaxLineChars),
+			Line: lineNum,
+			Text: agentFileClipText(strings.TrimRightFunc(string(lineBytes), unicode.IsSpace), agentFileGrepMaxLineChars),
 		})
 		if len(matches) >= maxMatches {
 			break
@@ -1023,39 +1675,6 @@ func agentFileDiffOps(before []string, after []string) []agentFileDiffOp {
 	return ops
 }
 
-func agentFileOpenRelNoFollow(rootDir string, relSegments []string, flags int, perm uint32) (*os.File, error) {
-	rootDir = filepath.Clean(strings.TrimSpace(rootDir))
-	if rootDir == "" || !filepath.IsAbs(rootDir) || len(relSegments) == 0 {
-		return nil, os.ErrInvalid
-	}
-	for _, seg := range relSegments {
-		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "/") {
-			return nil, os.ErrInvalid
-		}
-	}
-	fd, err := unix.Open(rootDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	for i, part := range relSegments {
-		stepFlags := unix.O_NOFOLLOW | unix.O_CLOEXEC
-		stepPerm := uint32(0)
-		if i == len(relSegments)-1 {
-			stepFlags |= flags
-			stepPerm = perm
-		} else {
-			stepFlags |= unix.O_RDONLY | unix.O_DIRECTORY
-		}
-		nextFd, openErr := unix.Openat(fd, part, stepFlags, stepPerm)
-		_ = unix.Close(fd)
-		if openErr != nil {
-			return nil, openErr
-		}
-		fd = nextFd
-	}
-	return os.NewFile(uintptr(fd), relSegments[len(relSegments)-1]), nil
-}
-
 func agentFileFindNestedInstructions(workDir string, targetPath string, seen map[string]bool) []AgentNestedInstruction {
 	workDir = filepath.Clean(strings.TrimSpace(workDir))
 	if workDir == "" || !filepath.IsAbs(workDir) {
@@ -1089,8 +1708,8 @@ func agentFileFindNestedInstructions(workDir string, targetPath string, seen map
 			seen[dirKey] = true
 		}
 		for _, candidate := range []string{"AGENTS.md", "CLAUDE.md"} {
-			segs := append(append([]string{}, prefixParts...), candidate)
-			f, openErr := agentFileOpenRelNoFollow(workDir, segs, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+			candidatePath := filepath.Join(workDir, filepath.FromSlash(dirKey), candidate)
+			f, openErr := os.Open(candidatePath)
 			if openErr != nil {
 				continue
 			}
@@ -1160,28 +1779,15 @@ func agentFileStageSkill(name string, markdown string, files []AgentStageFile) (
 		if !ok {
 			return fmt.Errorf("invalid skill file path %q", relPath)
 		}
-		segs := strings.Split(cleanRel, "/")
-		curDir := stageDir
-		for _, dirSeg := range segs[:len(segs)-1] {
-			curDir = filepath.Join(curDir, dirSeg)
-			if err := os.Mkdir(curDir, 0700); err != nil && !os.IsExist(err) {
-				return err
-			}
+		targetPath := filepath.Join(stageDir, filepath.FromSlash(cleanRel))
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
+			return err
 		}
-		perm := uint32(0600)
+		perm := os.FileMode(0600)
 		if mode&0111 != 0 {
 			perm = 0700
 		}
-		f, err := agentFileOpenRelNoFollow(stageDir, segs, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC, perm)
-		if err != nil {
-			return err
-		}
-		_, writeErr := f.Write(data)
-		closeErr := f.Close()
-		if writeErr != nil {
-			return writeErr
-		}
-		return closeErr
+		return os.WriteFile(targetPath, data, perm)
 	}
 
 	if err := writeStaged("SKILL.md", []byte(markdown+"\n"), 0600); err != nil {
