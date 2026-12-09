@@ -1031,14 +1031,27 @@ func JobTrackRawUpdates(updates []orc.ResourceUpdateAndId[orc.JobUpdate]) *util.
 
 	timer := util.NewTimer()
 
+	timer.Mark()
+	err := JobSendUpdates(updates)
+	metricUpdateApi.Observe(timer.Mark().Seconds())
+	if err != nil {
+		return err
+	}
+
 	for _, message := range updates {
 		timer.Mark()
-		job, ok := JobRetrieve(message.Id)
+		var job *orc.Job
+		var ok bool
+		if RunsServerCode() {
+			job, ok = JobRetrieveActive(message.Id)
+		} else {
+			job, ok = JobRetrieve(message.Id)
+		}
 		metricUpdateRetrieve.Observe(timer.Mark().Seconds())
 		if ok {
 			timer.Mark()
 			copied := *job
-			copied.Updates = append(job.Updates, message.Update)
+			copied.Updates = append(slices.Clone(job.Updates), message.Update)
 			if message.Update.NewTimeAllocation.Present {
 				copied.Specification.TimeAllocation = util.OptValue(
 					orc.SimpleDurationFromMillis(message.Update.NewTimeAllocation.Value),
@@ -1050,11 +1063,7 @@ func JobTrackRawUpdates(updates []orc.ResourceUpdateAndId[orc.JobUpdate]) *util.
 		}
 	}
 
-	timer.Mark()
-	err := JobSendUpdates(updates)
-	metricUpdateApi.Observe(timer.Mark().Seconds())
-
-	return err
+	return nil
 }
 
 var (

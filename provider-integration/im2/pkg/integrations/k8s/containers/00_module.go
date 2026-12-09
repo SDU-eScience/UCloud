@@ -575,6 +575,12 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 		if !found {
 			return controller.ConfiguredWebSessionResult{}, util.HttpErr(http.StatusNotFound, "unknown dynamic interface: %s", target.Value)
 		}
+		if dynTarget.Type != sessionType {
+			return controller.ConfiguredWebSessionResult{}, util.UserHttpError("dynamic interface %s is not a %s interface", target.Value, sessionType)
+		}
+		if dynTarget.Port < 1 || dynTarget.Port > 65535 {
+			return controller.ConfiguredWebSessionResult{}, util.ServerHttpError("invalid port for dynamic interface: %s", target.Value)
+		}
 		port = uint16(dynTarget.Port)
 		dynTLS = dynTarget.TLS
 		if dynTarget.Type == orc.InteractiveSessionTypeVnc {

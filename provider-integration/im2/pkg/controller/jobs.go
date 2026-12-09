@@ -1992,6 +1992,37 @@ func ingressTeardownFromGateway(session *webSession, ingress webSessionIngress, 
 }
 
 const DynamicTargetMaxPerJob = 16
+const DynamicTargetMaxNameLength = 64
+
+type jobDynamicInterfaceLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var jobDynamicInterfaceLocksMu sync.Mutex
+var jobDynamicInterfaceLocks = map[string]*jobDynamicInterfaceLockEntry{}
+
+func jobDynamicInterfaceLock(jobId string) func() {
+	jobDynamicInterfaceLocksMu.Lock()
+	entry, ok := jobDynamicInterfaceLocks[jobId]
+	if !ok {
+		entry = &jobDynamicInterfaceLockEntry{}
+		jobDynamicInterfaceLocks[jobId] = entry
+	}
+	entry.refs++
+	jobDynamicInterfaceLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		jobDynamicInterfaceLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(jobDynamicInterfaceLocks, jobId)
+		}
+		jobDynamicInterfaceLocksMu.Unlock()
+	}
+}
 
 var jobDynamicInterfaceListeners []func(jobId string)
 var jobDynamicInterfaceListenersMu sync.RWMutex
@@ -2044,6 +2075,8 @@ func JobResolveDynamicTargets(job *orcapi.Job) []orcapi.DynamicTarget {
 			key := fmt.Sprintf("%d/%s", dynTarget.Rank, safe)
 			if dynTarget.Removed || dynTarget.Port <= 0 {
 				delete(resolved, key)
+			} else if dynTarget.Port > 65535 {
+				continue
 			} else {
 				resolved[key] = dynTarget
 			}
@@ -2098,7 +2131,7 @@ func JobPrivateWebHostname(jobId string, rank int, target string) (string, bool)
 	if dot := strings.IndexByte(host, '.'); dot >= 0 {
 		firstLabel = host[:dot]
 	}
-	if len(firstLabel) == 0 || len(firstLabel) > 63 {
+	if len(firstLabel) == 0 || len(firstLabel) > 63 || firstLabel[0] == '-' || firstLabel[len(firstLabel)-1] == '-' {
 		return "", false
 	}
 	return host, true
@@ -2107,9 +2140,6 @@ func JobPrivateWebHostname(jobId string, rank int, target string) (string, bool)
 func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port int, tls bool) (orcapi.DynamicTarget, string, *util.HttpError) {
 	if job == nil {
 		return orcapi.DynamicTarget{}, "", util.HttpErr(http.StatusNotFound, "job not found")
-	}
-	if job.Status.State != orcapi.JobStateRunning {
-		return orcapi.DynamicTarget{}, "", util.UserHttpError("job must be running to expose an interface")
 	}
 	if rank < 0 {
 		return orcapi.DynamicTarget{}, "", util.UserHttpError("rank must be >= 0")
@@ -2121,24 +2151,46 @@ func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port 
 	if name == "" {
 		name = fmt.Sprintf("port-%d", port)
 	}
+	if len(name) > DynamicTargetMaxNameLength {
+		return orcapi.DynamicTarget{}, "", util.UserHttpError("interface name must be at most %d characters", DynamicTargetMaxNameLength)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return orcapi.DynamicTarget{}, "", util.UserHttpError("interface name must not contain control characters")
+		}
+	}
 	safe := ToHostnameSafe(name)
-	if safe == "" {
-		return orcapi.DynamicTarget{}, "", util.UserHttpError("interface name must contain at least one alphanumeric character")
+	if safe == "" || strings.Trim(safe, "-") == "" || strings.HasPrefix(safe, "-") || strings.HasSuffix(safe, "-") {
+		return orcapi.DynamicTarget{}, "", util.UserHttpError("interface name must start and end with an alphanumeric character")
 	}
 	hostname, hostOk := JobPrivateWebHostname(job.Id, rank, name)
 	if !hostOk {
 		return orcapi.DynamicTarget{}, "", util.UserHttpError("web interfaces are unavailable or the interface name is too long for a hostname")
 	}
 
+	unlock := jobDynamicInterfaceLock(job.Id)
+	defer unlock()
+
+	if latest, ok := JobRetrieve(job.Id); ok && latest != nil {
+		job = latest
+	}
+	if job.Status.State != orcapi.JobStateRunning {
+		return orcapi.DynamicTarget{}, "", util.UserHttpError("job must be running to expose an interface")
+	}
+
 	existing := JobResolveDynamicTargets(job)
-	alreadyExists := false
-	for _, item := range existing {
-		if item.Rank == rank && ToHostnameSafe(item.Target) == safe {
-			alreadyExists = true
+	var previousTarget *orcapi.DynamicTarget
+	for i := range existing {
+		if existing[i].Rank == rank && ToHostnameSafe(existing[i].Target) == safe {
+			prev := existing[i]
+			previousTarget = &prev
 			break
 		}
 	}
-	if !alreadyExists && len(existing) >= DynamicTargetMaxPerJob {
+	if previousTarget != nil && previousTarget.Type != orcapi.InteractiveSessionTypeWeb {
+		return orcapi.DynamicTarget{}, "", util.UserHttpError("interface %q is reserved for a non-web session", name)
+	}
+	if previousTarget == nil && len(existing) >= DynamicTargetMaxPerJob {
 		return orcapi.DynamicTarget{}, "", util.UserHttpError("maximum number of exposed interfaces (%d) reached for this job", DynamicTargetMaxPerJob)
 	}
 
@@ -2167,7 +2219,7 @@ func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port 
 	if Jobs.OpenWebSession != nil {
 		targetResult, openErr := Jobs.OpenWebSession(updatedJob, orcapi.InteractiveSessionTypeWeb, rank, util.OptValue(name))
 		if openErr != nil {
-			jobRollbackDynamicTarget(job.Id, dynTarget)
+			jobRollbackDynamicTarget(job.Id, dynTarget, previousTarget)
 			return orcapi.DynamicTarget{}, "", openErr
 		}
 		endpoints := targetResult.Endpoints
@@ -2177,7 +2229,7 @@ func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port 
 			}
 		}
 		if _, regErr := IngressRegisterEndpointsWithJob(updatedJob, rank, util.OptValue(name), endpoints); regErr != nil {
-			jobRollbackDynamicTarget(job.Id, dynTarget)
+			jobRollbackDynamicTarget(job.Id, dynTarget, previousTarget)
 			return orcapi.DynamicTarget{}, "", regErr
 		}
 	}
@@ -2186,9 +2238,15 @@ func JobRegisterDynamicInterface(job *orcapi.Job, rank int, target string, port 
 	return dynTarget, hostname, nil
 }
 
-func jobRollbackDynamicTarget(jobId string, dynTarget orcapi.DynamicTarget) {
-	dynTarget.Removed = true
-	if encoded, err := json.Marshal(dynTarget); err == nil {
+func jobRollbackDynamicTarget(jobId string, dynTarget orcapi.DynamicTarget, previousTarget *orcapi.DynamicTarget) {
+	restore := dynTarget
+	if previousTarget != nil {
+		restore = *previousTarget
+	} else {
+		restore.Port = 0
+		restore.Removed = true
+	}
+	if encoded, err := json.Marshal(restore); err == nil {
 		_ = JobTrackMessage([]JobMessage{{
 			JobId:   jobId,
 			Message: fmt.Sprintf("Target: %s", string(encoded)),
@@ -2203,9 +2261,22 @@ func JobUnregisterDynamicInterface(job *orcapi.Job, rank int, target string) *ut
 	if rank < 0 {
 		return util.UserHttpError("rank must be >= 0")
 	}
+
+	unlock := jobDynamicInterfaceLock(job.Id)
+	defer unlock()
+
+	if latest, ok := JobRetrieve(job.Id); ok && latest != nil {
+		job = latest
+	}
+	if job.Status.State != orcapi.JobStateRunning {
+		return util.UserHttpError("job must be running to remove an interface")
+	}
 	existing, ok := JobFindDynamicTarget(job, rank, target)
 	if !ok {
 		return util.HttpErr(http.StatusNotFound, "interface %q not found", target)
+	}
+	if existing.Type != orcapi.InteractiveSessionTypeWeb {
+		return util.UserHttpError("only web interfaces can be removed dynamically")
 	}
 
 	tombstone := orcapi.DynamicTarget{
@@ -2265,7 +2336,6 @@ func IngressUnregisterTargetWithJob(job *orcapi.Job, rank int, target string) *u
 			ingressTeardownFromGateway(session, item.ingress, item.wasInit)
 		}
 	}
-	webSessionsMutex.Unlock()
 
 	db.NewTx0(func(tx *db.Transaction) {
 		db.Exec(
@@ -2285,6 +2355,7 @@ func IngressUnregisterTargetWithJob(job *orcapi.Job, rank int, target string) *u
 			},
 		)
 	})
+	webSessionsMutex.Unlock()
 	return nil
 }
 
@@ -2441,8 +2512,6 @@ func IngressRegisterEndpointsWithJob(job *orcapi.Job, rank int, requestedSuffix 
 			}
 		}
 
-		webSessionsMutex.Unlock()
-
 		if len(deletes) > 0 || len(inserts) > 0 {
 			db.NewTx0(func(tx *db.Transaction) {
 				for _, del := range deletes {
@@ -2500,6 +2569,8 @@ func IngressRegisterEndpointsWithJob(job *orcapi.Job, rank int, requestedSuffix 
 				}
 			})
 		}
+
+		webSessionsMutex.Unlock()
 
 		if didCreateAnyIngress {
 			jobRoutesRefresh()
