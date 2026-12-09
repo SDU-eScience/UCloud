@@ -59,6 +59,25 @@ func AllowNetworkToPublicInternet(policy *networking.NetworkPolicy, ports []int3
 	policy.Spec.Egress = append(policy.Spec.Egress, PublicInternetEgressRule(ports))
 }
 
+func PrivateNetworkInternetEgressExceptions() []string {
+	except := privateNetworkInternetEgressExceptions()
+	settings := ServiceConfig.Compute.PrivateNetworks
+	if settings.Enabled {
+		for _, pool := range settings.CidrPools {
+			prefix, err := netip.ParsePrefix(pool)
+			if err != nil || prefix.Addr().Is4() {
+				continue
+			}
+			canonical := prefix.Masked().String()
+			if !slices.Contains(except, canonical) {
+				except = append(except, canonical)
+			}
+		}
+	}
+	slices.Sort(except)
+	return except
+}
+
 func privateNetworkInternetEgressExceptions() []string {
 	except := append([]string{}, privateNetworkCIDRBlocks...)
 
