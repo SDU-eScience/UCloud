@@ -52,6 +52,8 @@ type completionLeaf struct {
 	Positionals []completionPositional
 	FlagsWord   int
 	Flags       []string
+	// FileFlags complete file paths for their value instead of offering flags.
+	FileFlags []string
 }
 
 type completionPositional struct {
@@ -252,8 +254,25 @@ func completionCollectNode(data *completionData, path []string, node *CommandNod
 
 	leaf.Flags = append(leaf.Flags, completionEscape("--help"))
 
+	for _, flag := range flags {
+		if flag.FlagType == "flag" && completionFileFlag(flag.Name) {
+			leaf.FileFlags = append(leaf.FileFlags, completionEscape(flag.Name))
+		}
+	}
+	sort.Strings(leaf.FileFlags)
+
 	data.Leaves = append(data.Leaves, leaf)
 	return nil
+}
+
+// completionFileFlag marks flag names whose value is a path.
+func completionFileFlag(name string) bool {
+	switch name {
+	case "--file", "-f", "--save":
+		return true
+	default:
+		return false
+	}
 }
 
 func completionTemplate() (*gonjaexec.Template, error) {

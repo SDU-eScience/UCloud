@@ -33,7 +33,17 @@ func HandleHttpErr(httpErr *util.HttpError) error {
 	}
 	switch httpErr.StatusCode {
 	case 403:
-		return fmt.Errorf("Something went wrong try re-connecting by using: ucloud connect")
+		return fmt.Errorf("Your session may have expired. Try re-connecting with: ucloud connect")
 	}
 	return httpErr.AsError()
+}
+
+func HandleHttpErrCtx(context string, httpErr *util.HttpError) error {
+	if httpErr == nil {
+		return nil
+	}
+	if httpErr.StatusCode == 403 {
+		return HandleHttpErr(httpErr)
+	}
+	return fmt.Errorf("%s: %s", context, httpErr.Why)
 }

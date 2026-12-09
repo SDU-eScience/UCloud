@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 type ColorMode int
@@ -55,6 +56,63 @@ func ColorEnabled(w io.Writer) bool {
 func Sgr(n int) string {
 	// Select graphic rendition
 	return "\u001B[" + fmt.Sprint(n) + "m"
+}
+
+// ansiSequenceLength returns the length of the sequence starting after ESC, or 0.
+func ansiSequenceLength(value string) int {
+	if value == "" {
+		return 0
+	}
+	switch value[0] {
+	case '[': // CSI: parameter bytes 0x30-0x3F, intermediate bytes 0x20-0x2F, final byte 0x40-0x7E
+		for i := 1; i < len(value); i++ {
+			c := value[i]
+			if c >= 0x40 && c <= 0x7E {
+				return i + 1
+			}
+			if c < 0x20 || c > 0x3F {
+				return 0
+			}
+		}
+		return 0
+	case ']': // OSC: terminated by BEL or ST (ESC \)
+		for i := 1; i < len(value); i++ {
+			if value[i] == 0x07 {
+				return i + 1
+			}
+			if value[i] == 0x1b && i+1 < len(value) && value[i+1] == '\\' {
+				return i + 2
+			}
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+// stripAnsi removes ANSI escape sequences from value.
+func stripAnsi(value string) string {
+	if !strings.Contains(value, "\x1b") {
+		return value
+	}
+
+	builder := strings.Builder{}
+	for i := 0; i < len(value); {
+		if value[i] == 0x1b {
+			if n := ansiSequenceLength(value[i+1:]); n > 0 {
+				i += 1 + n
+				continue
+			}
+		}
+		builder.WriteByte(value[i])
+		i++
+	}
+	return builder.String()
+}
+
+// PrintableWidth is the number of printable runes in value, ignoring escape sequences.
+func PrintableWidth(value string) int {
+	return utf8.RuneCountInString(stripAnsi(value))
 }
 
 func Escape256Color(n int) string {

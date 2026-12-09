@@ -43,7 +43,7 @@ type VMShellCommand struct {
 }
 
 type VMCreateCommand struct {
-	Image          string `positional:"image" usage:"Image" required:"true"`
+	Image          string `flag:"image" usage:"Image"`
 	Machine        string `flag:"product" usage:"Product"`
 	SSH            bool   `flag:"ssh" usage:"Enable SSH"`
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
@@ -51,6 +51,11 @@ type VMCreateCommand struct {
 	PrivateNetwork string `flag:"private-network" usage:"Private Network"`
 	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
 	Wait           bool   `flag:"wait" usage:"Wait until the VM starts running"`
+	File           string `flag:"file" short:"f" usage:"Read the VM from a YAML file, or - for standard input"`
+	Template       bool   `flag:"template" usage:"Write a YAML template instead of creating a VM"`
+	Save           string `flag:"save" usage:"Template file path"`
+	Stdout         bool   `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
+	Force          bool   `flag:"force" usage:"Overwrite the template file if it already exists"`
 
 	Id string
 }
@@ -81,6 +86,13 @@ type VMAttachCommand struct {
 
 	PublicLinkPort int    `flag:"port" usage:"Public Link Port"`
 	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
+}
+
+func (c *VMCreateCommand) HelpNotes() []string {
+	return []string{
+		"Use --template to generate a YAML VM template. Use --save to change the path, --stdout to print it, and --force to overwrite.",
+		"Use --file to create a VM from YAML, or - to read from standard input.",
+	}
 }
 
 func vmCommandTree() *CommandNode {
@@ -169,6 +181,34 @@ func (c *VMShellCommand) Execute() error {
 }
 
 func (c *VMCreateCommand) Execute() error {
+	if c.Template {
+		return c.executeTemplate()
+	}
+	if c.Save != "" {
+		return fmt.Errorf("--save requires --template")
+	}
+	if c.Stdout {
+		return fmt.Errorf("--stdout requires --template")
+	}
+	if c.Force {
+		return fmt.Errorf("--force requires --template")
+	}
+
+	if c.File != "" {
+		spec, err := c.readTemplateFile()
+		if err != nil {
+			return err
+		}
+		c.Image = spec.Image
+		c.Machine = spec.Machine
+		c.SSH = spec.SSH
+		c.PublicIp = spec.PublicIp
+		c.PublicLink = spec.PublicLink
+		c.PrivateNetwork = spec.PrivateNetwork
+	} else if c.Image == "" {
+		return fmt.Errorf("this command requires an image, use --image <name> or --file <file>")
+	}
+
 	cfg := shared.InitializeUCloudClient()
 
 	if c.PrivateNetwork != "" {

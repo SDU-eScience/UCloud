@@ -107,7 +107,7 @@ func TestVMGetProbe(t *testing.T) {
 }
 
 func TestVMCreateProbe(t *testing.T) {
-	input := []string{"vm", "create", "vm-ubuntu", "--wait"}
+	input := []string{"vm", "create", "--image", "vm-ubuntu", "--wait"}
 	cmd, err := ucloud_cli.Parse(input)
 	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) {
 		return
@@ -134,7 +134,7 @@ func TestVMCreateProbe(t *testing.T) {
 }
 
 func TestVMDeleteProbe(t *testing.T) {
-	create := []string{"vm", "create", "vm-ubuntu"}
+	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
 	assert.NoError(t, createCmd.Execute())
@@ -150,7 +150,7 @@ func TestVMDeleteProbe(t *testing.T) {
 }
 
 func TestVMStopProbe(t *testing.T) {
-	create := []string{"vm", "create", "vm-ubuntu"}
+	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
 	assert.NoError(t, createCmd.Execute())
@@ -187,7 +187,7 @@ func TestVMStopProbe(t *testing.T) {
 }
 
 func TestVMShellProbe(t *testing.T) {
-	create := []string{"vm", "create", "vm-ubuntu"}
+	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
 	assert.NoError(t, createCmd.Execute())
@@ -228,7 +228,7 @@ func TestVMCreateWithPublicIpProbe(t *testing.T) {
 		}
 	})
 
-	vmCreate := []string{"vm", "create", "vm-ubuntu", "--public-ip", ipId}
+	vmCreate := []string{"vm", "create", "--image", "vm-ubuntu", "--public-ip", ipId}
 	vmCreateCmd, err := ucloud_cli.Parse(vmCreate)
 	assert.NoError(t, err)
 	assert.NoError(t, vmCreateCmd.Execute())
@@ -278,7 +278,7 @@ func TestVMCreateWithPublicLinkProbe(t *testing.T) {
 	})
 	fullLink := fmt.Sprintf("app-%s.%s", linkName, "dev.cloud.sdu.dk")
 
-	vmCreate := []string{"vm", "create", "vm-ubuntu", "--public-link", fullLink}
+	vmCreate := []string{"vm", "create", "--image", "vm-ubuntu", "--public-link", fullLink}
 	vmCreateCmd, err := ucloud_cli.Parse(vmCreate)
 	assert.NoError(t, err)
 	assert.NoError(t, vmCreateCmd.Execute())
@@ -445,4 +445,30 @@ func TestVMDetachWithPublicIpProbe(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
+}
+
+func createTestYaml(t *testing.T) {
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--app", "star", "--template", "--save", "star.yaml", "--force"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestJobCreateFromFileProbe(t *testing.T) {
+	createTestYaml(t)
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "star.yaml", "--ws", "personal"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestJobCreateFromFileWithParamsProbe(t *testing.T) {
+	createTestYaml(t)
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--ws", "personal"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
 }
