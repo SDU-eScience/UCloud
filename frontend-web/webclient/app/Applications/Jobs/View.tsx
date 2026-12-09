@@ -976,7 +976,24 @@ interface InterfaceTarget {
 }
 
 function normalizeDynamicTargetKey(rank: number, target?: string): string {
-    const safe = (target ?? "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const lower = (target ?? "").toLowerCase().trim();
+    let safe = "";
+    let lastWasHyphen = false;
+    for (const ch of lower) {
+        if (ch.charCodeAt(0) > 127) continue;
+        if (/\s/.test(ch)) {
+            if (!lastWasHyphen) {
+                safe += "-";
+                lastWasHyphen = true;
+            }
+        } else if (/[a-z0-9-]/.test(ch)) {
+            safe += ch;
+            lastWasHyphen = false;
+        }
+    }
+    if (lastWasHyphen && safe.endsWith("-")) {
+        safe = safe.slice(0, -1);
+    }
     return `${rank}/${safe}`;
 }
 
