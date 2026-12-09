@@ -1,13 +1,14 @@
 import * as React from "react";
 import {useBackendFeatures} from "@/Features/backend";
-import {Feature, hasFeature} from "@/Features";
 import AllocationsV1 from "@/Accounting/AllocationsV1";
 import Allocations from "@/Accounting/Allocations";
+import HexSpin from "@/LoadingIcon/LoadingIcon";
 
 const AllocationsRouter: React.FunctionComponent = () => {
-    useBackendFeatures();
+    const {ready, enabled} = useBackendFeatures();
+    if (!ready) return <HexSpin size={64} />;
 
-    return hasFeature(Feature.ALLOCATIONS_V2) ? <Allocations /> : <AllocationsV1 />;
+    return enabled("allocations-v2") ? <Allocations /> : <AllocationsV1 />;
 };
 
 export default AllocationsRouter;
