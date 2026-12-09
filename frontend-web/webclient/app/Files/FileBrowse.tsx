@@ -2021,8 +2021,12 @@ const ScrollerHighlight = injectStyle("color-list", k => `
         border: 4px solid var(--primaryMain);
         border-radius: 8px;
         filter: opacity(80%);
-        margin-left: -4px;
         margin-top: -4px;
+        margin-left: -4px;
+    }
+
+    ${k} .selector-content div[data-scroller-wrapper] {
+        margin-left: 0px;
     }
 
     .dark ${k} div[data-scroller-wrapper] {
