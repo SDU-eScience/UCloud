@@ -1,3 +1,5 @@
+import {BinaryReader, BinaryWriter} from "@/Utilities/BinaryCodec";
+
 export enum Opcode {
     SysHello = 0x01,
     Ping = 0x02,
@@ -162,136 +164,6 @@ export interface Frame {
     rpcStatus?: number;
 }
 
-class BinaryWriter {
-    private bytes: number[] = [];
-    private encoder = new TextEncoder();
-
-    writeU8(v: number) { this.bytes.push(v & 0xff); }
-
-    writeU32(v: number) {
-        const buf = new ArrayBuffer(4);
-        const dv = new DataView(buf);
-        dv.setUint32(0, v >>> 0, false);
-        this.push(buf);
-    }
-
-    writeUvarint(v: number) {
-        let value = v >>> 0;
-        while (value >= 0x80) {
-            this.writeU8((value & 0x7f) | 0x80);
-            value >>>= 7;
-        }
-        this.writeU8(value);
-    }
-
-    writeS64(v: number) {
-        const buf = new ArrayBuffer(8);
-        const dv = new DataView(buf);
-        dv.setBigInt64(0, BigInt(Math.trunc(v)), false);
-        this.push(buf);
-    }
-
-    writeF64(v: number) {
-        const buf = new ArrayBuffer(8);
-        const dv = new DataView(buf);
-        dv.setFloat64(0, v, false);
-        this.push(buf);
-    }
-
-    writeString(v: string) {
-        const encoded = this.encoder.encode(v);
-        this.writeUvarint(encoded.length);
-        this.writeBytes(encoded);
-    }
-
-    writeBytes(v: Uint8Array) {
-        for (const b of v) this.bytes.push(b);
-    }
-
-    stringByteLength(v: string): number {
-        return this.encoder.encode(v).length;
-    }
-
-    toBytes(): Uint8Array { return new Uint8Array(this.bytes); }
-
-    private push(buf: ArrayBuffer) {
-        const arr = new Uint8Array(buf);
-        for (const b of arr) this.bytes.push(b);
-    }
-}
-
-class BinaryReader {
-    private offset = 0;
-    private decoder = new TextDecoder();
-
-    constructor(private readonly bytes: Uint8Array) {}
-
-    readU8(): number {
-        this.ensure(1);
-        return this.bytes[this.offset++];
-    }
-
-    readU32(): number {
-        this.ensure(4);
-        const dv = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 4);
-        const val = dv.getUint32(0, false);
-        this.offset += 4;
-        return val;
-    }
-
-    readUvarint(): number {
-        let result = 0;
-        let shift = 0;
-        for (;;) {
-            const next = this.readU8();
-            result += (next & 0x7f) * Math.pow(2, shift);
-            if ((next & 0x80) === 0) break;
-            shift += 7;
-            if (shift > 31) {
-                // Values above 2^32 are not meaningful on the web client side; treat as corrupt.
-                throw new Error("uvarint overflow");
-            }
-        }
-        return result >>> 0;
-    }
-
-    readS64(): number {
-        this.ensure(8);
-        const dv = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 8);
-        const val = Number(dv.getBigInt64(0, false));
-        this.offset += 8;
-        return val;
-    }
-
-    readF64(): number {
-        this.ensure(8);
-        const dv = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 8);
-        const val = dv.getFloat64(0, false);
-        this.offset += 8;
-        return val;
-    }
-
-    readString(): string {
-        const len = this.readUvarint();
-        return this.decoder.decode(this.readBytes(len));
-    }
-
-    readBytes(len: number): Uint8Array {
-        this.ensure(len);
-        const out = this.bytes.slice(this.offset, this.offset + len);
-        this.offset += len;
-        return out;
-    }
-
-    isAtEnd(): boolean { return this.offset >= this.bytes.length; }
-
-    private ensure(length: number) {
-        if (this.offset + length > this.bytes.length) {
-            throw new Error("binary frame out-of-bounds read");
-        }
-    }
-}
-
 export function encodeFrame(frame: Frame): Uint8Array {
     const w = new BinaryWriter();
     w.writeU8(frame.opcode);
@@ -300,12 +172,11 @@ export function encodeFrame(frame: Frame): Uint8Array {
 
     switch (frame.opcode) {
         case Opcode.SysHello: {
-            const payload = frame.sysHello ?? "";
-            const payloadBytes = w.stringByteLength(payload);
-            if (payloadBytes >= 64 * 1024) {
-                throw new Error(`sys hello payload too large (${payloadBytes} bytes)`);
+            const encoded = new TextEncoder().encode(frame.sysHello ?? "");
+            if (encoded.byteLength >= 64 * 1024) {
+                throw new Error(`sys hello payload too large (${encoded.byteLength} bytes)`);
             }
-            w.writeString(payload);
+            w.writeBytesPrefixed(encoded);
             break;
         }
         case Opcode.Ping:
