@@ -278,10 +278,69 @@ type InferenceChatRequest struct {
 type InferenceChatMessage struct {
 	Role       string                      `json:"role"`
 	Content    InferenceChatMessageContent `json:"content"`
-	Reasoning  InferenceChatMessageContent `json:"reasoning"`
+	Reasoning  InferenceChatMessageContent `json:"reasoning,omitempty"`
 	Name       string                      `json:"name,omitempty"`
 	ToolCalls  []InferenceChatToolCall     `json:"tool_calls,omitempty"`
 	ToolCallID string                      `json:"tool_call_id,omitempty"`
+}
+
+func (m InferenceChatMessage) MarshalJSON() ([]byte, error) {
+	type inferenceChatMessageOut struct {
+		Role             string                       `json:"role"`
+		Content          InferenceChatMessageContent  `json:"content"`
+		Reasoning        *InferenceChatMessageContent `json:"reasoning,omitempty"`
+		ReasoningContent *InferenceChatMessageContent `json:"reasoning_content,omitempty"`
+		Name             string                       `json:"name,omitempty"`
+		ToolCalls        []InferenceChatToolCall      `json:"tool_calls,omitempty"`
+		ToolCallID       string                       `json:"tool_call_id,omitempty"`
+	}
+	out := inferenceChatMessageOut{
+		Role:       m.Role,
+		Content:    m.Content,
+		Name:       m.Name,
+		ToolCalls:  m.ToolCalls,
+		ToolCallID: m.ToolCallID,
+	}
+	if !m.Reasoning.isEmpty() {
+		r := m.Reasoning
+		out.Reasoning = &r
+		out.ReasoningContent = &r
+	}
+	return json.Marshal(out)
+}
+
+func inferenceMarshalUpstreamChatRequest(req InferenceChatRequest) ([]byte, error) {
+	type upstreamMessage struct {
+		Role             string                       `json:"role"`
+		Content          InferenceChatMessageContent  `json:"content"`
+		ReasoningContent *InferenceChatMessageContent `json:"reasoning_content,omitempty"`
+		Name             string                       `json:"name,omitempty"`
+		ToolCalls        []InferenceChatToolCall      `json:"tool_calls,omitempty"`
+		ToolCallID       string                       `json:"tool_call_id,omitempty"`
+	}
+	type inferenceChatRequestAlias InferenceChatRequest
+	msgs := make([]upstreamMessage, len(req.Messages))
+	for i, m := range req.Messages {
+		um := upstreamMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			Name:       m.Name,
+			ToolCalls:  m.ToolCalls,
+			ToolCallID: m.ToolCallID,
+		}
+		if !m.Reasoning.isEmpty() {
+			r := m.Reasoning
+			um.ReasoningContent = &r
+		}
+		msgs[i] = um
+	}
+	return json.Marshal(struct {
+		inferenceChatRequestAlias
+		Messages []upstreamMessage `json:"messages"`
+	}{
+		inferenceChatRequestAlias: inferenceChatRequestAlias(req),
+		Messages:                  msgs,
+	})
 }
 
 func (m *InferenceChatMessage) UnmarshalJSON(data []byte) error {
@@ -337,6 +396,14 @@ func (u InferenceChatUrl) MarshalJSON() ([]byte, error) {
 
 func inferenceChatTextContent(text string) InferenceChatMessageContent {
 	return InferenceChatMessageContent{Text: text}
+}
+
+func (c InferenceChatMessageContent) isEmpty() bool {
+	if c.Text != "" || len(c.Parts) > 0 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(c.raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte(`""`)) || bytes.Equal(trimmed, []byte("null"))
 }
 
 func (c InferenceChatMessageContent) String() string {
@@ -692,7 +759,7 @@ func InferenceChatEx(ctx context.Context, owner apm.WalletOwner, username string
 	defer release()
 	history.Model = model.Endpoint.BackendModelName
 
-	body, err := json.Marshal(history)
+	body, err := inferenceMarshalUpstreamChatRequest(history)
 	if err != nil {
 		requestOutcome = "client_error"
 		return InferenceChatResponse{}, util.HttpErr(http.StatusBadRequest, "invalid request")
@@ -844,7 +911,7 @@ func InferenceChatStreaming(ctx context.Context, owner apm.WalletOwner, username
 
 		usageSeen := InferenceChatUsage{}
 		var outputSeen strings.Builder
-		body, err := json.Marshal(history)
+		body, err := inferenceMarshalUpstreamChatRequest(history)
 		if err != nil {
 			return
 		}
