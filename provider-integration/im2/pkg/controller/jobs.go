@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -1416,18 +1417,25 @@ func initJobs() {
 				found := false
 				for _, session := range webSessions {
 					for _, ing := range session.IngressBySuffix {
-						if ing.AuthToken.Present && ing.AuthToken.Value == token {
+						if ing.AuthToken.Present && subtle.ConstantTimeCompare([]byte(ing.AuthToken.Value), []byte(token)) == 1 {
+							isHTTPS := request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https") || request.URL.Scheme == "https"
 							authCookie := http.Cookie{
 								Name:     fmt.Sprintf("ucloud-compute-session-%v-%v-%v", ing.JobId, ing.Rank, ing.Suffix),
 								Value:    token,
-								Secure:   request.URL.Scheme == "https",
+								Secure:   isHTTPS,
 								HttpOnly: true,
+								SameSite: http.SameSiteLaxMode,
 								MaxAge:   1000 * 60 * 60 * 24 * 30,
 								Path:     "/",
 								Domain:   request.URL.Host,
 							}
 							http.SetCookie(writer, &authCookie)
-							writer.Header().Set("Location", "/")
+							redirect := "/"
+							if next := request.URL.Query().Get("redirect"); jobIsSafeRelativeRedirect(next) {
+								redirect = next
+							}
+							jobWriteAuthRedirectHeaders(writer)
+							writer.Header().Set("Location", redirect)
 							writer.WriteHeader(http.StatusFound)
 							found = true
 							break
