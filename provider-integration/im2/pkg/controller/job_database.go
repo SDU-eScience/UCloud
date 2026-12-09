@@ -328,6 +328,16 @@ func metricJobTrack(region string) prometheus.Summary {
 	})
 }
 
+func JobRetrieveActive(jobId string) (*orc.Job, bool) {
+	if !RunsServerCode() {
+		return nil, false
+	}
+	activeJobsMutex.RLock()
+	job, ok := activeJobs[jobId]
+	activeJobsMutex.RUnlock()
+	return job, ok
+}
+
 func JobRetrieve(jobId string) (*orc.Job, bool) {
 	if RunsServerCode() {
 		activeJobsMutex.RLock()

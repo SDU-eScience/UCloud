@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,10 +31,16 @@ func writeHelp() {
 	f.AppendField("private-network ls", "List private networks")
 	f.AppendField("private-network get <name>", "Show details of a private network")
 	f.AppendField("job", "Show details about the current job")
+	f.AppendField("interface expose <port> [flags]", "Expose a port on a private web link")
+	f.AppendField("interface list", "List exposed dynamic interfaces")
+	f.AppendField("interface remove <name>", "Remove an exposed dynamic interface")
 	f.AppendSeparator()
 	f.AppendField("Examples", "ucloud introspect private-network ls")
 	f.AppendField("", "ucloud introspect private-network get foo -json")
 	f.AppendField("", "ucloud introspect job -json")
+	f.AppendField("", "ucloud interface expose 3000 -name app")
+	f.AppendField("", "ucloud interface list")
+	f.AppendField("", "ucloud interface remove app")
 	f.Print()
 }
 
@@ -86,6 +93,9 @@ func Launch() {
 
 	case "ucx-publish":
 		UcxPublishCommand(args[1:])
+
+	case "interface", "interfaces":
+		InterfaceCommand(args[1:])
 
 	case "introspect":
 		args = args[1:]
@@ -282,4 +292,163 @@ func JobCommand(args []string) {
 	}
 	f.Print()
 	return
+}
+
+func InterfaceCommand(args []string) {
+	command := "ls"
+	commandArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command = args[0]
+		commandArgs = args[1:]
+	}
+
+	switch {
+	case cli.IsListCommand(command):
+		fs := flag.NewFlagSet("interface list", flag.ContinueOnError)
+		jsonOutput := fs.Bool("json", false, "Print JSON output")
+		gerr := fs.Parse(commandArgs)
+		cli.HandleError("parsing flags", gerr)
+		if fs.NArg() > 0 {
+			cli.HandleError("parsing flags", fmt.Errorf("unexpected argument: %s", fs.Arg(0)))
+		}
+
+		response, err := InterfaceList.Invoke(IntrospectAuthRequest{Token: token})
+		cli.HandleError("listing interfaces", err.AsError())
+
+		if *jsonOutput {
+			writeJSON(response)
+			return
+		}
+		if len(response.Interfaces) == 0 {
+			termio.WriteLine("No dynamic interfaces exposed for job %s.", response.JobId)
+			return
+		}
+
+		t := termio.Table{}
+		t.AppendHeader("Name")
+		t.AppendHeader("Port")
+		t.AppendHeader("TLS")
+		t.AppendHeader("Hostname")
+		for _, item := range response.Interfaces {
+			t.Cell("%s", item.Name)
+			t.Cell("%d", item.Port)
+			t.Cell("%t", item.TLS)
+			t.Cell("%s", item.Hostname)
+		}
+		t.Print()
+
+	case command == "expose" || command == "add" || command == "open":
+		var name string
+		var tlsFlag bool
+		var jsonOutput bool
+		var positional []string
+		for i := 0; i < len(commandArgs); i++ {
+			arg := commandArgs[i]
+			switch {
+			case arg == "-tls" || arg == "--tls":
+				tlsFlag = true
+			case arg == "-json" || arg == "--json":
+				jsonOutput = true
+			case arg == "-name" || arg == "--name":
+				if i+1 >= len(commandArgs) {
+					cli.HandleError("parsing flags", fmt.Errorf("flag %s requires a value", arg))
+				}
+				i++
+				name = strings.TrimSpace(commandArgs[i])
+			case strings.HasPrefix(arg, "-name="):
+				name = strings.TrimSpace(strings.TrimPrefix(arg, "-name="))
+			case strings.HasPrefix(arg, "--name="):
+				name = strings.TrimSpace(strings.TrimPrefix(arg, "--name="))
+			case strings.HasPrefix(arg, "-"):
+				cli.HandleError("parsing flags", fmt.Errorf("unknown flag: %s", arg))
+			default:
+				positional = append(positional, arg)
+			}
+		}
+
+		var portStr string
+		switch len(positional) {
+		case 1:
+			portStr = positional[0]
+		case 2:
+			if _, parseErr := strconv.Atoi(positional[0]); parseErr == nil {
+				portStr = positional[0]
+				if name == "" {
+					name = strings.TrimSpace(positional[1])
+				}
+			} else {
+				if name == "" {
+					name = strings.TrimSpace(positional[0])
+				}
+				portStr = positional[1]
+			}
+		default:
+			termio.WriteStyledLine(termio.Bold, termio.Red, 0, "Usage: ucloud interface expose [name] <port> [-name <name>] [-tls] [-json]")
+			os.Exit(1)
+		}
+
+		port, parseErr := strconv.Atoi(portStr)
+		if parseErr != nil || port < 1 || port > 65535 {
+			cli.HandleError("parsing port", fmt.Errorf("invalid port %q: expected 1..65535", portStr))
+		}
+
+		response, err := InterfaceExpose.Invoke(InterfaceExposeRequest{
+			Token: token,
+			Name:  name,
+			Port:  port,
+			TLS:   tlsFlag,
+		})
+		cli.HandleError("exposing interface", err.AsError())
+
+		if jsonOutput {
+			writeJSON(response)
+			return
+		}
+
+		f := termio.Frame{}
+		f.AppendTitle("Interface exposed")
+		f.AppendField("Name", response.Interface.Name)
+		f.AppendField("Port", fmt.Sprintf("%d", response.Interface.Port))
+		f.AppendField("Hostname", response.Interface.Hostname)
+		f.AppendField("Open via CLI", fmt.Sprintf("ucloud job open %s --name %s", response.JobId, response.Interface.Name))
+		if response.Warning != "" {
+			f.AppendField("Warning", response.Warning)
+		}
+		f.Print()
+
+	case command == "remove" || command == "rm" || command == "delete" || command == "close":
+		var jsonOutput bool
+		var positional []string
+		for _, arg := range commandArgs {
+			switch arg {
+			case "-json", "--json":
+				jsonOutput = true
+			default:
+				if strings.HasPrefix(arg, "-") {
+					cli.HandleError("parsing flags", fmt.Errorf("unknown flag: %s", arg))
+				}
+				positional = append(positional, arg)
+			}
+		}
+		if len(positional) != 1 {
+			termio.WriteStyledLine(termio.Bold, termio.Red, 0, "Usage: ucloud interface remove <name> [-json]")
+			os.Exit(1)
+		}
+		name := strings.TrimSpace(positional[0])
+		response, err := InterfaceRemove.Invoke(InterfaceRemoveRequest{
+			Token: token,
+			Name:  name,
+		})
+		cli.HandleError("removing interface", err.AsError())
+
+		if jsonOutput {
+			writeJSON(response)
+			return
+		}
+		termio.WriteLine("Removed interface %s.", name)
+
+	default:
+		writeHelp()
+		os.Exit(1)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -543,6 +544,7 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 	flags := controller.RegisteredIngressFlags(0)
 
 	port := app.Web.Value.Port
+	dynTLS := false
 	if app.ApplicationType == orc.ApplicationTypeVnc {
 		port = app.Vnc.Value.Port
 		flags = controller.RegisteredIngressFlagsVnc
@@ -551,27 +553,16 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 	}
 
 	if target.Present {
-		updates := job.Updates
-		length := len(updates)
-		for i := 0; i < length; i++ {
-			update := &job.Updates[i]
-			if strings.HasPrefix(update.Status.Value, "Target: ") {
-				asJson := strings.TrimPrefix(update.Status.Value, "Target: ")
-				var dynTarget orc.DynamicTarget
-				err := json.Unmarshal([]byte(asJson), &dynTarget)
-				if err != nil {
-					continue
-				}
-
-				if dynTarget.Target == target.Value && dynTarget.Rank == rank {
-					port = uint16(dynTarget.Port)
-					if dynTarget.Type == orc.InteractiveSessionTypeVnc {
-						flags = controller.RegisteredIngressFlagsVnc
-					} else {
-						flags = controller.RegisteredIngressFlagsWeb
-					}
-				}
-			}
+		dynTarget, found := controller.JobFindDynamicTarget(job, rank, target.Value)
+		if !found {
+			return controller.ConfiguredWebSessionResult{}, util.HttpErr(http.StatusNotFound, "unknown dynamic interface: %s", target.Value)
+		}
+		port = uint16(dynTarget.Port)
+		dynTLS = dynTarget.TLS
+		if dynTarget.Type == orc.InteractiveSessionTypeVnc {
+			flags = controller.RegisteredIngressFlagsVnc
+		} else {
+			flags = controller.RegisteredIngressFlagsWeb
 		}
 	}
 
@@ -610,7 +601,7 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 			TargetDomain: ingress.TargetDomain,
 			Flags:        flags,
 			IsPublic:     ingress.IsPublic,
-			TLS:          ingress.TLS,
+			TLS:          ingress.TLS || dynTLS,
 		})
 	}
 
@@ -618,6 +609,15 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 }
 
 func serverFindIngress(job *orc.Job, rank int, suffix util.Option[string]) []controller.ConfiguredWebIngress {
+	if suffix.Present {
+		return []controller.ConfiguredWebIngress{
+			{
+				IsPublic:     false,
+				TargetDomain: ServiceConfig.Compute.Web.Prefix + job.Id + "-" + fmt.Sprint(rank) + suffix.Value + ServiceConfig.Compute.Web.Suffix,
+			},
+		}
+	}
+
 	result := []controller.ConfiguredWebIngress{}
 	for _, resource := range job.Specification.Resources {
 		if resource.Type == orc.AppParameterValueTypeIngress {

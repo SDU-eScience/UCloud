@@ -58,6 +58,8 @@ type DynamicTarget struct {
 	Target      string                 `json:"target"`
 	Port        int                    `json:"port"`
 	DefaultName util.Option[string]    `json:"defaultName"`
+	TLS         bool                   `json:"tls,omitempty"`
+	Removed     bool                   `json:"removed,omitempty"`
 }
 
 // JobState describes the outcome of workload execution, rather than merely whether
@@ -445,7 +447,7 @@ func VerifyParameterType(param *ApplicationParameter, value *AppParameterValue) 
 
 type JobSupport struct {
 	Product apm.ProductReference `json:"product"`
-	Docker struct {
+	Docker  struct {
 		UniversalBackendSupport
 		ApplicationVariants bool `json:"applicationVariants,omitempty"`
 		ContainerSnapshots  bool `json:"containerSnapshots,omitempty"`

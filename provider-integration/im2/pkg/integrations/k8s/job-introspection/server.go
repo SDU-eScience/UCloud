@@ -157,6 +157,83 @@ func InitServerHandlers() {
 			BinaryName: result.BinaryName,
 		}, nil
 	})
+
+	InterfaceExpose.Handler(func(info rpc.RequestInfo, request InterfaceExposeRequest) (InterfaceExposeResponse, *util.HttpError) {
+		jobId, _, ok := Authenticate(request.Token)
+		if !ok {
+			return InterfaceExposeResponse{}, util.HttpErr(http.StatusForbidden, "forbidden")
+		}
+		job, ok := ctrl.JobRetrieve(jobId)
+		if !ok {
+			return InterfaceExposeResponse{}, util.HttpErr(http.StatusNotFound, "job not found")
+		}
+
+		dyn, hostname, regErr := ctrl.JobRegisterDynamicInterface(job, 0, request.Name, request.Port, request.TLS)
+		if regErr != nil {
+			return InterfaceExposeResponse{}, regErr
+		}
+
+		reachable, probeStatus, warning := JobProbeDynamicPortWarning(job, uint16(dyn.Port))
+
+		return InterfaceExposeResponse{
+			JobId: job.Id,
+			Interface: JobInterfaceInfo{
+				Name:        dyn.Target,
+				Port:        dyn.Port,
+				TLS:         dyn.TLS,
+				Hostname:    hostname,
+				Reachable:   reachable,
+				ProbeStatus: probeStatus,
+			},
+			Warning: warning,
+		}, nil
+	})
+
+	InterfaceList.Handler(func(info rpc.RequestInfo, request IntrospectAuthRequest) (InterfaceListResponse, *util.HttpError) {
+		jobId, _, ok := Authenticate(request.Token)
+		if !ok {
+			return InterfaceListResponse{}, util.HttpErr(http.StatusForbidden, "forbidden")
+		}
+		job, ok := ctrl.JobRetrieve(jobId)
+		if !ok {
+			return InterfaceListResponse{}, util.HttpErr(http.StatusNotFound, "job not found")
+		}
+
+		targets := ctrl.JobResolveDynamicTargets(job)
+		items := make([]JobInterfaceInfo, 0, len(targets))
+		for _, target := range targets {
+			if target.Type != orc.InteractiveSessionTypeWeb || target.Rank != 0 {
+				continue
+			}
+			hostname, _ := ctrl.JobPrivateWebHostname(job.Id, target.Rank, target.Target)
+			items = append(items, JobInterfaceInfo{
+				Name:     target.Target,
+				Port:     target.Port,
+				TLS:      target.TLS,
+				Hostname: hostname,
+			})
+		}
+		return InterfaceListResponse{
+			JobId:      job.Id,
+			Interfaces: items,
+		}, nil
+	})
+
+	InterfaceRemove.Handler(func(info rpc.RequestInfo, request InterfaceRemoveRequest) (InterfaceRemoveResponse, *util.HttpError) {
+		jobId, _, ok := Authenticate(request.Token)
+		if !ok {
+			return InterfaceRemoveResponse{}, util.HttpErr(http.StatusForbidden, "forbidden")
+		}
+		job, ok := ctrl.JobRetrieve(jobId)
+		if !ok {
+			return InterfaceRemoveResponse{}, util.HttpErr(http.StatusNotFound, "job not found")
+		}
+
+		if remErr := ctrl.JobUnregisterDynamicInterface(job, 0, request.Name); remErr != nil {
+			return InterfaceRemoveResponse{}, remErr
+		}
+		return InterfaceRemoveResponse{Removed: true}, nil
+	})
 }
 
 func EnsureToken(jobId string, vmaSrvToken util.Option[string]) (string, string) {
