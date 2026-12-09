@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -241,6 +243,58 @@ func jobFinishedTimestamp(job *orcapi.Job, fallback time.Time) time.Time {
 func jobRequestWantsHtml(r *http.Request) bool {
 	accept := strings.ToLower(r.Header.Get("Accept"))
 	return strings.Contains(accept, "text/html")
+}
+
+func jobIsSafeRelativeRedirect(target string) bool {
+	if target == "" || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") {
+		return false
+	}
+	return !strings.ContainsAny(target, "\\\r\n")
+}
+
+func jobAutoReauthRedirectUrl(request *http.Request, host string) (string, bool) {
+	if request.Method != http.MethodGet || !jobRequestWantsHtml(request) {
+		return "", false
+	}
+	if secFetchMode := strings.ToLower(strings.TrimSpace(request.Header.Get("Sec-Fetch-Mode"))); secFetchMode != "" && secFetchMode != "navigate" {
+		return "", false
+	}
+	if secFetchDest := strings.ToLower(strings.TrimSpace(request.Header.Get("Sec-Fetch-Dest"))); secFetchDest != "" && secFetchDest != "document" {
+		return "", false
+	}
+
+	jobId, rank, target, isJobHost := cfg.WebParseJobHostname(host)
+	if !isJobHost || jobId == "" || rank < 0 {
+		return "", false
+	}
+
+	baseUrl := strings.TrimRight(jobUcloudUrl(), "/")
+	if baseUrl == "" {
+		return "", false
+	}
+
+	prefix := fmt.Sprintf("/ucloud/%v/session-unavailable", cfg.Provider.Id)
+	returnPath := strings.TrimPrefix(request.URL.Path, prefix)
+	if returnPath == "" {
+		returnPath = "/"
+	} else if !strings.HasPrefix(returnPath, "/") {
+		returnPath = "/" + returnPath
+	}
+	if request.URL.RawQuery != "" {
+		returnPath += "?" + request.URL.RawQuery
+	}
+
+	query := url.Values{}
+	query.Set("job", jobId)
+	query.Set("rank", strconv.Itoa(rank))
+	if target != "" {
+		query.Set("target", target)
+	}
+	if returnPath != "/" && jobIsSafeRelativeRedirect(returnPath) {
+		query.Set("returnPath", returnPath)
+	}
+
+	return baseUrl + "/app/applications/web-auth?" + query.Encode(), true
 }
 
 func jobWriteJson(writer http.ResponseWriter, statusCode int, payload any) {
@@ -554,6 +608,15 @@ func jobHandleSessionUnavailable(writer http.ResponseWriter, request *http.Reque
 		}
 	}
 
+	if redirectUrl, ok := jobAutoReauthRedirectUrl(request, host); ok {
+		writer.Header().Set("Cache-Control", "no-store")
+		writer.Header().Set("Referrer-Policy", "no-referrer")
+		writer.Header().Set("X-Frame-Options", "DENY")
+		writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		http.Redirect(writer, request, redirectUrl, http.StatusFound)
+		return
+	}
+
 	jobRenderUnauthenticatedPage(writer, request, host)
 }
 
@@ -568,5 +631,14 @@ func jobServeAuthorizeAppNotFound(writer http.ResponseWriter, request *http.Requ
 			}
 		}
 	}
+	if redirectUrl, ok := jobAutoReauthRedirectUrl(request, host); ok {
+		writer.Header().Set("Cache-Control", "no-store")
+		writer.Header().Set("Referrer-Policy", "no-referrer")
+		writer.Header().Set("X-Frame-Options", "DENY")
+		writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		http.Redirect(writer, request, redirectUrl, http.StatusFound)
+		return
+	}
+
 	jobRenderUnauthenticatedPage(writer, request, host)
 }

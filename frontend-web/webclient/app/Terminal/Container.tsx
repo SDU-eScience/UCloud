@@ -1458,7 +1458,7 @@ export const TerminalContainer: React.FunctionComponent = () => {
                 <span>{activeV2ConnNotice || "Terminal connection disconnected."}</span>
                 <Button
                     type="button"
-                    color="linkColor"
+                    color="primaryMain"
                     textColor="fixedWhite"
                     height="24px"
                     onClick={() => {

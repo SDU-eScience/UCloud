@@ -60,6 +60,7 @@ type AgentHostTurn struct {
 	Thread                  agentloop.AgentPersistedThread
 	InternetAccess          string
 	InternetAccessRequested bool
+	AllowExposePorts        bool
 	WorkDir                 string
 	WorkbenchId             string
 	WorkbenchName           string
@@ -172,6 +173,7 @@ func agentHostNewServer() *AgentHostServer {
 				targets = append(targets, turn)
 			}
 		}
+		agentHostRefreshIdleLocked(srv)
 		srv.Mu.Unlock()
 		for _, turn := range targets {
 			agentHostEmit(turn, agentloop.AgentStreamEvent{
@@ -197,7 +199,8 @@ func agentHostRefreshIdleLocked(srv *AgentHostServer) {
 			activeTurns++
 		}
 	}
-	if srv.UpgradePending && activeTurns == 0 {
+	hasRunningProcesses := srv.Processes != nil && srv.Processes.HasRunning()
+	if srv.UpgradePending && activeTurns == 0 && !hasRunningProcesses {
 		if srv.IdleTimer != nil {
 			srv.IdleTimer.Stop()
 			srv.IdleTimer = nil
@@ -206,7 +209,7 @@ func agentHostRefreshIdleLocked(srv *AgentHostServer) {
 		go onIdle()
 		return
 	}
-	if srv.ActiveConns > 0 || activeTurns > 0 {
+	if srv.ActiveConns > 0 || activeTurns > 0 || hasRunningProcesses {
 		if srv.IdleTimer != nil {
 			srv.IdleTimer.Stop()
 			srv.IdleTimer = nil
@@ -224,10 +227,11 @@ func agentHostRefreshIdleLocked(srv *AgentHostServer) {
 				}
 				turn.Mu.Unlock()
 			}
+			runningProcs := srv.Processes != nil && srv.Processes.HasRunning()
 			srv.IdleTimer = nil
 			onIdle := srv.OnIdle
 			srv.Mu.Unlock()
-			if stillActive == 0 && onIdle != nil {
+			if stillActive == 0 && !runningProcs && onIdle != nil {
 				onIdle()
 			}
 		})
@@ -803,6 +807,14 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 	maxIter := payload.MaxIterations
 	lowTimeWarned := false
 
+	for _, skill := range payload.PreloadedSkills {
+		if skill.Scope != "workbench" && len(skill.StageFiles) > 0 {
+			_, _ = agentloop.AgentStageSkillFilesNoFollow(skill)
+		}
+	}
+	var seenNestedMu sync.Mutex
+	seenNestedDirs := map[string]bool{}
+
 	isSubagent := strings.TrimSpace(payload.ParentThreadId) != ""
 	subagentMode := strings.TrimSpace(payload.SubagentMode)
 
@@ -826,6 +838,8 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 			tools = []agentloop.AgentChatTool{
 				agentloop.AgentToolDefBash(),
 				agentloop.AgentToolDefAttachJobFile(),
+				agentloop.AgentToolDefExposePort(),
+				agentloop.AgentToolDefClosePort(),
 				agentloop.AgentToolDefRequestExtendTime(),
 			}
 			tools = append(tools, agentloop.AgentFileTools()...)
@@ -834,10 +848,18 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 				tools = append(tools, agentloop.AgentToolDefRequestFolderMount())
 			}
 			if !isSubagent {
-				tools = append(tools, agentloop.AgentToolDefSpawnSubagent(), agentloop.AgentToolDefSubagent())
+				tools = append(tools, agentloop.AgentToolDefQuestion(), agentloop.AgentToolDefSpawnSubagent(), agentloop.AgentToolDefSubagent())
 				if ws != nil && strings.TrimSpace(ws.WorkbenchId) != "" {
 					tools = append(tools, agentloop.AgentToolDefTestInitScript(ws.InitScriptCacheEnabled))
 					tools = append(tools, agentloop.AgentToolDefProposeInitScriptUpdate(false))
+				}
+			}
+		}
+		if ws != nil {
+			for _, s := range ws.Skills {
+				if !s.DisableModelInvocation {
+					tools = append(tools, agentloop.AgentToolDefSkill())
+					break
 				}
 			}
 		}
@@ -874,6 +896,7 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 					turn.InternetAccess = strings.TrimSpace(wsCtx.InternetAccess)
 				}
 				turn.InternetAccessRequested = wsCtx.InternetAccessRequested
+				turn.AllowExposePorts = wsCtx.AllowExposePorts
 				turn.Mu.Unlock()
 			}
 			tools := buildTools(wsCtx)
@@ -890,6 +913,12 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 			internetEnabled := turn.InternetAccess == "enabled" || turn.InternetAccess == "granted"
 			internetRequested := turn.InternetAccessRequested
 			turn.Mu.Unlock()
+			var wsInstructions []agentloop.AgentInstructionEntry
+			var wsSkills []agentloop.AgentSkillSummary
+			if wsCtx != nil {
+				wsInstructions = wsCtx.Instructions
+				wsSkills = wsCtx.Skills
+			}
 			sysPrompt := agentloop.AgentBuildSystemPrompt(agentloop.AgentPromptOptions{
 				ModelTitle:              payload.ModelTitle,
 				ModelProvider:           payload.ModelProvider,
@@ -902,6 +931,8 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 				Workspace:               wsCtx,
 				IsSubagent:              isSubagent,
 				SubagentMode:            subagentMode,
+				Instructions:            wsInstructions,
+				Skills:                  wsSkills,
 			})
 			if len(req.Messages) > 0 && req.Messages[0].Role == "system" && req.Messages[0].Content.String() != sysPrompt {
 				req.Messages[0].Content = agentloop.AgentTextContent(sysPrompt)
@@ -930,7 +961,7 @@ func agentHostRunTurn(srv *AgentHostServer, ctx context.Context, turn *AgentHost
 			return "internet access is disabled for this workbench"
 		},
 		ExecuteTool: func(toolCtx context.Context, call agentloop.AgentChatToolCall) agentloop.AgentToolResult {
-			return agentHostExecuteTool(toolCtx, httpClient, srv, turn, call, webFetchCacheDir)
+			return agentHostExecuteTool(toolCtx, httpClient, srv, turn, call, webFetchCacheDir, &seenNestedMu, seenNestedDirs)
 		},
 		OnDelta: func(contentDelta string, reasoningDelta string, tokens int64) {
 			bufMu.Lock()
@@ -1119,6 +1150,8 @@ func agentHostExecuteTool(
 	turn *AgentHostTurn,
 	call agentloop.AgentChatToolCall,
 	webFetchCacheDir string,
+	seenNestedMu *sync.Mutex,
+	seenNestedDirs map[string]bool,
 ) agentloop.AgentToolResult {
 	name := strings.TrimSpace(call.Function.Name)
 	if call.Id == "" {
@@ -1447,10 +1480,123 @@ func agentHostExecuteTool(
 		}
 		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
 
-	case "generate_image", "edit_image", "transcribe_file", agentloop.AgentToolNameAttachJobFile, agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
+	case agentloop.AgentToolNameQuestion:
+		questions, errMsg := agentloop.AgentParseQuestionArgs(call)
+		if errMsg != "" {
+			return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, errMsg), Error: errMsg}
+		}
+		title := questions[0].Header
+		if len(questions) > 1 {
+			title = fmt.Sprintf("%d questions", len(questions))
+		}
+		decision := agentHostRequestApproval(ctx, client, turn, agentloop.AgentPendingApproval{
+			Active:     true,
+			Kind:       agentloop.AgentApprovalQuestion,
+			ThreadId:   turn.ThreadId,
+			ToolCallId: call.Id,
+			Title:      title,
+			Questions:  questions,
+		})
+		return agentloop.AgentFormatQuestionResult(call.Id, questions, decision)
+
+	case agentloop.AgentToolNameExposePort:
+		var args struct {
+			Port   int    `json:"port"`
+			Name   string `json:"name"`
+			Reason string `json:"reason"`
+			TLS    bool   `json:"tls"`
+			Path   string `json:"path"`
+		}
+		if errMsg := agentloop.AgentToolDecodeArgs(call, &args); errMsg != "" {
+			return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, errMsg), Error: errMsg}
+		}
+		if args.Port < 1 || args.Port > 65535 {
+			msg := "port must be between 1 and 65535"
+			return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
+		}
+		portName := strings.TrimSpace(args.Name)
+		if portName == "" {
+			portName = fmt.Sprintf("port-%d", args.Port)
+		}
+		portPath := strings.TrimSpace(args.Path)
+		if portPath != "" && (!strings.HasPrefix(portPath, "/") || strings.HasPrefix(portPath, "//")) {
+			msg := "path must be a relative path starting with /"
+			return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
+		}
+
+		turn.Mu.Lock()
+		allowExpose := turn.AllowExposePorts
+		workbenchId := turn.WorkbenchId
+		turn.Mu.Unlock()
+
+		if !allowExpose {
+			decision := agentHostRequestApproval(ctx, client, turn, agentloop.AgentPendingApproval{
+				Active:         true,
+				Kind:           agentloop.AgentApprovalExposePort,
+				ThreadId:       turn.ThreadId,
+				ToolCallId:     call.Id,
+				WorkbenchId:    workbenchId,
+				Title:          fmt.Sprintf("Expose port %d (%s)?", args.Port, portName),
+				Reason:         strings.TrimSpace(args.Reason),
+				ExposePortName: portName,
+				ExposePort:     args.Port,
+				ExposePortTLS:  args.TLS,
+				ExposePortPath: portPath,
+			})
+			if !decision.Approved {
+				msg := decision.Error
+				if msg == "" {
+					msg = "port exposure was declined by the user"
+				}
+				return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
+			}
+			if decision.AlwaysAllow {
+				turn.Mu.Lock()
+				turn.AllowExposePorts = true
+				turn.Mu.Unlock()
+			}
+		}
+
+		proxyCall := call
+		proxyCall.Function.Arguments = agentloop.AgentToolJSON(map[string]any{
+			"port": args.Port,
+			"name": portName,
+			"tls":  args.TLS,
+			"path": portPath,
+		})
+		return agentHostProxyTool(ctx, client, turn, proxyCall)
+
+	case "generate_image", "edit_image", "transcribe_file", agentloop.AgentToolNameAttachJobFile, agentloop.AgentToolNameClosePort, agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
 		return agentHostProxyTool(ctx, client, turn, call)
 
-	case agentloop.AgentToolNameRead, agentloop.AgentToolNameWrite, agentloop.AgentToolNameEdit, agentloop.AgentToolNameGlob, agentloop.AgentToolNameGrep:
+	case agentloop.AgentToolNameSkill:
+		return agentHostProxySkill(ctx, client, turn, call)
+
+	case agentloop.AgentToolNameRead, agentloop.AgentToolNameWrite, agentloop.AgentToolNameEdit:
+		workDir := agentHostWorkDir(turn)
+		res := agentloop.AgentFileToolExecute(call, workDir)
+		if res.Error == "" && seenNestedDirs != nil {
+			var pathArgs struct {
+				Path string `json:"path"`
+			}
+			if json.Unmarshal([]byte(call.Function.Arguments), &pathArgs) == nil && strings.TrimSpace(pathArgs.Path) != "" {
+				seenNestedMu.Lock()
+				nested := agentloop.AgentFindNestedInstructionsNoFollow(workDir, pathArgs.Path, seenNestedDirs)
+				seenNestedMu.Unlock()
+				if len(nested) > 0 {
+					var obj map[string]any
+					if json.Unmarshal([]byte(res.Output), &obj) == nil && obj != nil {
+						obj["nested_instructions"] = nested
+						updated := agentloop.AgentToolJSON(obj)
+						res.Output = updated
+						res.Message = agentloop.AgentToolMessage(call.Id, updated)
+					}
+				}
+			}
+		}
+		return res
+
+	case agentloop.AgentToolNameGlob, agentloop.AgentToolNameGrep:
 		return agentloop.AgentFileToolExecute(call, agentHostWorkDir(turn))
 
 	case agentloop.AgentToolNameProcess:
@@ -1601,12 +1747,45 @@ func agentHostStreamChat(
 	return lastErr
 }
 
-func agentHostProxyTool(
+func agentHostProxySkill(
 	ctx context.Context,
 	client *http.Client,
 	turn *AgentHostTurn,
 	call agentloop.AgentChatToolCall,
 ) agentloop.AgentToolResult {
+	proxyResp, errMsg := agentHostCallToolProxy(ctx, client, turn, call)
+	if errMsg != "" {
+		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, errMsg), Error: errMsg}
+	}
+	if proxyResp.Error != "" {
+		return agentloop.AgentToolResult{
+			Message: agentloop.AgentToolError(call.Id, proxyResp.Error),
+			Output:  proxyResp.Output,
+			Error:   proxyResp.Error,
+			Parts:   proxyResp.Parts,
+		}
+	}
+	output := proxyResp.Output
+	if proxyResp.LoadedSkill != nil && proxyResp.LoadedSkill.Scope != "workbench" && len(proxyResp.LoadedSkill.StageFiles) > 0 {
+		loaded := *proxyResp.LoadedSkill
+		if stageDir, stageErr := agentloop.AgentStageSkillFilesNoFollow(loaded); stageErr == nil && stageDir != "" {
+			loaded.BaseDir = stageDir
+			output = agentloop.AgentFormatSkillLoadedOutput(loaded)
+		}
+	}
+	return agentloop.AgentToolResult{
+		Message: agentloop.AgentToolMessage(call.Id, output),
+		Output:  output,
+		Parts:   proxyResp.Parts,
+	}
+}
+
+func agentHostCallToolProxy(
+	ctx context.Context,
+	client *http.Client,
+	turn *AgentHostTurn,
+	call agentloop.AgentChatToolCall,
+) (agentloop.AgentInternalToolProxyResponse, string) {
 	reqBody, err := json.Marshal(agentloop.AgentInternalToolProxyRequest{
 		ThreadId:       turn.ThreadId,
 		JobId:          turn.JobId,
@@ -1616,18 +1795,18 @@ func agentHostProxyTool(
 		Call:           call,
 	})
 	if err != nil {
-		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, err.Error()), Error: err.Error()}
+		return agentloop.AgentInternalToolProxyResponse{}, err.Error()
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, turn.ProviderBase+agentloop.AgentInternalToolProxyPath, bytes.NewReader(reqBody))
 	if err != nil {
-		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, err.Error()), Error: err.Error()}
+		return agentloop.AgentInternalToolProxyResponse{}, err.Error()
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+turn.AgentToken)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, err.Error()), Error: err.Error()}
+		return agentloop.AgentInternalToolProxyResponse{}, err.Error()
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -1638,11 +1817,24 @@ func agentHostProxyTool(
 		if msg == "" {
 			msg = fmt.Sprintf("tool proxy failed (%d)", resp.StatusCode)
 		}
-		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, msg), Error: msg}
+		return agentloop.AgentInternalToolProxyResponse{}, msg
 	}
 	var proxyResp agentloop.AgentInternalToolProxyResponse
 	if err := json.NewDecoder(resp.Body).Decode(&proxyResp); err != nil {
-		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, err.Error()), Error: err.Error()}
+		return agentloop.AgentInternalToolProxyResponse{}, err.Error()
+	}
+	return proxyResp, ""
+}
+
+func agentHostProxyTool(
+	ctx context.Context,
+	client *http.Client,
+	turn *AgentHostTurn,
+	call agentloop.AgentChatToolCall,
+) agentloop.AgentToolResult {
+	proxyResp, errMsg := agentHostCallToolProxy(ctx, client, turn, call)
+	if errMsg != "" {
+		return agentloop.AgentToolResult{Message: agentloop.AgentToolError(call.Id, errMsg), Error: errMsg}
 	}
 	if proxyResp.Error != "" {
 		return agentloop.AgentToolResult{

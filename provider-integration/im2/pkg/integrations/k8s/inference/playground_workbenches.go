@@ -29,6 +29,7 @@ type playgroundWorkbenchSaveRequest struct {
 	TimeAllocationHours int     `json:"timeAllocationHours"`
 	InitScript          string  `json:"initScript"`
 	InternetAccess      string  `json:"internetAccess"`
+	AllowExposePorts    bool    `json:"allowExposePorts"`
 }
 
 type playgroundWorkbenchInitScriptRequest struct {
@@ -456,6 +457,7 @@ func (app *InferencePlaygroundApp) saveWorkbenchLocked(request playgroundWorkben
 	} else if workbench.InternetAccess == "" {
 		workbench.InternetAccess = playgroundWorkbenchInternetDisabled
 	}
+	workbench.AllowExposePorts = request.AllowExposePorts
 	workbench.UpdatedAt = now
 
 	initScriptPath, scriptOk := inferencePlaygroundWorkbenchWriteInitScript(app.Owner.CreatedBy, app.Owner.Project, workbench.Id, request.InitScript)

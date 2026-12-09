@@ -96,6 +96,7 @@ type AgentStartTurnPayload struct {
 	DisableTools     bool                 `json:"disableTools"`
 	InternetAccess   string               `json:"internetAccess,omitempty"`
 	ExtraTools       []AgentChatTool      `json:"extraTools,omitempty"`
+	PreloadedSkills  []AgentSkillLoaded   `json:"preloadedSkills,omitempty"`
 	Request          AgentChatRequest     `json:"request"`
 	Thread           AgentPersistedThread `json:"thread"`
 	StartedAt        int64                `json:"startedAt"`
@@ -154,9 +155,10 @@ type AgentInternalToolProxyRequest struct {
 }
 
 type AgentInternalToolProxyResponse struct {
-	Output string             `json:"output,omitempty"`
-	Error  string             `json:"error,omitempty"`
-	Parts  []AgentMessagePart `json:"parts,omitempty"`
+	Output      string             `json:"output,omitempty"`
+	Error       string             `json:"error,omitempty"`
+	Parts       []AgentMessagePart `json:"parts,omitempty"`
+	LoadedSkill *AgentSkillLoaded  `json:"loadedSkill,omitempty"`
 }
 
 type AgentInternalWorkspaceContextRequest struct {

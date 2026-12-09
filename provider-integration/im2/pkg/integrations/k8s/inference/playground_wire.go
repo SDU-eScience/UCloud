@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	playgroundWireVersion     = uint16(4)
+	playgroundWireVersion     = uint16(7)
 	playgroundWireHeaderBytes = 9
 	playgroundWireMaxPayload  = 16 * 1024 * 1024
 	playgroundWireMaxList     = 100000
@@ -40,16 +40,23 @@ const (
 	playgroundOpTaskStop                   = uint8(0x1D)
 	playgroundOpTasksRefresh               = uint8(0x1E)
 
-	playgroundOpRpcAttachmentCreate          = uint8(0x30)
-	playgroundOpRpcAttachmentChunk           = uint8(0x31)
-	playgroundOpRpcAttachmentDelete          = uint8(0x32)
-	playgroundOpRpcAttachmentConvert         = uint8(0x33)
-	playgroundOpRpcWorkspaceSuggestFolder    = uint8(0x34)
-	playgroundOpRpcWorkspaceProbeJob         = uint8(0x35)
-	playgroundOpRpcWorkbenchSave             = uint8(0x36)
-	playgroundOpRpcWorkbenchDelete           = uint8(0x37)
-	playgroundOpRpcWorkbenchGetInitScript    = uint8(0x38)
-	playgroundOpRpcWorkbenchUpdateInitScript = uint8(0x39)
+	playgroundOpRpcAttachmentCreate             = uint8(0x30)
+	playgroundOpRpcAttachmentChunk              = uint8(0x31)
+	playgroundOpRpcAttachmentDelete             = uint8(0x32)
+	playgroundOpRpcAttachmentConvert            = uint8(0x33)
+	playgroundOpRpcWorkspaceSuggestFolder       = uint8(0x34)
+	playgroundOpRpcWorkspaceProbeJob            = uint8(0x35)
+	playgroundOpRpcWorkbenchSave                = uint8(0x36)
+	playgroundOpRpcWorkbenchDelete              = uint8(0x37)
+	playgroundOpRpcWorkbenchGetInitScript       = uint8(0x38)
+	playgroundOpRpcWorkbenchUpdateInitScript    = uint8(0x39)
+	playgroundOpRpcWorkspaceExposePort          = uint8(0x3A)
+	playgroundOpRpcWorkspaceClosePort           = uint8(0x3B)
+	playgroundOpRpcCustomizationList            = uint8(0x3C)
+	playgroundOpRpcCustomizationReadFile        = uint8(0x3D)
+	playgroundOpRpcCustomizationSaveFile        = uint8(0x3E)
+	playgroundOpRpcCustomizationDeleteFile      = uint8(0x3F)
+	playgroundOpRpcCustomizationEnsureSkillsDir = uint8(0x40)
 
 	playgroundOpHelloAck         = uint8(0x81)
 	playgroundOpAuthError        = uint8(0x82)
@@ -318,6 +325,7 @@ func playgroundWireWriteWorkbench(b *util.UBuffer, wb playgroundWorkbench) {
 	b.WriteS64(jobExpiresAtMs)
 	b.WriteStringVarint(playgroundWorkbenchNormalizeInternetAccess(wb.InternetAccess))
 	b.WriteBool(wb.InternetAccessRequested)
+	b.WriteBool(wb.AllowExposePorts)
 }
 
 func playgroundWireWriteThreadSummary(b *util.UBuffer, s playgroundWireThreadSummary) {
@@ -399,6 +407,21 @@ func playgroundWireWriteMessagePart(b *util.UBuffer, p playgroundChatMessagePart
 	if p.WorkspaceMimeType != "" {
 		flags |= 1 << 21
 	}
+	if p.InterfaceName != "" {
+		flags |= 1 << 22
+	}
+	if p.InterfaceJobId != "" {
+		flags |= 1 << 23
+	}
+	if p.InterfacePort != 0 {
+		flags |= 1 << 24
+	}
+	if p.InterfaceTLS {
+		flags |= 1 << 25
+	}
+	if p.InterfacePath != "" {
+		flags |= 1 << 26
+	}
 
 	b.WriteStringVarint(p.Kind)
 	b.WriteU32(flags)
@@ -465,6 +488,18 @@ func playgroundWireWriteMessagePart(b *util.UBuffer, p playgroundChatMessagePart
 	if flags&(1<<21) != 0 {
 		b.WriteStringVarint(p.WorkspaceMimeType)
 	}
+	if flags&(1<<22) != 0 {
+		b.WriteStringVarint(p.InterfaceName)
+	}
+	if flags&(1<<23) != 0 {
+		b.WriteStringVarint(p.InterfaceJobId)
+	}
+	if flags&(1<<24) != 0 {
+		b.WriteS32(int32(p.InterfacePort))
+	}
+	if flags&(1<<26) != 0 {
+		b.WriteStringVarint(p.InterfacePath)
+	}
 }
 
 func playgroundWireWriteMessage(b *util.UBuffer, m playgroundChatMessage) {
@@ -519,6 +554,13 @@ func playgroundWireWriteWorkspaceStatus(b *util.UBuffer, ws playgroundWorkspaceS
 		b.WriteStringVarint(m.MountPath)
 		b.WriteBool(m.ReadOnly)
 	}
+	b.WriteUvarint(uint64(len(ws.Interfaces)))
+	for _, iface := range ws.Interfaces {
+		b.WriteStringVarint(iface.Name)
+		b.WriteS32(int32(iface.Port))
+		b.WriteBool(iface.TLS)
+		b.WriteStringVarint(iface.Hostname)
+	}
 	b.WriteStringVarint(ws.Error)
 }
 
@@ -547,6 +589,22 @@ func playgroundWireWriteApproval(b *util.UBuffer, a *agentloop.AgentPendingAppro
 	b.WriteStringVarint(a.FolderHint)
 	b.WriteStringVarint(a.SuggestedPath)
 	b.WriteS32(int32(a.SuggestedExtendMinutes))
+	b.WriteStringVarint(a.ExposePortName)
+	b.WriteS32(int32(a.ExposePort))
+	b.WriteBool(a.ExposePortTLS)
+	b.WriteStringVarint(a.ExposePortPath)
+	b.WriteUvarint(uint64(len(a.Questions)))
+	for _, q := range a.Questions {
+		b.WriteStringVarint(q.Header)
+		b.WriteStringVarint(q.Question)
+		b.WriteBool(q.Multiple)
+		b.WriteBool(q.Custom)
+		b.WriteUvarint(uint64(len(q.Options)))
+		for _, opt := range q.Options {
+			b.WriteStringVarint(opt.Label)
+			b.WriteStringVarint(opt.Description)
+		}
+	}
 }
 
 func playgroundWireWriteInternetPermission(b *util.UBuffer, p playgroundInternetPermission) {
@@ -695,6 +753,7 @@ func playgroundWireDecodeApprovalRespond(payload []byte) (playgroundWireApproval
 		Kind:       b.ReadStringVarintLimited(64),
 		Decision: agentloop.AgentApprovalDecision{
 			Approved:       b.ReadBool(),
+			AlwaysAllow:    b.ReadBool(),
 			WorkbenchId:    b.ReadStringVarintLimited(256),
 			JobId:          b.ReadStringVarintLimited(256),
 			ProviderId:     b.ReadStringVarintLimited(256),
@@ -705,6 +764,31 @@ func playgroundWireDecodeApprovalRespond(payload []byte) (playgroundWireApproval
 			ExtendedByMins: int(b.ReadS32()),
 			Error:          b.ReadStringVarintLimited(4096),
 		},
+	}
+	answerCount := playgroundWireReadCount(b)
+	if b.Error != nil {
+		return playgroundWireApprovalRespond{}, b.Error
+	}
+	if answerCount > 0 {
+		req.Decision.Answers = make([]agentloop.AgentQuestionAnswer, 0, answerCount)
+		for range answerCount {
+			question := b.ReadStringVarintLimited(4096)
+			valCount := playgroundWireReadCount(b)
+			if b.Error != nil {
+				return playgroundWireApprovalRespond{}, b.Error
+			}
+			vals := make([]string, 0, valCount)
+			for range valCount {
+				vals = append(vals, b.ReadStringVarintLimited(8192))
+				if b.Error != nil {
+					return playgroundWireApprovalRespond{}, b.Error
+				}
+			}
+			req.Decision.Answers = append(req.Decision.Answers, agentloop.AgentQuestionAnswer{
+				Question: question,
+				Answers:  vals,
+			})
+		}
 	}
 	return req, b.Error
 }
@@ -736,6 +820,7 @@ func playgroundWireDecodeWorkbenchSave(payload []byte) (playgroundWorkbenchSaveR
 		TimeAllocationHours: int(b.ReadS32()),
 		InitScript:          b.ReadStringVarintLimited(playgroundWorkbenchMaxInitScript),
 		InternetAccess:      b.ReadStringVarintLimited(32),
+		AllowExposePorts:    b.ReadBool(),
 	}
 	return req, b.Error
 }

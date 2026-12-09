@@ -8,8 +8,19 @@ import AppRoutes from "@/Routes";
 import {default as ReactModal} from "react-modal";
 import {UcxSpinner} from "@/UCX/UcxSpinner";
 import {copyToClipboard, doNothing, extensionFromPath, extensionType, stopPropagation, typeFromMime} from "@/UtilityFunctions";
-import {addStandardInputDialog} from "@/UtilityComponents";
+import {addStandardDialog, addStandardInputDialog} from "@/UtilityComponents";
 import {sendFailureNotification} from "@/Notifications";
+import {
+    PlaygroundFocusZone,
+    PlaygroundKeyboardProvider,
+    PlaygroundShortcutHint,
+    playgroundIsDeleteKey,
+    playgroundIsEditableElement,
+    playgroundShortcutCompact,
+    usePlaygroundKeyboard,
+    usePlaygroundShortcutAction,
+} from "./PlaygroundKeyboard";
+import {PlaygroundSettingsModal} from "./PlaygroundSettingsModal";
 import {Operation, Operations} from "@/ui-components/Operation";
 import {openPlayground} from "./api";
 import {sizeToString} from "@/Utilities/FileUtilities";
@@ -31,7 +42,7 @@ import {ResizableSidebar} from "@/ui-components/ResizableSidebar";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import {IconName} from "@/ui-components/Icon";
 import {inferenceThreadStore} from "./ThreadStore";
-import {formatRemainingTime, NewWorkbenchButton, PendingApprovalCard, prepareWorkbenchForThread, WorkspaceSwitcher} from "./WorkspaceControls";
+import {formatRemainingTime, NewWorkbenchButton, openJobInterface, PlaygroundPromptDock, prepareWorkbenchForThread, WorkspaceInterfacePart, WorkspaceSwitcher} from "./WorkspaceControls";
 import {findDomAttributeFromAncestors} from "@/Utilities/HTMLUtilities";
 import {createPlaygroundClient, PlaygroundClient} from "./PlaygroundProtocol";
 import {
@@ -47,6 +58,7 @@ import {
     PlaygroundChatMessage,
     PlaygroundCompactionRecord,
     PlaygroundMessagePart,
+    PlaygroundPendingApproval,
     PlaygroundSendAttachment,
     PlaygroundTask,
     PlaygroundThreadSummary,
@@ -287,6 +299,11 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
         background: var(--ws-hover, var(--rowHover));
     }
 
+    ${k}[data-list-focused="true"] .inference-workbench-heading[data-cursor="true"] {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+
     ${k} .inference-workbench-group[data-active="true"] .inference-workbench-heading {
         color: var(--textPrimary);
     }
@@ -432,6 +449,11 @@ const ThreadListClass = injectStyle("inference-thread-list", k => `
         background: var(--ws-active, var(--rowActive));
         color: var(--textPrimary);
     }
+
+    ${k}[data-list-focused="true"] .inference-thread-row[data-cursor="true"]:not([data-active="true"]) {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
 `);
 
 const MAX_TEXT_ATTACHMENT_BYTES = 128 * 1024;
@@ -481,6 +503,7 @@ function PlaygroundChatComposer({
         const store = usePlaygroundStore();
         const client = store.getClient();
         const state = usePlaygroundSelector(s => s);
+        const keyboard = usePlaygroundKeyboard();
         const catalog = state.catalog;
         const currentThreadId = state.activeThreadId;
         const modelOptions = React.useMemo(() => textGenerationModelOptions(catalog), [catalog]);
@@ -503,6 +526,8 @@ function PlaygroundChatComposer({
             }
         }, [currentThreadId, store]);
         const composerRef = React.useRef<HTMLInputElement | null>(null);
+        const modelTriggerWrapRef = React.useRef<HTMLDivElement | null>(null);
+        const reasoningTriggerWrapRef = React.useRef<HTMLDivElement | null>(null);
         const composerFocusSeq = state.composerFocusSeq;
         const lastFocusSeqRef = React.useRef(composerFocusSeq);
         React.useEffect(() => {
@@ -510,6 +535,26 @@ function PlaygroundChatComposer({
             lastFocusSeqRef.current = composerFocusSeq;
             composerRef.current?.focus();
         }, [composerFocusSeq]);
+        const composerPromptSeq = state.composerPromptSeq;
+        const lastPromptSeqRef = React.useRef(composerPromptSeq);
+        React.useEffect(() => {
+            if (composerPromptSeq === lastPromptSeqRef.current) return;
+            lastPromptSeqRef.current = composerPromptSeq;
+            setLocalDraft(store.getDraft(currentThreadId));
+            window.requestAnimationFrame(() => {
+                const el = composerRef.current;
+                if (!el) return;
+                el.focus();
+                const len = el.value.length;
+                if (len > 0) el.setSelectionRange(len, len);
+            });
+        }, [composerPromptSeq]);
+        React.useEffect(() => {
+            const el = composerRef.current;
+            if (!el) return;
+            const len = el.value.length;
+            if (len > 0) el.setSelectionRange(len, len);
+        }, []);
         const value = localDraft;
         const setValue = React.useCallback((next: string) => {
             setLocalDraft(next);
@@ -521,13 +566,44 @@ function PlaygroundChatComposer({
         const [attachments, setAttachments] = React.useState<PlaygroundUploadAttachment[]>([]);
         const [dragActive, setDragActive] = React.useState(false);
         const [preparingWorkbench, setPreparingWorkbench] = React.useState(false);
+        const [slashCursor, setSlashCursor] = React.useState(0);
+        const [slashDismissedValue, setSlashDismissedValue] = React.useState<string | null>(null);
+        const customization = usePlaygroundSelector(s => s.customization);
         const canSend = !disabled && !preparingWorkbench && value.trim() !== "" && attachments.every(attachment => attachment.status === "uploaded");
         const streaming = currentThreadId !== "" && (Boolean(state.activeThread?.loading) || state.loadingThreadIds.includes(currentThreadId));
 
-        const stop = () => {
+        const stop = React.useCallback(() => {
             if (!streaming || !client) return;
+            keyboard.clearEscapeStop();
             client.stopThread(currentThreadId);
-        };
+        }, [client, currentThreadId, keyboard, streaming]);
+
+        React.useEffect(() => {
+            if (!streaming && keyboard.escapeStopArmed) {
+                keyboard.clearEscapeStop();
+            }
+        }, [keyboard, streaming]);
+
+        usePlaygroundShortcutAction("focusComposer", () => {
+            composerRef.current?.focus();
+        });
+
+        usePlaygroundShortcutAction("attachFile", () => {
+            if (disabled) return;
+            fileInputRef.current?.click();
+        }, !disabled);
+
+        usePlaygroundShortcutAction("selectModel", () => {
+            const trigger = modelTriggerWrapRef.current?.querySelector<HTMLElement>("button");
+            trigger?.click();
+        });
+
+        usePlaygroundShortcutAction("selectReasoning", () => {
+            const trigger = reasoningTriggerWrapRef.current?.querySelector<HTMLElement>("button");
+            trigger?.click();
+        }, reasoningEfforts.length > 0);
+
+        usePlaygroundShortcutAction("stop", stop, streaming);
 
         const send = async () => {
             if (!canSend || !client) return;
@@ -535,9 +611,26 @@ function PlaygroundChatComposer({
             const isSlashCommand = trimmedValue.startsWith("/");
             const slashCommand = isSlashCommand ? trimmedValue.split(/\s+/, 1)[0] : "";
             const isCompactionCommand = slashCommand === "/compact" || slashCommand === "/test-compaction" || slashCommand === "/test-compaction2";
-            if (isSlashCommand && !isCompactionCommand && slashCommand !== "/image" && slashCommand !== "/transcribe") {
-                sendFailureNotification(`Unknown command "${slashCommand}". Messages starting with "/" are reserved for commands.`);
-                return;
+            const isTestPromptCommand = slashCommand === "/test-question" || slashCommand === "/test-question1" || slashCommand === "/test-approval";
+            if (isSlashCommand && slashCommand !== "/image" && slashCommand !== "/transcribe" && !isCompactionCommand && !isTestPromptCommand) {
+                const command = slashCommand.slice(1).toLowerCase();
+                const skillNames = new Set(
+                    (customization?.skills ?? [])
+                        .filter(skill => skill.overriddenBy === "")
+                        .map(skill => skill.name.toLowerCase()),
+                );
+                let knownSkill = false;
+                if (command === "skill") {
+                    const rest = trimmedValue.slice(slashCommand.length).trim();
+                    const name = rest === "" ? "" : rest.split(/\s+/, 1)[0].toLowerCase();
+                    knownSkill = name !== "" && skillNames.has(name);
+                } else {
+                    knownSkill = skillNames.has(command);
+                }
+                if (!knownSkill) {
+                    sendFailureNotification(`Unknown command "${slashCommand}". Messages starting with "/" are reserved for commands.`);
+                    return;
+                }
             }
             if (/^\/image(?:\s|$)/.test(trimmedValue) &&
                 attachments.filter(attachment => attachment.kind === "image").length > 1) {
@@ -548,7 +641,7 @@ function PlaygroundChatComposer({
                 sendFailureNotification("Attach one audio file when using /transcribe.");
                 return;
             }
-            if (!isCompactionCommand) {
+            if (!isCompactionCommand && !isTestPromptCommand) {
                 setPreparingWorkbench(true);
                 const ready = await prepareWorkbenchForThread(workspace, state.workbenches, client, currentThreadId);
                 setPreparingWorkbench(false);
@@ -702,6 +795,86 @@ function PlaygroundChatComposer({
             for (const file of files) void uploadFile(file);
         };
 
+        const slashQuery = React.useMemo(() => {
+            if (!value.startsWith("/") || value.includes("\n") || /\s/.test(value)) return null;
+            return value.slice(1).toLowerCase();
+        }, [value]);
+
+        const slashItems = React.useMemo(() => {
+            if (slashQuery === null) return [];
+            const items: Array<{
+                id: string;
+                command: string;
+                description: string;
+                badge?: string;
+                kind: "skill" | "builtin" | "manage";
+            }> = [];
+
+            const activeSkills = (customization?.skills ?? []).filter(s => s.overriddenBy === "");
+            for (const skill of activeSkills) {
+                if (
+                    slashQuery === ""
+                    || skill.name.toLowerCase().includes(slashQuery)
+                    || skill.description.toLowerCase().includes(slashQuery)
+                ) {
+                    items.push({
+                        id: `skill:${skill.scope}:${skill.name}`,
+                        command: `/${skill.name}`,
+                        description: skill.description,
+                        badge: skill.scopeLabel,
+                        kind: "skill",
+                    });
+                }
+            }
+
+            const builtins: Array<{name: string; desc: string; enabled: boolean}> = [
+                {name: "compact", desc: "Compact conversation history", enabled: true},
+                {name: "image", desc: "Generate or edit an image", enabled: Boolean(imageGenerationModel || imageEditModel)},
+                {name: "transcribe", desc: "Transcribe an attached audio file", enabled: Boolean(transcriptionModel)},
+            ];
+            for (const cmd of builtins) {
+                if (!cmd.enabled) continue;
+                if (slashQuery === "" || cmd.name.includes(slashQuery) || cmd.desc.toLowerCase().includes(slashQuery)) {
+                    items.push({
+                        id: `builtin:${cmd.name}`,
+                        command: `/${cmd.name}`,
+                        description: cmd.desc,
+                        badge: "Command",
+                        kind: "builtin",
+                    });
+                }
+            }
+
+            items.push({
+                id: "manage:customization",
+                command: "Manage skills & AGENTS.md",
+                description: "Create or edit instructions and skills",
+                kind: "manage",
+            });
+            return items;
+        }, [customization, imageEditModel, imageGenerationModel, slashQuery, transcriptionModel]);
+
+        const slashMenuOpen = !disabled && slashQuery !== null && slashDismissedValue !== value && slashItems.length > 0;
+
+        React.useEffect(() => {
+            setSlashCursor(0);
+            if (slashDismissedValue !== null && slashDismissedValue !== value) {
+                setSlashDismissedValue(null);
+            }
+        }, [slashDismissedValue, value]);
+
+        const applySlashItem = React.useCallback((item: (typeof slashItems)[number]) => {
+            if (item.kind === "manage") {
+                if (value.trim() === "/") setValue("");
+                setSlashDismissedValue(null);
+                keyboard.openSettings("skills");
+                return;
+            }
+            setValue(`${item.command} `);
+            setSlashDismissedValue(null);
+            window.requestAnimationFrame(() => composerRef.current?.focus());
+        }, [keyboard, setValue, value]);
+
         const onPaste = (ev: React.ClipboardEvent) => {
             const files = Array.from(ev.clipboardData.files ?? []);
             if (files.length === 0) return;
@@ -718,7 +891,9 @@ function PlaygroundChatComposer({
 
         return (
             <Box
-                className={ComposerActionButtonHoverClass}
+                className={`${ComposerActionButtonHoverClass} playground-composer-card`}
+                data-playground-zone="composer"
+                data-pane-active={keyboard.activeZone === "composer" ? "true" : undefined}
                 onDragEnter={(ev) => {
                     ev.preventDefault();
                     ev.stopPropagation();
@@ -735,17 +910,54 @@ function PlaygroundChatComposer({
                 }}
                 onDrop={onDrop}
                 style={{
+                    position: "relative",
                     width: "100%",
                     flexShrink: 0,
                     display: "flex",
                     flexDirection: "column",
                     minHeight: 104,
-                    border: dragActive ? "1px solid var(--primaryMain)" : "1px solid var(--playground-border, var(--borderColor))",
+                    border: dragActive ? "1px solid var(--primaryMain)" : undefined,
                     borderRadius: 16,
                     background: dragActive ? "var(--playground-hover, var(--dialogToolbar))" : "var(--playground-surface, var(--backgroundDefault))",
-                    overflow: "hidden",
+                    overflow: "visible",
                 }}
             >
+                <div className="playground-zone-corner-hint">
+                    <PlaygroundShortcutHint action="focusComposer"/>
+                </div>
+                {slashMenuOpen ? (
+                    <div className={PlaygroundSlashMenuClass} role="listbox" aria-label="Slash commands and skills">
+                        {slashItems.map((item, idx) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                role="option"
+                                aria-selected={idx === slashCursor}
+                                className="slash-menu-item"
+                                data-active={idx === slashCursor ? "true" : undefined}
+                                data-manage={item.kind === "manage" ? "true" : undefined}
+                                onMouseEnter={() => setSlashCursor(idx)}
+                                onMouseDown={(ev) => {
+                                    ev.preventDefault();
+                                    applySlashItem(item);
+                                }}
+                            >
+                                <div className="slash-menu-left">
+                                    {item.kind === "manage" ? (
+                                        <Icon name="heroCog6Tooth" size={14}/>
+                                    ) : item.kind === "skill" ? (
+                                        <Icon name="heroBookOpen" size={14}/>
+                                    ) : (
+                                        <Icon name="heroCommandLine" size={14}/>
+                                    )}
+                                    <span className="slash-menu-command">{item.command}</span>
+                                    {item.description ? <span className="slash-menu-desc">{item.description}</span> : null}
+                                </div>
+                                {item.badge ? <span className="slash-menu-badge">{item.badge}</span> : null}
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
                 <input ref={fileInputRef} type="file" multiple style={{display: "none"}} onChange={onFilesSelected}/>
                 <TextArea
                     resize={"none"}
@@ -757,10 +969,51 @@ function PlaygroundChatComposer({
                         setValue(ev.currentTarget.value);
                     }}
                     onKeyDown={(ev) => {
+                        if (slashMenuOpen && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.nativeEvent.isComposing) {
+                            if (ev.key === "ArrowDown") {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                setSlashCursor(prev => (prev + 1) % slashItems.length);
+                                return;
+                            }
+                            if (ev.key === "ArrowUp") {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                setSlashCursor(prev => (prev - 1 + slashItems.length) % slashItems.length);
+                                return;
+                            }
+                            if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey)) {
+                                const selected = slashItems[slashCursor];
+                                if (selected) {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    applySlashItem(selected);
+                                    return;
+                                }
+                            }
+                            if (ev.key === "Escape") {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                setSlashDismissedValue(value);
+                                return;
+                            }
+                        }
                         if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.nativeEvent.isComposing) {
                             ev.preventDefault();
                             ev.stopPropagation();
                             void send();
+                            return;
+                        }
+                        if (ev.key === "Escape" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.nativeEvent.isComposing) {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            if (streaming) {
+                                if (keyboard.armEscapeStop()) {
+                                    stop();
+                                }
+                                return;
+                            }
+                            keyboard.focusZone("conversation");
                         }
                     }}
                     onPaste={onPaste}
@@ -801,6 +1054,9 @@ function PlaygroundChatComposer({
                 {/^\/compact(?:\s|$)/.test(value.trimStart()) ? <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
                     Compact conversation history. Optional: add focus instructions after /compact
                 </div> : null}
+                {/^\/test-approval(?:\s|$)/.test(value.trimStart()) ? <div style={{padding: "0 16px 8px", fontSize: 12, color: "var(--textSecondary)"}}>
+                    Test approval dock: internet, expose_port, extend_time, folder_mount, init_script_update, workbench
+                </div> : null}
                 <div
                     style={{
                         display: "flex",
@@ -811,62 +1067,79 @@ function PlaygroundChatComposer({
                     }}
                 >
                     <Tooltip tooltipContentWidth={160} trigger={
-                        <span style={{display: "inline-flex"}}>
+                        <span style={{display: "inline-flex", alignItems: "center", gap: 4}}>
                             <button type="button" disabled={disabled} onClick={() => fileInputRef.current?.click()} className={ComposerActionButtonClass}>
                                 <Icon name="heroPlus" size={18}/>
                             </button>
+                            <PlaygroundShortcutHint action="attachFile"/>
                         </span>
                     }>
                         Attach file
                     </Tooltip>
-                    <RichSelect<PlaygroundOption, keyof PlaygroundOption>
-                        items={modelOptions}
-                        keys={["key", "value"]}
-                        selected={selectedModelOption}
-                        onSelect={(option) => store.setSelectedModel(option.key)}
-                        dropdownWidth="340px"
-                        dropdownVerticalGap={8}
-                        elementHeight={42}
-                        matchTriggerWidth={false}
-                        showSearchField={modelOptions.length > 8}
-                        trigger={
-                            <ModelSelectorTrigger option={selectedModelOption} modelName={selectedModel}/>
-                        }
-                        RenderRow={(props) => (
-                            <ModelSelectorOption
+                    <div ref={modelTriggerWrapRef} style={{display: "inline-flex", minWidth: 0}}>
+                        <RichSelect<PlaygroundOption, keyof PlaygroundOption>
+                            items={modelOptions}
+                            keys={["key", "value"]}
+                            selected={selectedModelOption}
+                            onSelect={(option) => {
+                                store.setSelectedModel(option.key);
+                                window.requestAnimationFrame(() => composerRef.current?.focus());
+                            }}
+                            dropdownWidth="340px"
+                            dropdownVerticalGap={8}
+                            elementHeight={42}
+                            matchTriggerWidth={false}
+                            showSearchField={modelOptions.length > 8}
+                            trigger={
+                                <ModelSelectorTrigger option={selectedModelOption} modelName={selectedModel}/>
+                            }
+                            RenderRow={(props) => (
+                                <ModelSelectorOption
+                                    option={props.element}
+                                    selected={props.element?.key === selectedModel}
+                                    onSelect={props.onSelect}
+                                    dataProps={props.dataProps}
+                                />
+                            )}
+                        />
+                    </div>
+                    <div style={{flex: 1}}/>
+                    {streaming && keyboard.escapeStopArmed ? (
+                        <span className="playground-escape-stop-pill">Press Esc again to stop</span>
+                    ) : null}
+                    {reasoningEfforts.length === 0 ? null : <div ref={reasoningTriggerWrapRef} style={{display: "inline-flex"}}>
+                        <RichSelect<PlaygroundOption, keyof PlaygroundOption>
+                            items={reasoningEfforts}
+                            keys={["key", "value"]}
+                            selected={selectedReasoningEffort}
+                            onSelect={option => {
+                                store.setSelectedReasoningEffort(option.key);
+                                window.requestAnimationFrame(() => composerRef.current?.focus());
+                            }}
+                            dropdownWidth="220px"
+                            dropdownVerticalGap={8}
+                            elementHeight={42}
+                            matchTriggerWidth={false}
+                            showSearchField={false}
+                            trigger={<ReasoningEffortTrigger option={selectedReasoningEffort}/>}
+                            RenderRow={props => <ReasoningEffortOption
                                 option={props.element}
-                                selected={props.element?.key === selectedModel}
+                                selected={props.element?.key === reasoningEffort}
                                 onSelect={props.onSelect}
                                 dataProps={props.dataProps}
-                            />
-                        )}
-                    />
-                    <div style={{flex: 1}}/>
-                    {reasoningEfforts.length === 0 ? null : <RichSelect<PlaygroundOption, keyof PlaygroundOption>
-                        items={reasoningEfforts}
-                        keys={["key", "value"]}
-                        selected={selectedReasoningEffort}
-                        onSelect={option => store.setSelectedReasoningEffort(option.key)}
-                        dropdownWidth="220px"
-                        dropdownVerticalGap={8}
-                        elementHeight={42}
-                        matchTriggerWidth={false}
-                        showSearchField={false}
-                        trigger={<ReasoningEffortTrigger option={selectedReasoningEffort}/>}
-                        RenderRow={props => <ReasoningEffortOption
-                            option={props.element}
-                            selected={props.element?.key === reasoningEffort}
-                            onSelect={props.onSelect}
-                            dataProps={props.dataProps}
-                        />}
-                    />}
+                            />}
+                        />
+                    </div>}
                     <Tooltip tooltipContentWidth={80} trigger={
-                        <span style={{display: "inline-flex"}}>
+                        <span style={{display: "inline-flex", alignItems: "center", gap: 4}}>
                             {streaming ? (
-                                <button type="button" onClick={stop}
-                                        className={ComposerActionButtonClass}>
-                                    <Icon name="heroStop" size={18}/>
-                                </button>
+                                <>
+                                    <PlaygroundShortcutHint action="stop"/>
+                                    <button type="button" onClick={stop}
+                                            className={ComposerActionButtonClass}>
+                                        <Icon name="heroStop" size={18}/>
+                                    </button>
+                                </>
                             ) : (
                                 <button type="button" disabled={!canSend} onClick={() => void send()}
                                         className={ComposerActionButtonClass}>
@@ -1093,6 +1366,20 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         box-sizing: border-box;
     }
 
+    ${k} .playground-conversation-pane {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        outline: none;
+    }
+
+    ${k} .playground-conversation-pane[data-pane-active="true"] .playground-conversation-header-inner {
+        border-bottom-color: var(--primaryMain);
+    }
+
     ${k} .playground-conversation-scroll {
         flex: 1;
         min-height: 0;
@@ -1102,6 +1389,61 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
+        outline: none;
+    }
+
+    ${k} .playground-approval-card:focus,
+    ${k} .playground-approval-card:focus-within {
+        border-color: var(--primaryMain) !important;
+    }
+
+    ${k} .playground-composer-card {
+        border: 1px solid var(--playground-border, var(--borderColor));
+        transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+
+    ${k} .playground-composer-card[data-pane-active="true"] {
+        border-color: var(--primaryMain);
+    }
+
+    ${k} .playground-subagent-composer-notice[data-pane-active="true"] {
+        border-color: var(--primaryMain);
+    }
+
+    ${k} .playground-zone-corner-hint {
+        position: absolute;
+        top: 6px;
+        right: 8px;
+        z-index: 6;
+        pointer-events: none;
+    }
+
+    ${k} .playground-escape-stop-pill {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--warningMain);
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--warningMain);
+        white-space: nowrap;
+        flex: none;
+    }
+
+    ${k} .playground-sidebar {
+        outline: none;
+        transition: border-color 120ms ease;
+    }
+
+    ${k} .playground-sidebar[data-pane-active="true"] {
+        border-color: var(--primaryMain);
+    }
+
+    ${k} .playground-tasks-popover {
+        outline: none;
+    }
+
+    ${k} .playground-task-item[data-cursor="true"] {
+        background: var(--ws-hover, var(--rowHover));
     }
 
     ${k} .playground-conversation-column {
@@ -1212,7 +1554,7 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         width: 100%;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 2px;
         box-sizing: border-box;
     }
 
@@ -1222,17 +1564,16 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
     }
 
     ${k} .playground-tasks-trigger {
-        width: 100%;
+        width: calc(100% + 12px);
         padding: 4px 6px;
         margin: -4px -6px;
-        width: calc(100% + 12px);
         border: 0;
         border-radius: 6px;
         background: transparent;
         color: var(--textSecondary);
         display: flex;
-        flex-direction: column;
-        gap: 2px;
+        align-items: center;
+        gap: 8px;
         text-align: left;
         font: inherit;
         font-size: 12px;
@@ -1249,16 +1590,18 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
     ${k} .playground-tasks-trigger-head {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 8px;
+        gap: 6px;
         font-weight: bold;
+        flex: none;
     }
 
     ${k} .playground-tasks-trigger-counts {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-end;
         gap: 8px;
+        flex: 1;
+        min-width: 0;
     }
 
     ${k} .playground-tasks-popover {
@@ -1595,6 +1938,7 @@ function ModelSelectorTrigger({option, modelName}: {option?: PlaygroundOption; m
             >
                 {label}
             </span>
+            <PlaygroundShortcutHint action="selectModel"/>
             <Icon name="heroChevronDown" size={14}/>
         </button>
     );
@@ -1667,6 +2011,7 @@ function ReasoningEffortTrigger({option}: {option?: PlaygroundOption}): React.Re
         }}
     >
         <span style={{minWidth: 0, flex: 1, whiteSpace: "nowrap", fontWeight: 600}}>{option?.value ?? "Reasoning"}</span>
+        <PlaygroundShortcutHint action="selectReasoning"/>
         <Icon name="heroChevronDown" size={14}/>
     </button>;
 }
@@ -1884,6 +2229,11 @@ function playgroundEmptyMessagePart(overrides: Partial<ChatMessagePart> & {kind:
         workspacePath: "",
         workspaceContainerPath: "",
         workspaceMimeType: "",
+        interfaceName: "",
+        interfaceJobId: "",
+        interfacePort: 0,
+        interfaceTls: false,
+        interfacePath: "",
         ...overrides,
     };
 }
@@ -2340,8 +2690,12 @@ const ToolDisplayNames: Record<string, string> = {
     request_folder_mount: "Requesting folder mount",
     request_extend_time: "Requesting time extension",
     attach_job_file: "Attaching job file",
+    expose_port: "Exposing port",
+    close_port: "Closing port",
     spawn_subagent: "Spawning sub-agent",
     subagent: "Managing sub-agents",
+    question: "Asking user",
+    skill: "Loading skill",
     workbench_start: "Starting workbench job",
 };
 
@@ -2362,8 +2716,12 @@ const ToolIcons: Record<string, IconName> = {
     request_folder_mount: "heroFolderPlus",
     request_extend_time: "heroClock",
     attach_job_file: "heroDocumentArrowDown",
+    expose_port: "heroGlobeEuropeAfrica",
+    close_port: "heroGlobeEuropeAfrica",
     spawn_subagent: "heroCpuChip",
     subagent: "heroQueueList",
+    question: "heroQuestionMarkCircle",
+    skill: "heroBookOpen",
     workbench_start: "heroServer",
 };
 
@@ -2393,6 +2751,18 @@ function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, thread
         }
         if (part.kind === "image") {
             result.push(<PlaygroundImagePart key={part.imageId || part.imagePath || index} part={part}/>);
+            index++;
+            continue;
+        }
+        if (part.kind === "workspace_interface") {
+            result.push(<WorkspaceInterfacePart
+                key={`iface-${part.interfaceJobId}-${part.interfaceName}-${part.interfacePort}-${index}`}
+                jobId={part.interfaceJobId}
+                name={part.interfaceName}
+                port={part.interfacePort}
+                tls={part.interfaceTls}
+                path={part.interfacePath}
+            />);
             index++;
             continue;
         }
@@ -2436,6 +2806,7 @@ function renderMessageParts(parts: ChatMessagePart[], streaming: boolean, thread
                         part.kind === "tool" ||
                         (part.kind === "text" && part.text.trim() !== "") ||
                         part.kind === "image" ||
+                        part.kind === "workspace_interface" ||
                         part.kind === "transcript" ||
                         part.kind === "audio"
                     )}
@@ -2493,6 +2864,7 @@ function TraceGroup({parts, streaming, waitingForResponse}: {
             <button
                 type="button"
                 aria-expanded={expanded}
+                data-playground-trace-toggle="true"
                 onClick={() => setExpanded(value => !value)}
                 className={TraceRowClass}
                 style={{...headerStyle, cursor: "pointer"}}
@@ -2639,12 +3011,16 @@ function traceSummaryClause(name: string, count: number): string {
         case "spawn_subagent": return `spawned ${traceSummaryCount(count, "sub-agent")}`;
         case "subagent": return `checked ${traceSummaryCount(count, "sub-agent")}`;
         case "attach_job_file": return `attached ${traceSummaryCount(count, "file")}`;
+        case "expose_port": return `exposed ${traceSummaryCount(count, "port")}`;
+        case "close_port": return `closed ${traceSummaryCount(count, "port")}`;
         case "workbench_start": return "started the workbench job";
         case "web_fetch": return `fetched ${traceSummaryCount(count, "page")}`;
         case "propose_workbench": return `proposed ${traceSummaryCount(count, "workbench", "workbenches")}`;
         case "request_folder_mount": return `requested ${traceSummaryCount(count, "folder mount")}`;
         case "request_extend_time": return count === 1 ? "requested more time" : `requested ${formatNumber(count)} time extensions`;
         case "request_internet_access": return count === 1 ? "requested internet access" : `requested internet access ${formatNumber(count)} times`;
+        case "question": return `asked ${traceSummaryCount(count, "question")}`;
+        case "skill": return count === 1 ? "invoked a skill" : `invoked ${formatNumber(count)} skills`;
         case "transcribe_file": return count === 1 ? "transcribed audio" : `transcribed audio ${formatNumber(count)} times`;
         case "generate_image": return count === 1 ? "generated an image" : `generated ${formatNumber(count)} images`;
         case "edit_image": return count === 1 ? "edited an image" : `edited ${formatNumber(count)} images`;
@@ -2789,6 +3165,20 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
         const args = toolJson(part.text);
         if (args?.background === true) return "Started background process";
     }
+    if (name === "skill") {
+        const args = toolJson(part.text);
+        const skillName = toolText(args, "name");
+        const file = toolText(args, "file");
+        if (file !== "") {
+            if (error) return "Failed to read skill file";
+            if (running) return "Reading skill file";
+            return `Read skill file ${file}`;
+        }
+        const suffix = skillName !== "" ? ` /${skillName}` : "";
+        if (error) return `Failed to load skill${suffix}`;
+        if (running) return `Loading skill${suffix}`;
+        return `Invoked skill${suffix}`;
+    }
     if (error) {
         switch (name) {
             case "transcribe_file": return "Failed to transcribe audio";
@@ -2806,10 +3196,14 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
             case "web_fetch": return "Failed to fetch web page";
             case "propose_workbench": return "Workbench proposal failed";
             case "attach_job_file": return "Failed to attach job file";
+            case "expose_port": return "Failed to expose port";
+            case "close_port": return "Failed to close port";
             case "workbench_start": return "Failed to start workbench job";
             case "request_folder_mount": return "Folder mount request failed";
             case "request_extend_time": return "Time extension request failed";
             case "request_internet_access": return "Internet access request failed";
+            case "question": return "Question failed";
+            case "skill": return "Failed to load skill";
             default: return `Failed to run ${toolDisplayName(name)}`;
         }
     }
@@ -2830,10 +3224,14 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
             case "web_fetch": return "Fetching web page";
             case "propose_workbench": return "Proposing workbench";
             case "attach_job_file": return "Attaching job file";
+            case "expose_port": return "Exposing port";
+            case "close_port": return "Closing port";
             case "workbench_start": return "Starting workbench job";
             case "request_folder_mount": return "Requesting folder mount";
             case "request_extend_time": return "Requesting time extension";
             case "request_internet_access": return "Requesting internet access";
+            case "question": return "Asking user";
+            case "skill": return "Loading skill";
             default: return `Running ${toolDisplayName(name)}`;
         }
     }
@@ -2853,10 +3251,14 @@ function traceToolTitle(part: ChatMessagePart, running: boolean, error: boolean)
         case "web_fetch": return "Fetched web page";
         case "propose_workbench": return "Proposed workbench";
         case "attach_job_file": return "Attached job file";
+        case "expose_port": return "Exposed port";
+        case "close_port": return "Closed port";
         case "workbench_start": return "Started workbench job";
         case "request_folder_mount": return "Requested folder mount";
         case "request_extend_time": return "Requested more time";
         case "request_internet_access": return "Requested internet access";
+        case "question": return "Asked user";
+        case "skill": return "Invoked skill";
         default: return `Used ${toolDisplayName(name)}`;
     }
 }
@@ -2885,6 +3287,10 @@ function ToolPartBody({part, body}: {part: ChatMessagePart; body: string}): Reac
         return <ProcessToolResult argumentsValue={argumentsValue} result={rawResult}/>;
     }
 
+    if (part.toolName === "skill" && value) {
+        return <SkillToolResult argumentsValue={argumentsValue} result={value}/>;
+    }
+
     if (output.error || part.status === "error") {
         return <CodeSnippet lang="text">{output.error || toolSection(body, "Error:") || output.text || "Tool failed without an error message."}</CodeSnippet>;
     }
@@ -2909,8 +3315,26 @@ function ToolPartBody({part, body}: {part: ChatMessagePart; body: string}): Reac
     return <CodeSnippet lang="json">{JSON.stringify(value, null, 2)}</CodeSnippet>;
 }
 
-function ReadToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {
-    const path = toolText(result, "path", "file_path", "filePath") || toolText(argumentsValue, "path", "file_path", "filePath");
+function SkillToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {
+    const name = toolText(result, "name") || toolText(argumentsValue, "name");
+    const file = toolText(result, "file") || toolText(argumentsValue, "file");
+    const scope = toolText(result, "scope");
+    const description = toolText(result, "description");
+    const content = toolText(result, "content");
+    const files = toolList(result, "files").filter((item): item is string => typeof item === "string");
+    return <div style={{display: "flex", flexDirection: "column", gap: 8}}>
+        <ToolFields fields={[
+            {label: "Skill", value: name !== "" ? `/${name}` : ""},
+            {label: "Scope", value: scope},
+            {label: "File", value: file},
+        ]}/>
+        {description !== "" ? <span>{description}</span> : null}
+        {content !== "" ? <CodeSnippet lang="text">{content}</CodeSnippet> : null}
+        {files.length > 0 ? <ToolFields fields={[{label: "Companion files", value: files.join(", ")}]}/> : null}
+    </div>;
+}
+
+function ReadToolResult({argumentsValue, result}: {argumentsValue: ToolJson | null; result: ToolJson}): React.ReactNode {    const path = toolText(result, "path", "file_path", "filePath") || toolText(argumentsValue, "path", "file_path", "filePath");
     const content = toolText(result, "content", "text");
     const start = toolNumber(result, "start_line", "startLine");
     const count = toolNumber(result, "lines", "line_count", "lineCount");
@@ -3340,14 +3764,18 @@ function ThreadRowGutter({thread, loading, unreadThreadIds}: {
     loading: boolean;
     unreadThreadIds: string[];
 }): React.ReactNode {
-    const working = loading || thread.loading || thread.runState === "running";
     const awaiting = thread.runState === "awaiting_approval" || thread.hasPendingApproval;
-    const unread = !working && (awaiting || unreadThreadIds.includes(thread.id));
+    const working = !awaiting && (loading || thread.loading || thread.runState === "running");
+    const unread = !awaiting && !working && unreadThreadIds.includes(thread.id);
     return <span style={{width: 20, flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center"}}>
-        {working ? <UcxSpinner size={14}/> : unread ? (
+        {awaiting ? (
+            <span title="Attention required" style={{display: "inline-flex", alignItems: "center", justifyContent: "center"}}>
+                <Icon name="heroExclamationCircle" size={15} color="warningMain"/>
+            </span>
+        ) : working ? <UcxSpinner size={14}/> : unread ? (
             <span
-                title={awaiting ? "Waiting for approval" : "New activity"}
-                style={{width: 8, height: 8, borderRadius: "50%", background: awaiting ? "var(--warningMain)" : "var(--primaryMain)", flexShrink: 0}}
+                title="New activity"
+                style={{width: 8, height: 8, borderRadius: "50%", background: "var(--primaryMain)", flexShrink: 0}}
             />
         ) : null}
     </span>;
@@ -3358,20 +3786,25 @@ function ThreadListNode({
     connectionStatus,
     onOpenThread,
     onNewThreadInWorkbench,
+    onRequestSidebarOpen,
 }: {
     connected: boolean;
     connectionStatus: string;
     onOpenThread: (threadId: string) => void;
     onNewThreadInWorkbench?: (workbenchId: string) => void;
+    onRequestSidebarOpen?: () => void;
 }): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
     const state = usePlaygroundSelector(s => s);
+    const keyboard = usePlaygroundKeyboard();
     const [operations, setOperations] = React.useState<
         Operation<ThreadListItem>[]
     >([]);
     const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(() => new Set());
     const [nowMs, setNowMs] = React.useState(() => Date.now());
+    const [cursorKey, setCursorKey] = React.useState<string | null>(null);
+    const listRef = React.useRef<HTMLDivElement | null>(null);
     const openOperationsRef = React.useRef<(left: number, top: number) => void>(doNothing);
     const threads = state.threads;
     const currentThreadId = state.activeThread?.parentThreadId || state.activeThreadId;
@@ -3387,25 +3820,38 @@ function ThreadListNode({
         return () => window.clearInterval(timer);
     }, [hasRunningWorkbench]);
 
+    const renameThread = React.useCallback(async (thread: ThreadListItem) => {
+        try {
+            const result = await addStandardInputDialog({
+                title: "Rename thread",
+                placeholder: thread.title,
+                confirmText: "Rename",
+                validator: (value) => value.trim() !== "",
+                validationFailureMessage: "Thread title cannot be empty",
+            });
+            client?.renameThread(thread.id, result.result);
+        } catch {
+        }
+    }, [client]);
+
+    const confirmDeleteThread = React.useCallback((thread: ThreadListItem) => {
+        addStandardDialog({
+            title: "Delete thread",
+            message: "Are you sure you want to delete this thread?",
+            confirmText: "Delete",
+            confirmButtonColor: "errorMain",
+            cancelButtonColor: "secondaryMain",
+            onConfirm: () => client?.deleteThread(thread.id),
+        });
+    }, [client]);
+
     const threadOperations = React.useCallback(
         (thread: ThreadListItem): Operation<ThreadListItem>[] => [
             {
                 text: "Rename",
                 icon: "heroPencil",
                 enabled: () => true,
-                onClick: async () => {
-                    try {
-                        const result = await addStandardInputDialog({
-                            title: "Rename thread",
-                            placeholder: thread.title,
-                            confirmText: "Rename",
-                            validator: (value) => value.trim() !== "",
-                            validationFailureMessage: "Thread title cannot be empty",
-                        });
-                        client?.renameThread(thread.id, result.result);
-                    } catch {
-                    }
-                },
+                onClick: () => renameThread(thread),
             },
             {
                 text: "Delete",
@@ -3418,7 +3864,7 @@ function ThreadListNode({
                 onClick: () => client?.deleteThread(thread.id),
             },
         ],
-        [client]
+        [client, renameThread]
     );
 
     const workbenchNames = new Map(workbenches.map(workbench => [workbench.id, workbench]));
@@ -3466,6 +3912,18 @@ function ThreadListNode({
         });
     };
 
+    const setGroupCollapsed = (workbenchId: string, shouldCollapse: boolean) => {
+        const key = groupKey(workbenchId);
+        setCollapsedGroups(previous => {
+            const has = previous.has(key);
+            if (has === shouldCollapse) return previous;
+            const next = new Set(previous);
+            if (shouldCollapse) next.add(key);
+            else next.delete(key);
+            return next;
+        });
+    };
+
     React.useEffect(() => {
         setCollapsedGroups(previous => {
             if (!previous.has(activeGroupKey)) return previous;
@@ -3474,6 +3932,250 @@ function ThreadListNode({
             return next;
         });
     }, [activeGroupKey]);
+
+    type NavItem =
+        | {kind: "group"; navKey: string; workbenchId: string; collapsed: boolean; threadCount: number}
+        | {kind: "thread"; navKey: string; workbenchId: string; thread: ThreadListItem};
+
+    const navItems: NavItem[] = [];
+    for (const group of orderedGroups) {
+        const key = groupKey(group.workbenchId);
+        const collapsed = collapsedGroups.has(key);
+        navItems.push({
+            kind: "group",
+            navKey: `group:${key}`,
+            workbenchId: group.workbenchId,
+            collapsed,
+            threadCount: group.threads.length,
+        });
+        if (!collapsed) {
+            for (const thread of group.threads) {
+                navItems.push({
+                    kind: "thread",
+                    navKey: `thread:${thread.id}`,
+                    workbenchId: group.workbenchId,
+                    thread,
+                });
+            }
+        }
+    }
+
+    const activeCursorKey = (() => {
+        if (cursorKey && navItems.some(item => item.navKey === cursorKey)) return cursorKey;
+        const activeThreadKey = `thread:${currentThreadId}`;
+        if (currentThreadId && navItems.some(item => item.navKey === activeThreadKey)) return activeThreadKey;
+        return navItems[0]?.navKey ?? null;
+    })();
+
+    const scrollNavKeyIntoView = React.useCallback((navKey: string) => {
+        window.requestAnimationFrame(() => {
+            const el = listRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(navKey)}"]`);
+            el?.scrollIntoView({block: "nearest"});
+        });
+    }, []);
+
+    const activeGroupThreads = React.useMemo(() => {
+        const group = orderedGroups.find(g => groupKey(g.workbenchId) === activeGroupKey);
+        return group?.threads ?? [];
+    }, [activeGroupKey, orderedGroups]);
+
+    usePlaygroundShortcutAction("prevThread", () => {
+        if (activeGroupThreads.length < 2) return;
+        const idx = activeGroupThreads.findIndex(t => t.id === currentThreadId);
+        const nextIdx = idx <= 0 ? activeGroupThreads.length - 1 : idx - 1;
+        const target = activeGroupThreads[nextIdx];
+        if (!target) return;
+        setCursorKey(`thread:${target.id}`);
+        onOpenThread(target.id);
+    }, activeGroupThreads.length > 1);
+
+    usePlaygroundShortcutAction("nextThread", () => {
+        if (activeGroupThreads.length < 2) return;
+        const idx = activeGroupThreads.findIndex(t => t.id === currentThreadId);
+        const nextIdx = idx < 0 ? 0 : (idx + 1) % activeGroupThreads.length;
+        const target = activeGroupThreads[nextIdx];
+        if (!target) return;
+        setCursorKey(`thread:${target.id}`);
+        onOpenThread(target.id);
+    }, activeGroupThreads.length > 1);
+
+    usePlaygroundShortcutAction("workbenchSettings", () => {
+        if (currentGroup === "") return;
+        onRequestSidebarOpen?.();
+        window.requestAnimationFrame(() => {
+            const headingEl = listRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(`group:${activeGroupKey}`)}"]`);
+            const trigger = headingEl?.querySelector<HTMLButtonElement>('[data-workbench-switcher-trigger="true"]');
+            trigger?.click();
+        });
+    }, currentGroup !== "");
+
+    usePlaygroundShortcutAction("focusSidebar", () => {
+        onRequestSidebarOpen?.();
+        const targetKey = (currentThreadId && navItems.some(item => item.navKey === `thread:${currentThreadId}`))
+            ? `thread:${currentThreadId}`
+            : (activeCursorKey ?? navItems[0]?.navKey ?? null);
+        if (targetKey) {
+            setCursorKey(targetKey);
+            scrollNavKeyIntoView(targetKey);
+        }
+        window.requestAnimationFrame(() => {
+            listRef.current?.focus({preventScroll: true});
+        });
+    });
+
+    const handleListKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+        if (playgroundIsEditableElement(ev.target)) return;
+        if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            keyboard.focusZone("composer");
+            return;
+        }
+        if (navItems.length === 0) return;
+
+        const currentIndex = activeCursorKey ? navItems.findIndex(item => item.navKey === activeCursorKey) : 0;
+        const idx = currentIndex >= 0 ? currentIndex : 0;
+        const currentItem = navItems[idx];
+
+        if (playgroundIsDeleteKey(ev) && currentItem?.kind === "thread") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            confirmDeleteThread(currentItem.thread);
+            return;
+        }
+
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+        const moveTo = (nextIdx: number) => {
+            const clamped = Math.max(0, Math.min(navItems.length - 1, nextIdx));
+            const nextItem = navItems[clamped];
+            if (!nextItem) return;
+            setCursorKey(nextItem.navKey);
+            scrollNavKeyIntoView(nextItem.navKey);
+        };
+
+        if (ev.key === "ArrowDown" || ev.key === "j") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveTo(idx + 1);
+            return;
+        }
+        if (ev.key === "ArrowUp" || ev.key === "k") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveTo(idx - 1);
+            return;
+        }
+        if (ev.key === "Home" || ev.key === "g") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveTo(0);
+            return;
+        }
+        if (ev.key === "End" || ev.key === "G") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveTo(navItems.length - 1);
+            return;
+        }
+        if (ev.key === "PageDown") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveTo(idx + 8);
+            return;
+        }
+        if (ev.key === "PageUp") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveTo(idx - 8);
+            return;
+        }
+        if (ev.key === "w") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            keyboard.triggerAction("newWorkbench");
+            return;
+        }
+        if (!currentItem) return;
+
+        if (currentItem.kind === "thread") {
+            if (ev.key === "ArrowLeft" || ev.key === "h") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const groupNavKey = `group:${groupKey(currentItem.workbenchId)}`;
+                setCursorKey(groupNavKey);
+                scrollNavKeyIntoView(groupNavKey);
+                return;
+            }
+            if (ev.key === "Enter") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onOpenThread(currentItem.thread.id);
+                window.requestAnimationFrame(() => keyboard.focusZone("composer"));
+                return;
+            }
+            if (ev.key === " ") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onOpenThread(currentItem.thread.id);
+                return;
+            }
+            if (ev.key === "x" || ev.key === "ContextMenu") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const rowEl = listRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(currentItem.navKey)}"]`);
+                const rect = rowEl?.getBoundingClientRect();
+                setOperations(threadOperations(currentItem.thread));
+                queueMicrotask(() => {
+                    if (rect) openOperationsRef.current(rect.left + Math.min(rect.width - 24, 160), rect.bottom);
+                });
+                return;
+            }
+            if (ev.key === "r" || ev.key === "F2") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                void renameThread(currentItem.thread);
+                return;
+            }
+        } else {
+            if (ev.key === "Enter" || ev.key === " ") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                toggleGroup(currentItem.workbenchId);
+                return;
+            }
+            if (ev.key === "ArrowLeft" || ev.key === "h") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setGroupCollapsed(currentItem.workbenchId, true);
+                return;
+            }
+            if (ev.key === "ArrowRight" || ev.key === "l") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (currentItem.collapsed) {
+                    setGroupCollapsed(currentItem.workbenchId, false);
+                } else if (currentItem.threadCount > 0) {
+                    moveTo(idx + 1);
+                }
+                return;
+            }
+            if (ev.key === "n") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onNewThreadInWorkbench?.(currentItem.workbenchId);
+                return;
+            }
+            if ((ev.key === "x" || ev.key === "ContextMenu") && currentItem.workbenchId !== "") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const headingEl = listRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(currentItem.navKey)}"]`);
+                const trigger = headingEl?.querySelector<HTMLButtonElement>('[data-workbench-switcher-trigger="true"]');
+                trigger?.click();
+                return;
+            }
+        }
+    };
 
     const fallbackRow: ThreadListItem = threads[0] ?? {
         id: "",
@@ -3486,11 +4188,19 @@ function ThreadListNode({
         hasPendingApproval: false,
     };
 
+    const listFocused = keyboard.activeZone === "sidebar";
+
     return (
-        <Box
+        <div
+            ref={listRef}
+            tabIndex={-1}
             className={ThreadListClass}
+            data-list-focused={listFocused ? "true" : undefined}
+            onKeyDown={handleListKeyDown}
             style={{
                 position: "relative",
+                outline: "none",
+                flex: 1,
             }}
         >
             {orderedGroups.map(group => {
@@ -3518,7 +4228,13 @@ function ThreadListNode({
                         className="inference-workbench-group"
                         data-active={active}
                     >
-                        <div className="inference-workbench-heading" title={folderPath}>
+                        <div
+                            className="inference-workbench-heading"
+                            title={folderPath}
+                            data-nav-key={`group:${key}`}
+                            data-cursor={activeCursorKey === `group:${key}` ? "true" : undefined}
+                            onMouseDown={() => setCursorKey(`group:${key}`)}
+                        >
                             <button
                                 type="button"
                                 className="inference-workbench-leading"
@@ -3561,6 +4277,7 @@ function ThreadListNode({
                                 threadId={currentThreadId}
                                 workbench={group.workbench}
                                 isActive={active}
+                                badge={active ? <PlaygroundShortcutHint action="workbenchSettings" overlay/> : undefined}
                             /> : null}
                             {onNewThreadInWorkbench ? <button
                                 type="button"
@@ -3594,15 +4311,23 @@ function ThreadListNode({
                                             key={thread.id}
                                             className="inference-thread-row"
                                             data-active={threadActive}
+                                            data-nav-key={`thread:${thread.id}`}
+                                            data-cursor={activeCursorKey === `thread:${thread.id}` ? "true" : undefined}
+                                            onMouseDown={() => setCursorKey(`thread:${thread.id}`)}
                                             onContextMenu={(ev) => {
                                                 ev.preventDefault();
                                                 ev.stopPropagation();
+                                                setCursorKey(`thread:${thread.id}`);
                                                 openMenu(ev.clientX, ev.clientY);
                                             }}
                                         >
                                             <button
                                                 type="button"
-                                                onClick={() => onOpenThread(thread.id)}
+                                                onClick={() => {
+                                                    setCursorKey(`thread:${thread.id}`);
+                                                    onOpenThread(thread.id);
+                                                    window.requestAnimationFrame(() => keyboard.focusZone("composer"));
+                                                }}
                                                 style={{
                                                     display: "flex",
                                                     alignItems: "center",
@@ -3670,7 +4395,7 @@ function ThreadListNode({
                 hidden
                 location="IN_ROW"
             />
-        </Box>
+        </div>
     );
 }
 
@@ -3697,14 +4422,16 @@ function PlaygroundFrame({onOpenThread}: {onOpenThread: (threadId: string) => vo
     }, []);
 
     return (
-        <PlaygroundWorkspace
-            connected={connected}
-            showReconnecting={connection.showReconnecting}
-            connectionStatus={connectionStatus}
-            disabledReason={disabledReason}
-            disabledReasonIsStorage={connection.noStorage}
-            onOpenThread={onOpenThread}
-        />
+        <PlaygroundKeyboardProvider>
+            <PlaygroundWorkspace
+                connected={connected}
+                showReconnecting={connection.showReconnecting}
+                connectionStatus={connectionStatus}
+                disabledReason={disabledReason}
+                disabledReasonIsStorage={connection.noStorage}
+                onOpenThread={onOpenThread}
+            />
+        </PlaygroundKeyboardProvider>
     );
 }
 
@@ -3725,6 +4452,7 @@ function PlaygroundWorkspace({
 }): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
+    const keyboard = usePlaygroundKeyboard();
     const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
     const activeWorkbenchId = usePlaygroundSelector(s =>
         s.activeThread?.workbenchId ||
@@ -3735,6 +4463,7 @@ function PlaygroundWorkspace({
     const [showThreads, setShowThreads] = React.useState(false);
     const [sidebarWidth, setSidebarWidth] = React.useState<number>(() => readSavedSidebarWidth());
     const workspaceRef = React.useRef<HTMLDivElement | null>(null);
+    const initialFocusedRef = React.useRef(false);
 
     const handleResizeSidebar = React.useCallback((nextWidth: number) => {
         setSidebarWidth(nextWidth);
@@ -3774,17 +4503,51 @@ function PlaygroundWorkspace({
         setShowThreads(false);
     }, [currentThreadId]);
 
-    const newThread = () => {
+    React.useEffect(() => {
+        if (!connected || initialFocusedRef.current) return;
+        initialFocusedRef.current = true;
+        if (document.activeElement === document.body || document.activeElement === null) {
+            window.requestAnimationFrame(() => keyboard.focusZone("composer"));
+        }
+    }, [connected, keyboard]);
+
+    const newThread = React.useCallback(() => {
         if (!connected || !client) return;
         store.createThread(activeWorkbenchId);
-    };
-    const newThreadInWorkbench = (workbenchId: string) => {
+    }, [activeWorkbenchId, client, connected, store]);
+
+    const newThreadInWorkbench = React.useCallback((workbenchId: string) => {
         if (!connected || !client) return;
         store.createThread(workbenchId);
-    };
+    }, [client, connected, store]);
+
+    React.useEffect(() => {
+        if (!connected) return;
+        void store.refreshCustomization(activeWorkbenchId);
+    }, [activeWorkbenchId, connected, store]);
+
+    usePlaygroundShortcutAction("newThread", newThread, connected && Boolean(client));
 
     return (
-        <div ref={workspaceRef} className={`${PlaygroundThemeClass} ${PlaygroundWorkspaceClass}`}>
+        <div
+            ref={workspaceRef}
+            className={`${PlaygroundThemeClass} ${PlaygroundWorkspaceClass}`}
+            onFocus={(ev) => {
+                const target = ev.target;
+                if (!(target instanceof HTMLElement)) return;
+                const zoneEl = target.closest<HTMLElement>("[data-playground-zone]");
+                const zone = zoneEl?.dataset.playgroundZone as PlaygroundFocusZone | undefined;
+                if (zone) {
+                    keyboard.setActiveZone(zone);
+                }
+            }}
+            onBlur={(ev) => {
+                const next = ev.relatedTarget as Node | null;
+                if (!next || !ev.currentTarget.contains(next)) {
+                    keyboard.setActiveZone(null);
+                }
+            }}
+        >
             <div className="playground-main">
                 {showReconnecting ? (
                     <div className="playground-reconnecting-pill">
@@ -3802,6 +4565,7 @@ function PlaygroundWorkspace({
                 width={sidebarWidth}
                 onResizeWidth={handleResizeSidebar}
                 showThreads={showThreads}
+                onRequestSidebarOpen={() => setShowThreads(true)}
                 connected={connected}
                 connectionStatus={connectionStatus}
                 onOpenThread={onOpenThread}
@@ -3814,6 +4578,12 @@ function PlaygroundWorkspace({
             }}>
                 <Icon name="heroListBullet" size={28} />
             </div>
+            <PlaygroundSettingsModal
+                open={keyboard.settingsOpen}
+                activeTab={keyboard.settingsTab}
+                onTabChange={keyboard.setSettingsTab}
+                onClose={keyboard.closeSettings}
+            />
         </div>
     );
 }
@@ -3857,54 +4627,223 @@ function TasksOverviewButton({
 }): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
+    const keyboard = usePlaygroundKeyboard();
     const tasks = usePlaygroundSelector(s => (rootThreadId ? (s.tasksByThread[rootThreadId] ?? EMPTY_TASKS) : EMPTY_TASKS));
+    const workspace = usePlaygroundSelector(s => s.activeThread?.workspace ?? null);
     const [open, setOpen] = React.useState(false);
     const [expandedProcessId, setExpandedProcessId] = React.useState<string | null>(null);
+    const [cursorIdx, setCursorIdx] = React.useState(0);
     const anchorRef = React.useRef<HTMLDivElement | null>(null);
+    const popoverRef = React.useRef<HTMLDivElement | null>(null);
+    const previousFocusRef = React.useRef<HTMLElement | null>(null);
+
+    const closePopover = React.useCallback((restoreFocus = false) => {
+        setOpen(false);
+        if (restoreFocus) {
+            const target = previousFocusRef.current;
+            previousFocusRef.current = null;
+            if (target && target.isConnected) {
+                window.requestAnimationFrame(() => target.focus({preventScroll: true}));
+            } else {
+                window.requestAnimationFrame(() => keyboard.focusZone("composer"));
+            }
+        }
+    }, [keyboard]);
+
+    React.useEffect(() => {
+        setExpandedProcessId(null);
+        setCursorIdx(0);
+    }, [rootThreadId]);
+
+    const visibleTasks = React.useMemo(
+        () => tasks.filter(t => playgroundTaskIsActive(t.status) || t.status === "failed"),
+        [tasks],
+    );
+    const exposedInterfaces = React.useMemo(
+        () => (workspace && workspace.state === "RUNNING" && workspace.jobId ? (workspace.interfaces ?? []) : []),
+        [workspace],
+    );
+    const totalItems = visibleTasks.length + exposedInterfaces.length;
+
+    React.useEffect(() => {
+        if (cursorIdx >= totalItems && totalItems > 0) {
+            setCursorIdx(totalItems - 1);
+        }
+    }, [cursorIdx, totalItems]);
+
+    const openPopover = React.useCallback(() => {
+        if (!rootThreadId) return;
+        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+        }
+        setCursorIdx(0);
+        setOpen(true);
+        if (client) {
+            client.refreshTasks(rootThreadId);
+            client.refreshWorkspace(rootThreadId);
+        }
+    }, [client, rootThreadId]);
+
+    const toggleOpen = React.useCallback(() => {
+        if (open) {
+            closePopover(true);
+        } else {
+            openPopover();
+        }
+    }, [closePopover, open, openPopover]);
+
+    usePlaygroundShortcutAction("toggleTasks", toggleOpen, rootThreadId !== "");
+
+    const activateTask = React.useCallback((task: PlaygroundTask) => {
+        if (task.kind === "subagent" && task.subagentId) {
+            onOpenThread(task.subagentId);
+            setOpen(false);
+        } else {
+            setExpandedProcessId(prev => prev === task.id ? null : task.id);
+        }
+    }, [onOpenThread]);
+
+    const activateItemAt = React.useCallback((index: number) => {
+        if (index < 0 || index >= totalItems) return;
+        if (index < visibleTasks.length) {
+            activateTask(visibleTasks[index]);
+            return;
+        }
+        const iface = exposedInterfaces[index - visibleTasks.length];
+        if (iface && workspace?.jobId) {
+            setOpen(false);
+            void openJobInterface(workspace.jobId, iface.name);
+        }
+    }, [activateTask, exposedInterfaces, totalItems, visibleTasks, workspace?.jobId]);
+
+    const removeItemAt = React.useCallback((index: number) => {
+        if (!client || index < 0 || index >= totalItems) return;
+        if (index < visibleTasks.length) {
+            const task = visibleTasks[index];
+            if (task && playgroundTaskIsActive(task.status)) {
+                client.stopTask(rootThreadId, task.kind, task.id);
+            }
+            return;
+        }
+        const iface = exposedInterfaces[index - visibleTasks.length];
+        if (iface) {
+            void client.rpcCloseWorkspacePort(rootThreadId, iface.name).catch(err => {
+                sendFailureNotification(err instanceof Error ? err.message : `Could not close ${iface.name}.`);
+            });
+        }
+    }, [client, exposedInterfaces, rootThreadId, totalItems, visibleTasks]);
+
+    const cursorIdxRef = React.useRef(cursorIdx);
+    cursorIdxRef.current = cursorIdx;
 
     React.useEffect(() => {
         if (!open) return;
+        const focusPopover = () => {
+            popoverRef.current?.focus({preventScroll: true});
+            keyboard.setActiveZone("tasks");
+        };
+        focusPopover();
+        const rafId = window.requestAnimationFrame(focusPopover);
+
         const onPointerDown = (event: MouseEvent) => {
             if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
                 setOpen(false);
             }
         };
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setOpen(false);
+
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                closePopover(true);
+                return;
+            }
+            if (totalItems === 0) {
+                if (ev.key === "Enter" || ev.key === " ") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                }
+                return;
+            }
+
+            const idx = Math.max(0, Math.min(totalItems - 1, cursorIdxRef.current));
+
+            if (playgroundIsDeleteKey(ev)) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                removeItemAt(idx);
+                return;
+            }
+
+            if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+            if (ev.key === "ArrowDown" || ev.key === "j") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setCursorIdx(i => Math.min(totalItems - 1, i + 1));
+                return;
+            }
+            if (ev.key === "ArrowUp" || ev.key === "k") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setCursorIdx(i => Math.max(0, i - 1));
+                return;
+            }
+            if (ev.key === "Home" || ev.key === "g") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setCursorIdx(0);
+                return;
+            }
+            if (ev.key === "End" || ev.key === "G") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setCursorIdx(totalItems - 1);
+                return;
+            }
+            if (ev.key === "Enter" || ev.key === " " || ev.key === "x" || ev.key === "ContextMenu") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                activateItemAt(idx);
+            }
         };
+
+        const onFocusIn = (event: FocusEvent) => {
+            const target = event.target as Node | null;
+            if (!target) return;
+            if (anchorRef.current?.contains(target)) return;
+            setOpen(false);
+        };
+
         document.addEventListener("mousedown", onPointerDown);
-        window.addEventListener("keydown", onKeyDown);
+        document.addEventListener("focusin", onFocusIn);
+        window.addEventListener("keydown", onKeyDown, true);
         return () => {
+            window.cancelAnimationFrame(rafId);
             document.removeEventListener("mousedown", onPointerDown);
-            window.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("focusin", onFocusIn);
+            window.removeEventListener("keydown", onKeyDown, true);
         };
-    }, [open]);
+    }, [activateItemAt, closePopover, keyboard, open, removeItemAt, totalItems]);
 
     React.useEffect(() => {
-        setExpandedProcessId(null);
-    }, [rootThreadId]);
+        if (!open) return;
+        const el = popoverRef.current?.querySelector<HTMLElement>(`[data-task-item-idx="${cursorIdx}"]`);
+        el?.scrollIntoView({block: "nearest"});
+    }, [cursorIdx, open]);
 
     if (!rootThreadId) return null;
 
-    const visibleTasks = tasks.filter(t => playgroundTaskIsActive(t.status) || t.status === "failed");
-    const activeCount = visibleTasks.filter(t => playgroundTaskIsActive(t.status)).length;
     const subagentCount = visibleTasks.filter(t => t.kind === "subagent").length;
     const processCount = visibleTasks.filter(t => t.kind === "process").length;
     const needsApproval = visibleTasks.some(t => t.pendingApproval || t.status === "awaiting_approval");
 
-    const toggleOpen = () => {
-        const next = !open;
-        setOpen(next);
-        if (next && client && rootThreadId) {
-            client.refreshTasks(rootThreadId);
-        }
-    };
-
     const countParts: string[] = [];
-    if (subagentCount > 0) countParts.push(`${subagentCount} ${subagentCount === 1 ? "sub-agent" : "sub-agents"}`);
+    if (subagentCount > 0) countParts.push(`${subagentCount} ${subagentCount === 1 ? "agent" : "agents"}`);
     if (processCount > 0) countParts.push(`${processCount} ${processCount === 1 ? "process" : "processes"}`);
-    const leftSummary = countParts.length > 0 ? countParts.join(", ") : "0 tasks";
-    const rightSummary = needsApproval ? "Needs approval" : activeCount > 0 ? `${activeCount} active` : "Idle";
+    if (exposedInterfaces.length > 0) countParts.push(`${exposedInterfaces.length} ${exposedInterfaces.length === 1 ? "port" : "ports"}`);
+    const taskStat = countParts.length > 0 ? countParts.join(", ") : "Idle";
 
     return <div ref={anchorRef} className="playground-tasks-anchor">
         <button
@@ -3916,49 +4855,62 @@ function TasksOverviewButton({
         >
             <div className="playground-tasks-trigger-head">
                 <span>Tasks</span>
+                <PlaygroundShortcutHint action="toggleTasks"/>
             </div>
             <div className="playground-tasks-trigger-counts">
-                <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}>{leftSummary}</span>
-                <span style={{flexShrink: 0, color: needsApproval ? "var(--warningMain)" : undefined}}>{rightSummary}</span>
+                <span
+                    title={needsApproval ? "A task is waiting for approval" : taskStat}
+                    style={{
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        color: needsApproval ? "var(--warningMain)" : undefined,
+                    }}
+                >
+                    {needsApproval ? "Needs approval" : taskStat}
+                </span>
             </div>
         </button>
         {open ? (
-            <div className="playground-tasks-popover" role="dialog" aria-label="Background tasks">
+            <div
+                ref={popoverRef}
+                tabIndex={-1}
+                className="playground-tasks-popover"
+                data-playground-zone="tasks"
+                data-pane-active="true"
+                role="dialog"
+                aria-label="Background tasks"
+            >
                 <div className="playground-tasks-popover-header">
                     <span>Tasks</span>
-                    <span style={{fontWeight: 400, color: "var(--textSecondary)"}}>
-                        {activeCount > 0 ? `${activeCount} active` : visibleTasks.length > 0 ? `${visibleTasks.length} total` : "Idle"}
-                    </span>
                 </div>
-                {visibleTasks.length === 0 ? (
+                {visibleTasks.length === 0 && exposedInterfaces.length === 0 ? (
                     <div style={{padding: "16px 12px", fontSize: 12, color: "var(--textSecondary)", textAlign: "center"}}>
-                        No active background sub-agents or processes in this thread.
+                        No active background sub-agents, processes, or exposed ports in this thread.
                     </div>
                 ) : (
                     <div className="playground-tasks-list">
-                        {visibleTasks.map(task => {
+                        {visibleTasks.map((task, taskIdx) => {
                             const isSubagent = task.kind === "subagent";
                             const active = playgroundTaskIsActive(task.status);
                             const viewing = isSubagent && task.subagentId === activeThreadId;
                             const expanded = !isSubagent && expandedProcessId === task.id;
                             const statusLabel = playgroundTaskStatusLabel(task.status);
+                            const isCursor = taskIdx === cursorIdx;
                             return <div
                                 key={`${task.kind}:${task.id}`}
                                 className="playground-task-item"
+                                data-task-item-idx={taskIdx}
                                 data-active={viewing}
+                                data-cursor={isCursor ? "true" : undefined}
+                                onMouseEnter={() => setCursorIdx(taskIdx)}
                             >
                                 <div className="playground-task-row">
                                     <button
                                         type="button"
                                         className="playground-task-main"
-                                        onClick={() => {
-                                            if (isSubagent && task.subagentId) {
-                                                onOpenThread(task.subagentId);
-                                                setOpen(false);
-                                            } else {
-                                                setExpandedProcessId(prev => prev === task.id ? null : task.id);
-                                            }
-                                        }}
+                                        onClick={() => activateTask(task)}
                                     >
                                         <span style={{
                                             width: 20,
@@ -4028,6 +4980,91 @@ function TasksOverviewButton({
                                 ) : null}
                             </div>;
                         })}
+                        {exposedInterfaces.length > 0 && workspace?.jobId ? <>
+                            {visibleTasks.length > 0 ? (
+                                <div style={{
+                                    padding: "6px 10px 2px",
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    color: "var(--textSecondary)",
+                                    borderTop: "1px solid var(--playground-border, var(--borderColor))",
+                                    marginTop: 4,
+                                }}>
+                                    Exposed ports
+                                </div>
+                            ) : null}
+                            {exposedInterfaces.map((iface, portIdx) => {
+                                const itemIdx = visibleTasks.length + portIdx;
+                                return <div
+                                    key={`port:${iface.name}`}
+                                    className="playground-task-item"
+                                    data-task-item-idx={itemIdx}
+                                    data-cursor={itemIdx === cursorIdx ? "true" : undefined}
+                                    onMouseEnter={() => setCursorIdx(itemIdx)}
+                                >
+                                    <div className="playground-task-row">
+                                        <button
+                                            type="button"
+                                            className="playground-task-main"
+                                            onClick={() => {
+                                                setOpen(false);
+                                                void openJobInterface(workspace.jobId, iface.name);
+                                            }}
+                                        >
+                                            <span style={{
+                                                width: 20,
+                                                height: 20,
+                                                display: "inline-flex",
+                                                alignItems: "center",
+                                                justifyContent: "center",
+                                                color: "var(--textSecondary)",
+                                                flexShrink: 0,
+                                            }}>
+                                                <Icon name="heroGlobeEuropeAfrica" size={14}/>
+                                            </span>
+                                            <div style={{flex: 1, minWidth: 0}}>
+                                                <div style={{
+                                                    fontSize: 12,
+                                                    fontWeight: 500,
+                                                    color: "var(--textPrimary)",
+                                                    overflow: "hidden",
+                                                    textOverflow: "ellipsis",
+                                                    whiteSpace: "nowrap",
+                                                }} title={iface.hostname || iface.name}>
+                                                    {iface.name}
+                                                </div>
+                                                <div style={{
+                                                    fontSize: 11,
+                                                    color: "var(--textSecondary)",
+                                                    overflow: "hidden",
+                                                    textOverflow: "ellipsis",
+                                                    whiteSpace: "nowrap",
+                                                }}>
+                                                    {iface.tls ? "HTTPS" : "HTTP"}, port {iface.port}
+                                                </div>
+                                            </div>
+                                        </button>
+                                        {client ? (
+                                            <TooltipV2 tooltip={`Close ${iface.name}`}>
+                                                <button
+                                                    type="button"
+                                                    className="playground-task-stop"
+                                                    aria-label={`Close ${iface.name}`}
+                                                    onClick={e => {
+                                                        e.stopPropagation();
+                                                        void client.rpcCloseWorkspacePort(rootThreadId, iface.name).catch(err => {
+                                                            sendFailureNotification(err instanceof Error ? err.message : `Could not close ${iface.name}.`);
+                                                        });
+                                                    }}
+                                                >
+                                                    <Icon name="heroXMark" size={15}/>
+                                                </button>
+                                            </TooltipV2>
+                                        ) : null}
+                                    </div>
+                                </div>;
+                            })}
+                        </> : null}
                     </div>
                 )}
             </div>
@@ -4044,7 +5081,41 @@ function SubagentComposerNotice({
     onBack: () => void;
     onInterrupt?: () => void;
 }): React.ReactNode {
-    return <div className="playground-subagent-composer-notice">
+    const keyboard = usePlaygroundKeyboard();
+    const backBtnRef = React.useRef<HTMLButtonElement | null>(null);
+
+    usePlaygroundShortcutAction("focusComposer", () => {
+        backBtnRef.current?.focus();
+    });
+
+    usePlaygroundShortcutAction("backToMain", onBack);
+
+    usePlaygroundShortcutAction("stop", () => {
+        onInterrupt?.();
+    }, Boolean(onInterrupt));
+
+    return <div
+        className="playground-subagent-composer-notice"
+        data-playground-zone="composer"
+        data-pane-active={keyboard.activeZone === "composer" ? "true" : undefined}
+        style={{position: "relative"}}
+        onKeyDown={(ev) => {
+            if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (onInterrupt && keyboard.armEscapeStop()) {
+                    onInterrupt();
+                    return;
+                }
+                if (!onInterrupt) {
+                    onBack();
+                }
+            }
+        }}
+    >
+        <div className="playground-zone-corner-hint">
+            <PlaygroundShortcutHint action="focusComposer"/>
+        </div>
         <div style={{display: "flex", alignItems: "center", gap: 10, minWidth: 0}}>
             <Icon name="heroCpuChip" size={18} color="textSecondary"/>
             <div style={{minWidth: 0}}>
@@ -4057,6 +5128,9 @@ function SubagentComposerNotice({
             </div>
         </div>
         <div style={{display: "flex", alignItems: "center", gap: 8, flex: "none"}}>
+            {onInterrupt && keyboard.escapeStopArmed ? (
+                <span className="playground-escape-stop-pill">Press Esc again to stop</span>
+            ) : null}
             {onInterrupt ? (
                 <button
                     type="button"
@@ -4065,9 +5139,11 @@ function SubagentComposerNotice({
                 >
                     <Icon name="heroStopCircle" size={14}/>
                     <span>Interrupt</span>
+                    <PlaygroundShortcutHint action="stop"/>
                 </button>
             ) : null}
             <button
+                ref={backBtnRef}
                 type="button"
                 className="playground-subagent-back-btn"
                 onClick={onBack}
@@ -4075,6 +5151,7 @@ function SubagentComposerNotice({
             >
                 <Icon name="heroArrowLeft" size={13}/>
                 <span>Back to main chat</span>
+                <PlaygroundShortcutHint action="backToMain"/>
             </button>
         </div>
     </div>;
@@ -4091,20 +5168,29 @@ function ContextWindowIndicator(): React.ReactNode {
 
     if (contextTokens <= 0 && percent === null) return null;
 
+    const stat = percent === null
+        ? compactTokenCount(contextTokens)
+        : `${compactTokenCount(contextTokens)} (${percent}%)`;
+
     return <div style={{
         color: "var(--textSecondary)",
         fontSize: 12,
-        width: "100%",
+        width: "calc(100% + 12px)",
+        padding: "4px 6px",
+        margin: "-4px -6px",
+        boxSizing: "border-box",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
     }}>
-        <div style={{fontWeight: "bold"}}>Context window</div>
-        <div style={{
-            display: "flex",
-            justifyContent: "space-between",
-            gap: 8,
-        }}>
-            <span>{compactTokenCount(contextTokens)} tokens</span>
-            {percent === null ? null : <span>{percent}% used</span>}
-        </div>
+        <span style={{fontWeight: "bold", flex: "none"}}>Context window</span>
+        <span
+            title={`${formatNumber(contextTokens)} tokens${percent === null ? "" : ` of ${formatNumber(contextWindow)} (${percent}%)`}`}
+            style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}
+        >
+            {stat}
+        </span>
     </div>;
 }
 
@@ -4117,6 +5203,7 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     const store = usePlaygroundStore();
     const client = store.getClient();
     const state = usePlaygroundSelector(s => s);
+    const keyboard = usePlaygroundKeyboard();
     const activeThread = state.activeThread;
     const currentThreadId = state.activeThreadId;
     const loading = Boolean(activeThread?.loading) || (currentThreadId !== "" && state.loadingThreadIds.includes(currentThreadId));
@@ -4224,79 +5311,233 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     const subagentActive = isSubagent && (playgroundTaskIsActive(subagentStatus) || loading);
     const connection = state.connection;
 
+    const workbenchFlow = state.workbenchFlow;
+    const activePrompt: PlaygroundPendingApproval | null = pendingApproval?.active
+        ? pendingApproval
+        : permission?.active
+            ? {
+                active: true,
+                kind: "internet",
+                threadId: permission.threadId || currentThreadId,
+                toolCallId: "",
+                title: "Allow internet access?",
+                reason: permission.reason || "",
+                url: permission.url || "",
+                workbenchId: "",
+                suggestedName: "",
+                suggestedDurationMinutes: 0,
+                suggestedFoldersHint: "",
+                suggestedFolderName: "",
+                minCpu: 0,
+                minMemoryGb: 0,
+                currentInitScript: "",
+                suggestedInitScript: "",
+                restartWorkbench: false,
+                folderHint: "",
+                suggestedPath: "",
+                suggestedExtendMinutes: 0,
+                exposePortName: "",
+                exposePort: 0,
+                exposePortTls: false,
+                exposePortPath: "",
+                questions: [],
+            }
+            : workbenchFlow && workbenchFlow.threadId === currentThreadId
+            ? {
+                active: true,
+                kind: "workbench",
+                threadId: workbenchFlow.threadId,
+                toolCallId: "manual-workbench",
+                title: workbenchFlow.mode === "edit" ? "Edit workbench" : "New workbench",
+                reason: "",
+                url: "",
+                workbenchId: workbenchFlow.workbenchId,
+                suggestedName: "",
+                suggestedDurationMinutes: 0,
+                suggestedFoldersHint: "",
+                suggestedFolderName: "",
+                minCpu: 0,
+                minMemoryGb: 0,
+                currentInitScript: "",
+                suggestedInitScript: "",
+                restartWorkbench: false,
+                folderHint: "",
+                suggestedPath: "",
+                suggestedExtendMinutes: 0,
+                exposePortName: "",
+                exposePort: 0,
+                exposePortTls: false,
+                exposePortPath: "",
+                questions: [],
+            }
+            : null;
+
+    const hadPromptThreadRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        const hasPrompt = Boolean(activePrompt && client);
+        if (!hasPrompt && hadPromptThreadRef.current === currentThreadId && currentThreadId !== "") {
+            window.requestAnimationFrame(() => keyboard.focusZone("composer"));
+        }
+        hadPromptThreadRef.current = hasPrompt ? currentThreadId : null;
+    }, [activePrompt, client, currentThreadId, keyboard]);
+
+    usePlaygroundShortcutAction("focusConversation", () => {
+        containerRef.current?.focus({preventScroll: true});
+    });
+
+    const handleConversationKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+        if (playgroundIsEditableElement(ev.target)) return;
+
+        if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (loading && !isSubagent && client) {
+                if (keyboard.armEscapeStop()) {
+                    client.stopThread(currentThreadId);
+                }
+                return;
+            }
+            if (isSubagent && parentThreadId) {
+                if (subagentActive && client && keyboard.armEscapeStop()) {
+                    client.stopTask(parentThreadId, "subagent", currentThreadId);
+                    return;
+                }
+                if (!subagentActive) {
+                    onOpenThread(parentThreadId);
+                }
+                return;
+            }
+            keyboard.focusZone("composer");
+            return;
+        }
+
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const scrollEl = containerRef.current;
+        if (!scrollEl) return;
+
+        if (ev.key === "ArrowDown" || ev.key === "j") {
+            ev.preventDefault();
+            pinnedToBottomRef.current = false;
+            scrollEl.scrollBy({top: 80});
+            return;
+        }
+        if (ev.key === "ArrowUp" || ev.key === "k") {
+            ev.preventDefault();
+            pinnedToBottomRef.current = false;
+            scrollEl.scrollBy({top: -80});
+            return;
+        }
+        if (ev.key === "PageDown") {
+            ev.preventDefault();
+            pinnedToBottomRef.current = false;
+            scrollEl.scrollBy({top: Math.max(160, Math.round(scrollEl.clientHeight * 0.8))});
+            return;
+        }
+        if (ev.key === "PageUp") {
+            ev.preventDefault();
+            pinnedToBottomRef.current = false;
+            scrollEl.scrollBy({top: -Math.max(160, Math.round(scrollEl.clientHeight * 0.8))});
+            return;
+        }
+        if (ev.key === "Home" || ev.key === "g") {
+            ev.preventDefault();
+            pinnedToBottomRef.current = false;
+            scrollEl.scrollTo({top: 0});
+            return;
+        }
+        if (ev.key === "End" || ev.key === "G") {
+            ev.preventDefault();
+            scrollPlaygroundConversationToBottom(scrollEl);
+            pinnedToBottomRef.current = true;
+        }
+    };
+
     return (
         <PlaygroundOpenThreadContext.Provider value={onOpenThread}>
         <PlaygroundTranscriptionAvailableContext.Provider value={connected && !loading && transcriptionModel !== ""}>
         <PlaygroundTranscriptionCapabilitiesContext.Provider value={modelCapabilities(catalog, transcriptionModel)}>
         <PlaygroundImageOpenContext.Provider value={openImage}>
         <PlaygroundThreadImagesContext.Provider value={threadImagesByPath}>
-            {currentThreadId !== "" ? (
-                <div className="playground-conversation-header">
-                    <div className="playground-conversation-column playground-conversation-header-inner">
-                        <span className="playground-conversation-title" title={selectedThreadTitle}>
-                            {selectedThreadTitle}
-                        </span>
-                    </div>
-                </div>
-            ) : null}
             <div
-                ref={containerRef}
-                className="playground-conversation-scroll"
-                onScroll={(ev) => {
-                    const el = ev.currentTarget;
-                    const previousScrollHeight = previousScrollHeightRef.current;
-                    const wasPinnedBeforeGrowth = pinnedToBottomRef.current && previousScrollHeight > 0 && el.scrollHeight > previousScrollHeight && el.scrollTop + el.clientHeight >= previousScrollHeight - PLAYGROUND_SCROLL_BOTTOM_THRESHOLD;
-                    pinnedToBottomRef.current = playgroundConversationIsAtBottom(el) || wasPinnedBeforeGrowth;
-                    previousScrollHeightRef.current = el.scrollHeight;
-                }}
+                className="playground-conversation-pane"
+                data-playground-zone="conversation"
+                data-pane-active={keyboard.activeZone === "conversation" ? "true" : undefined}
             >
-                <div ref={contentRef} className="playground-conversation-column">
-                    {disabledReason !== "" ? (
-                        <NoAllocationNotice reason={disabledReason} storage={disabledReasonIsStorage}/>
-                    ) : messages.length === 0 ? (
-                        !connection.ready ? (
-                            <div className="playground-empty-state">
-                                {!connection.loadingSession && connection.error ? (
-                                    <>
-                                        <Icon name="heroExclamationTriangle" size={32}/>
-                                        <h3>Unable to connect</h3>
-                                        <p>{connection.error}</p>
-                                    </>
-                                ) : (
-                                    <span>Loading chat workspace...</span>
-                                )}
-                            </div>
-                        ) : (
-                            <div className="playground-empty-state">
-                                <Icon name={activeWorkbench ? "heroFolderOpen" : "heroChatBubbleLeftRight"} size={32}/>
-                                <h3>{activeWorkbench ? activeWorkbench.name : "Start a new conversation"}</h3>
-                                <p>
-                                    {activeWorkbench
-                                        ? "Ask the assistant to work in this workbench, run commands, edit files, or analyze results."
-                                        : "Ask a question, attach files or images, or create a workbench to work with your files and jobs."}
-                                </p>
-                            </div>
-                        )
-                    ) : (() => {
-                        const nodes: React.ReactNode[] = [];
-                        let compIdx = 0;
-                        for (const message of messages) {
-                            if (!message.hidden) {
-                                while (compIdx < compactions.length && compactions[compIdx].cutMessageIndex <= message.messageIndex) {
-                                    nodes.push(<PlaygroundCompactionDivider key={`compaction-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
-                                    compIdx++;
+                {currentThreadId !== "" ? (
+                    <div className="playground-conversation-header">
+                        <div className="playground-conversation-column playground-conversation-header-inner">
+                            <span className="playground-conversation-title" title={selectedThreadTitle}>
+                                {selectedThreadTitle}
+                            </span>
+                            <span style={{flex: 1}}/>
+                            <PlaygroundShortcutHint action="focusConversation"/>
+                        </div>
+                    </div>
+                ) : (
+                    <div className="playground-zone-corner-hint">
+                        <PlaygroundShortcutHint action="focusConversation"/>
+                    </div>
+                )}
+                <div
+                    ref={containerRef}
+                    tabIndex={-1}
+                    className="playground-conversation-scroll"
+                    onKeyDown={handleConversationKeyDown}
+                    onScroll={(ev) => {
+                        const el = ev.currentTarget;
+                        const previousScrollHeight = previousScrollHeightRef.current;
+                        const wasPinnedBeforeGrowth = pinnedToBottomRef.current && previousScrollHeight > 0 && el.scrollHeight > previousScrollHeight && el.scrollTop + el.clientHeight >= previousScrollHeight - PLAYGROUND_SCROLL_BOTTOM_THRESHOLD;
+                        pinnedToBottomRef.current = playgroundConversationIsAtBottom(el) || wasPinnedBeforeGrowth;
+                        previousScrollHeightRef.current = el.scrollHeight;
+                    }}
+                >
+                    <div ref={contentRef} className="playground-conversation-column">
+                        {disabledReason !== "" ? (
+                            <NoAllocationNotice reason={disabledReason} storage={disabledReasonIsStorage}/>
+                        ) : messages.length === 0 ? (
+                            !connection.ready ? (
+                                <div className="playground-empty-state">
+                                    {!connection.loadingSession && connection.error ? (
+                                        <>
+                                            <Icon name="heroExclamationTriangle" size={32}/>
+                                            <h3>Unable to connect</h3>
+                                            <p>{connection.error}</p>
+                                        </>
+                                    ) : (
+                                        <span>Loading chat workspace...</span>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="playground-empty-state">
+                                    <Icon name={activeWorkbench ? "heroFolderOpen" : "heroChatBubbleLeftRight"} size={32}/>
+                                    <h3>{activeWorkbench ? activeWorkbench.name : "Start a new conversation"}</h3>
+                                    <p>
+                                        {activeWorkbench
+                                            ? "Ask the assistant to work in this workbench, run commands, edit files, or analyze results."
+                                            : "Ask a question, attach files or images, or create a workbench to work with your files and jobs."}
+                                    </p>
+                                    <PlaygroundEmptyCustomizationRow/>
+                                </div>
+                            )
+                        ) : (() => {
+                            const nodes: React.ReactNode[] = [];
+                            let compIdx = 0;
+                            for (const message of messages) {
+                                if (!message.hidden) {
+                                    while (compIdx < compactions.length && compactions[compIdx].cutMessageIndex <= message.messageIndex) {
+                                        nodes.push(<PlaygroundCompactionDivider key={`compaction-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
+                                        compIdx++;
+                                    }
                                 }
+                                nodes.push(<ChatMessageNode key={message.key} message={message} modelOptions={modelOptions} currentModelId={currentModelId} client={client}/>);
                             }
-                            nodes.push(<ChatMessageNode key={message.key} message={message} modelOptions={modelOptions} currentModelId={currentModelId} client={client}/>);
-                        }
-                        while (compIdx < compactions.length) {
-                            nodes.push(<PlaygroundCompactionDivider key={`compaction-tail-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
-                            compIdx++;
-                        }
-                        return nodes;
-                    })()}
-                    {pendingApproval?.active && client ? <PendingApprovalCard client={client} workspace={workspace} workbenches={state.workbenches} approval={pendingApproval}/> : null}
-                    {permission?.active && !pendingApproval?.active && client ? <InternetPermissionCard client={client} threadId={permission.threadId || currentThreadId} url={permission.url}/> : null}
+                            while (compIdx < compactions.length) {
+                                nodes.push(<PlaygroundCompactionDivider key={`compaction-tail-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
+                                compIdx++;
+                            }
+                            return nodes;
+                        })()}
+                    </div>
                 </div>
             </div>
             <div className="playground-composer-outer">
@@ -4314,7 +5555,27 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
                             <span>{compactionStatus || "Compacting conversation..."}</span>
                         </div>
                     ) : null}
-                    {isSubagent ? (
+                    {activePrompt && client ? (
+                        <PlaygroundPromptDock
+                            client={client}
+                            workspace={workspace}
+                            workbenches={state.workbenches}
+                            approval={activePrompt}
+                            onTier1InternetDecision={!pendingApproval?.active && permission?.active
+                                ? (granted) => client.respondInternet(permission.threadId || currentThreadId, granted)
+                                : undefined}
+                            onBackToMain={isSubagent ? () => onOpenThread(parentThreadId) : undefined}
+                            onWorkbenchLaunch={workbenchFlow && workbenchFlow.threadId === currentThreadId
+                                ? (jobId, folderPath, workbenchId) => {
+                                    store.endWorkbenchFlow();
+                                    client.attachWorkspace(workbenchFlow.threadId, jobId, folderPath, workbenchId, workbenchFlow.mode === "new");
+                                }
+                                : undefined}
+                            onWorkbenchClose={workbenchFlow && workbenchFlow.threadId === currentThreadId
+                                ? () => store.endWorkbenchFlow()
+                                : undefined}
+                        />
+                    ) : isSubagent ? (
                         <SubagentComposerNotice
                             parentTitle={parentThreadTitle}
                             onBack={() => onOpenThread(parentThreadId)}
@@ -4445,37 +5706,6 @@ function DisabledComposerPlaceholder({disabledReason = ""}: {disabledReason?: st
     </Box>;
 }
 
-function InternetPermissionCard({client, threadId, url}: {client: PlaygroundClient; threadId: string; url: string}): React.ReactNode {
-    const respond = (granted: boolean) => {
-        client.respondInternet(threadId, granted);
-    };
-
-    return <div style={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 14,
-        padding: 18,
-        borderRadius: 10,
-        border: "1px solid var(--playground-border, var(--borderColor))",
-        background: "var(--playground-surface-raised, var(--dialogToolbar))",
-        marginTop: 16,
-    }}>
-        <Icon name="heroGlobeEuropeAfrica" size={22} color="textSecondary" mt={2}/>
-        <div style={{flex: 1, display: "flex", flexDirection: "column", gap: 14, minWidth: 0}}>
-            <div>
-                <div style={{fontSize: 15, fontWeight: 600, marginBottom: 6}}>Allow internet access?</div>
-                <Text color="textSecondary">
-                    The assistant wants to access {url === "" ? "the internet" : <code>{url}</code>} to answer your question.
-                </Text>
-            </div>
-            <Flex gap="8px" justifyContent="flex-end" pt="14px" style={{borderTop: "1px solid var(--playground-border, var(--borderColor))"}}>
-                <Button type="button" color="secondaryMain" onClick={() => respond(false)}>Don't allow</Button>
-                <Button type="button" onClick={() => respond(true)}>Allow</Button>
-            </Flex>
-        </div>
-    </div>;
-}
-
 function NoAllocationNotice({reason, storage = false}: {reason: string; storage?: boolean}): React.ReactNode {
     return <Flex flexDirection="column" alignItems="center" justifyContent="center" gap="16px" style={{flex: 1, textAlign: "center"}}>
         <Icon name={storage ? "heroArchiveBox" : "heroChatBubbleLeftRight"} size={48} color="textSecondary"/>
@@ -4498,6 +5728,7 @@ function PlaygroundThreadSidebar({
     width,
     onResizeWidth,
     showThreads,
+    onRequestSidebarOpen,
     connected,
     connectionStatus,
     onOpenThread,
@@ -4507,6 +5738,7 @@ function PlaygroundThreadSidebar({
     width: number;
     onResizeWidth: (nextWidth: number) => void;
     showThreads: boolean;
+    onRequestSidebarOpen?: () => void;
     connected: boolean;
     connectionStatus: string;
     onOpenThread: (threadId: string) => void;
@@ -4515,6 +5747,7 @@ function PlaygroundThreadSidebar({
 }): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
+    const keyboard = usePlaygroundKeyboard();
     const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
     const activeThread = usePlaygroundSelector(s => s.activeThread);
     const catalog = usePlaygroundSelector(s => s.catalog);
@@ -4535,15 +5768,31 @@ function PlaygroundThreadSidebar({
         ? workbenches.find(w => w.id === activeWorkbenchId)?.name ?? ""
         : "";
     const newThreadTooltip = activeWorkbenchName ? `New thread in ${activeWorkbenchName}` : "New chat";
+    const projectSwitcherWrapRef = React.useRef<HTMLDivElement | null>(null);
+    const newWorkbenchOpenRef = React.useRef<(() => void) | null>(null);
+
+    usePlaygroundShortcutAction("switchProject", () => {
+        onRequestSidebarOpen?.();
+        const trigger = projectSwitcherWrapRef.current?.querySelector<HTMLElement>('[data-dropdown-trigger], [role="button"], button');
+        trigger?.click();
+    });
+
+    usePlaygroundShortcutAction("newWorkbench", () => {
+        newWorkbenchOpenRef.current?.();
+    }, connected && Boolean(client));
 
     const rootThreadId = activeThread?.parentThreadId || currentThreadId;
     const lastQuery = activeThread?.lastQuery;
     const contextTokens = (lastQuery?.input ?? 0) + (lastQuery?.cachedInput ?? 0) + (lastQuery?.output ?? 0);
     const hasContext = contextTokens > 0 || modelContextWindow(catalog, modelId) > 0;
     const hasFooter = hasContext || rootThreadId !== "";
+    const controlsTooltip = `Keyboard shortcuts (${playgroundShortcutCompact("showControls")})`;
 
     const header = <div className="playground-sidebar-header-row">
-        <ProjectSwitcher variant="sidebar"/>
+        <div ref={projectSwitcherWrapRef} style={{position: "relative", flex: 1, minWidth: 0, display: "flex", alignItems: "center"}}>
+            <ProjectSwitcher variant="sidebar"/>
+            <PlaygroundShortcutHint action="switchProject" overlay/>
+        </div>
         <div className="playground-sidebar-header-actions">
             <TooltipV2 tooltip={newThreadTooltip} disabled={!connected || !client}>
                 <button
@@ -4551,9 +5800,11 @@ function PlaygroundThreadSidebar({
                     className="playground-sidebar-header-btn"
                     aria-label={newThreadTooltip}
                     disabled={!connected || !client}
+                    style={{position: "relative"}}
                     onClick={onNewThread}
                 >
                     <Icon name="heroPencilSquare" size={15}/>
+                    <PlaygroundShortcutHint action="newThread" overlay/>
                 </button>
             </TooltipV2>
             <NewWorkbenchButton
@@ -4562,6 +5813,8 @@ function PlaygroundThreadSidebar({
                 threadId={currentThreadId}
                 disabled={!connected}
                 className="playground-sidebar-header-btn"
+                badge={<PlaygroundShortcutHint action="newWorkbench" overlay/>}
+                openRef={newWorkbenchOpenRef}
             />
         </div>
     </div>;
@@ -4575,8 +5828,27 @@ function PlaygroundThreadSidebar({
         onResizeWidth={onResizeWidth}
         className="playground-sidebar"
         dataOpen={showThreads}
+        dataZone="sidebar"
+        dataPaneActive={keyboard.activeZone === "sidebar"}
+        tabIndex={-1}
         onClick={stopPropagation}
         header={header}
+        beforeFooter={
+            <div style={{display: "flex", alignItems: "center", gap: 2, width: "100%", paddingLeft: 6}}>
+                <PlaygroundShortcutHint action="focusSidebar"/>
+                <span style={{flex: 1}}/>
+                <IconButton
+                    tooltip="Settings"
+                    icon="heroCog6Tooth"
+                    onClick={() => keyboard.openSettings("instructions")}
+                />
+                <IconButton
+                    tooltip={controlsTooltip}
+                    icon="heroQuestionMarkCircle"
+                    onClick={() => keyboard.openSettings("controls")}
+                />
+            </div>
+        }
         footer={hasFooter ? (
             <div className="playground-sidebar-footer-inner">
                 <TasksOverviewButton
@@ -4594,6 +5866,7 @@ function PlaygroundThreadSidebar({
                 connectionStatus={connectionStatus}
                 onOpenThread={onOpenThread}
                 onNewThreadInWorkbench={onNewThreadInWorkbench}
+                onRequestSidebarOpen={onRequestSidebarOpen}
             />
         ) : connection.noAllocation || connection.noStorage ? (
             <Text color="textSecondary" fontSize="12px" p={8}>No active allocation.</Text>
@@ -5094,3 +6367,152 @@ function orderUserMessageParts(parts: ChatMessagePart[]): ChatMessagePart[] {
         ...parts.filter(isAttachmentMessagePart),
     ];
 }
+
+const STARTER_PROMPTS = [
+    "What can you help me with?",
+    "Create a workbench for my project",
+    "Summarize a document for me",
+    "Write a small script for a repetitive task",
+];
+
+function PlaygroundEmptyCustomizationRow(): React.ReactNode {
+    const store = usePlaygroundStore();
+    const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
+    const keyboard = usePlaygroundKeyboard();
+
+    return <div className={PlaygroundEmptyCustomizationClass}>
+        {STARTER_PROMPTS.map(prompt => (
+            <button
+                key={prompt}
+                type="button"
+                className="empty-custom-chip"
+                onClick={() => store.setComposerPrompt(currentThreadId, prompt)}
+            >
+                <Icon name="heroSparkles" size={14}/>
+                <span>{prompt}</span>
+            </button>
+        ))}
+        <button
+            type="button"
+            className="empty-custom-chip"
+            onClick={() => keyboard.openSettings("instructions")}
+        >
+            <Icon name="heroCog6Tooth" size={14}/>
+            <span>Customize instructions & skills</span>
+        </button>
+    </div>;
+}
+
+const PlaygroundEmptyCustomizationClass = injectStyle("playground-empty-customization", k => `
+    ${k} {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 10px;
+    }
+    ${k} .empty-custom-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 11px;
+        border-radius: 999px;
+        border: 1px solid var(--playground-border, var(--borderColor));
+        background: transparent;
+        color: var(--textSecondary);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    ${k} .empty-custom-chip:hover {
+        background: var(--playground-hover, var(--dialogToolbar));
+        border-color: var(--playground-border-hover, var(--borderColorHover));
+        color: var(--textPrimary);
+    }
+`);
+
+const PlaygroundSlashMenuClass = injectStyle("playground-slash-menu", k => `
+    ${k} {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: calc(100% + 8px);
+        z-index: 30;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 6px;
+        max-height: 280px;
+        overflow-y: auto;
+        border-radius: 10px;
+        border: 1px solid var(--playground-border, var(--borderColor));
+        background: var(--playground-panel, var(--backgroundCard));
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    }
+    ${k} .slash-menu-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textPrimary);
+        font: inherit;
+        font-size: 12.5px;
+        text-align: left;
+        cursor: pointer;
+    }
+    ${k} .slash-menu-item[data-manage="true"] {
+        margin-top: 4px;
+        padding-top: 8px;
+        border-top: 1px solid var(--playground-border, var(--borderColor));
+        border-radius: 0 0 6px 6px;
+        color: var(--textSecondary);
+    }
+    ${k} .slash-menu-item[data-active="true"],
+    ${k} .slash-menu-item:hover {
+        background: var(--playground-hover, var(--dialogToolbar));
+        color: var(--textPrimary);
+    }
+    ${k} .slash-menu-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+    }
+    ${k} .slash-menu-left svg {
+        flex: none;
+        color: var(--textSecondary);
+    }
+    ${k} .slash-menu-command {
+        font-family: var(--monospace);
+        font-weight: 600;
+        flex: none;
+    }
+    ${k} .slash-menu-item[data-manage="true"] .slash-menu-command {
+        font-family: var(--sansSerif);
+        font-weight: 500;
+    }
+    ${k} .slash-menu-desc {
+        color: var(--textSecondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+    }
+    ${k} .slash-menu-badge {
+        flex: none;
+        font-size: 11px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--textPrimary) 8%, transparent);
+        color: var(--textSecondary);
+    }
+`);

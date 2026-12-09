@@ -346,6 +346,12 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
         return findTargetRequests(job, status?.state ?? job.status.state);
     }, [id, job?.id, jobUpdates.length, status?.state]);
 
+    const targetRequestsKey = useMemo(() => {
+        const reqs = targetRequests.requestsToMake.map(r => `${r.sessionType}:${r.rank}:${r.target ?? ""}`).join("|");
+        const fixed = targetRequests.fixedTargets.map(f => `${f.type}:${f.rank}:${f.target ?? ""}:${f.link ?? ""}`).join("|");
+        return `${reqs}#${fixed}`;
+    }, [targetRequests]);
+
     useEffect(() => {
         let cancelled = false;
         (async () => {
@@ -357,7 +363,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
         return () => {
             cancelled = true;
         };
-    }, [id, job?.id, targetRequests.requestsToMake.length, targetRequests.fixedTargets.length]);
+    }, [id, job?.id, targetRequestsKey]);
 
     useEffect(() => {
         if (useFakeState) {
@@ -965,6 +971,13 @@ interface InterfaceTarget {
     port?: number,
     link?: string,
     defaultName?: string | null,
+    tls?: boolean,
+    removed?: boolean,
+}
+
+function normalizeDynamicTargetKey(rank: number, target?: string): string {
+    const safe = (target ?? "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    return `${rank}/${safe}`;
 }
 
 interface TerminalTarget {
@@ -992,7 +1005,8 @@ function findTargetRequests(job: Job, state: JobState): TargetRequests {
     const canShowVnc = (appType === "VNC" || isVirtualMachine) && isSupported(backendType, support, "vnc");
     const canShowWeb = (appType === "WEB") && isSupported(backendType, support, "web");
 
-    // Parse targets from job updates
+    const dynamicTargetsByKey = new Map<string, InterfaceTarget>();
+
     for (let i = 0; i < job.updates.length; i++) {
         const status = job.updates[i].status;
         if (!status) continue;
@@ -1000,30 +1014,43 @@ function findTargetRequests(job: Job, state: JobState): TargetRequests {
         const messages = status.split("\n");
         for (const message of messages) {
             if (message.startsWith("Target: ")) {
-                const parsedTarget = JSON.parse(message.substring("Target: ".length)) as InterfaceTarget;
-                if (parsedTarget.defaultName != null) {
-                    defaultName = parsedTarget.defaultName;
+                try {
+                    const parsedTarget = JSON.parse(message.substring("Target: ".length)) as InterfaceTarget;
+                    if (parsedTarget.defaultName != null) {
+                        defaultName = parsedTarget.defaultName;
+                        continue;
+                    }
+                    const key = normalizeDynamicTargetKey(parsedTarget.rank, parsedTarget.target);
+                    if (parsedTarget.removed || (parsedTarget.port != null && parsedTarget.port <= 0)) {
+                        dynamicTargetsByKey.delete(key);
+                    } else {
+                        dynamicTargetsByKey.set(key, parsedTarget);
+                    }
+                } catch {
                     continue;
                 }
-                const canShowVnc = (parsedTarget.type === "VNC" || isVirtualMachine) && isSupported(backendType, support, "vnc");
-                const canShowWeb = (parsedTarget.type === "WEB") && isSupported(backendType, support, "web");
-
-                if (canShowWeb && state === "RUNNING") {
-                    requestsToMake.push({
-                        sessionType: "WEB",
-                        id: job.id,
-                        rank: parsedTarget.rank,
-                        target: parsedTarget.target,
-                    });
-                } else if (canShowVnc && state === "RUNNING") {
-                    fixedTargets.push({
-                        target: parsedTarget.target,
-                        rank: parsedTarget.rank,
-                        type: "WEB",
-                        link: `/applications/vnc/${job.id}/${parsedTarget.rank}?hide-frame`
-                    });
-                }
             }
+        }
+    }
+
+    for (const parsedTarget of dynamicTargetsByKey.values()) {
+        const canShowDynVnc = (parsedTarget.type === "VNC" || isVirtualMachine) && isSupported(backendType, support, "vnc");
+        const canShowDynWeb = (parsedTarget.type === "WEB") && isSupported(backendType, support, "web");
+
+        if (canShowDynWeb && state === "RUNNING") {
+            requestsToMake.push({
+                sessionType: "WEB",
+                id: job.id,
+                rank: parsedTarget.rank,
+                target: parsedTarget.target,
+            });
+        } else if (canShowDynVnc && state === "RUNNING") {
+            fixedTargets.push({
+                target: parsedTarget.target,
+                rank: parsedTarget.rank,
+                type: "WEB",
+                link: `/applications/vnc/${job.id}/${parsedTarget.rank}?hide-frame`
+            });
         }
     }
 

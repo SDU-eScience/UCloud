@@ -79,6 +79,42 @@ func playgroundHubKeyFor(owner orcapi.ResourceOwner) string {
 	return owner.CreatedBy + "\x00" + owner.Project.Value
 }
 
+func playgroundHubBroadcastJobWorkspaceStatus(jobId string) {
+	jobId = strings.TrimSpace(jobId)
+	if jobId == "" {
+		return
+	}
+	playgroundHubsMu.Lock()
+	hubs := make([]*InferencePlaygroundApp, 0, len(playgroundHubs))
+	for _, hub := range playgroundHubs {
+		hubs = append(hubs, hub)
+	}
+	playgroundHubsMu.Unlock()
+
+	for _, hub := range hubs {
+		hub.mu.Lock()
+		for i := range hub.Threads {
+			thread := &hub.Threads[i]
+			if thread.Deleted {
+				continue
+			}
+			attachedJobId := strings.TrimSpace(thread.WorkspaceJobId)
+			if attachedJobId == "" && thread.Workspace != nil {
+				attachedJobId = strings.TrimSpace(thread.Workspace.JobId)
+			}
+			if attachedJobId == "" && thread.WorkbenchId != "" {
+				if wb, ok := hub.workbenchByIdLocked(thread.WorkbenchId); ok {
+					attachedJobId = strings.TrimSpace(wb.JobId)
+				}
+			}
+			if attachedJobId == jobId {
+				hub.hubBroadcastWorkspaceStatusLocked(thread.Id)
+			}
+		}
+		hub.mu.Unlock()
+	}
+}
+
 func playgroundRandomEpoch() uint64 {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err == nil {
@@ -980,7 +1016,14 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		playgroundOpRpcWorkbenchSave,
 		playgroundOpRpcWorkbenchDelete,
 		playgroundOpRpcWorkbenchGetInitScript,
-		playgroundOpRpcWorkbenchUpdateInitScript:
+		playgroundOpRpcWorkbenchUpdateInitScript,
+		playgroundOpRpcWorkspaceExposePort,
+		playgroundOpRpcWorkspaceClosePort,
+		playgroundOpRpcCustomizationList,
+		playgroundOpRpcCustomizationReadFile,
+		playgroundOpRpcCustomizationSaveFile,
+		playgroundOpRpcCustomizationDeleteFile,
+		playgroundOpRpcCustomizationEnsureSkillsDir:
 		go app.hubHandleRpc(client, frame)
 	}
 }
@@ -1144,6 +1187,145 @@ func (app *InferencePlaygroundApp) hubHandleRpc(client *playgroundWsConn, frame 
 			out.WriteStringVarint(resp.WorkbenchId)
 			out.WriteStringVarint(resp.InitScriptPath)
 			out.WriteStringVarint(resp.InitScript)
+		})
+
+	case playgroundOpRpcWorkspaceExposePort:
+		b := util.NewBufferBytes(frame.Payload)
+		threadId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		name := strings.TrimSpace(b.ReadStringVarintLimited(128))
+		port := int(b.ReadS32())
+		tls := b.ReadBool()
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid expose port request")
+			return
+		}
+		if threadId == "" {
+			app.mu.Lock()
+			threadId = client.activeThreadId
+			app.mu.Unlock()
+		}
+		iface, warning, err := app.playgroundExposeWorkspacePortRpc(threadId, name, port, tls)
+		if err != nil {
+			app.hubSendRpcErr(client, reqId, 400, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, func(out *util.UBuffer) {
+			out.WriteStringVarint(iface.Name)
+			out.WriteS32(int32(iface.Port))
+			out.WriteBool(iface.TLS)
+			out.WriteStringVarint(iface.Hostname)
+			out.WriteStringVarint(warning)
+		})
+
+	case playgroundOpRpcWorkspaceClosePort:
+		b := util.NewBufferBytes(frame.Payload)
+		threadId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		name := strings.TrimSpace(b.ReadStringVarintLimited(128))
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid close port request")
+			return
+		}
+		if threadId == "" {
+			app.mu.Lock()
+			threadId = client.activeThreadId
+			app.mu.Unlock()
+		}
+		if err := app.playgroundCloseWorkspacePortRpc(threadId, name); err != nil {
+			app.hubSendRpcErr(client, reqId, 400, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, nil)
+
+	case playgroundOpRpcCustomizationList:
+		b := util.NewBufferBytes(frame.Payload)
+		workbenchId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid customization list request")
+			return
+		}
+		payload, err := app.playgroundCustomizationListRpc(workbenchId)
+		if err != nil {
+			app.hubSendRpcErr(client, reqId, 500, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, func(out *util.UBuffer) {
+			out.WriteStringVarint(payload)
+		})
+
+	case playgroundOpRpcCustomizationReadFile:
+		b := util.NewBufferBytes(frame.Payload)
+		scope := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		workbenchId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		kind := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		skillName := strings.TrimSpace(b.ReadStringVarintLimited(128))
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid customization read request")
+			return
+		}
+		exists, content, ucloudPath, filename, err := app.playgroundCustomizationReadFileRpc(scope, workbenchId, kind, skillName)
+		if err != nil {
+			app.hubSendRpcErr(client, reqId, 400, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, func(out *util.UBuffer) {
+			out.WriteBool(exists)
+			out.WriteStringVarint(content)
+			out.WriteStringVarint(ucloudPath)
+			out.WriteStringVarint(filename)
+		})
+
+	case playgroundOpRpcCustomizationSaveFile:
+		b := util.NewBufferBytes(frame.Payload)
+		scope := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		workbenchId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		kind := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		skillName := strings.TrimSpace(b.ReadStringVarintLimited(128))
+		content := b.ReadStringVarintLimited(agentloop.AgentSkillMaxFileBytes)
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid customization save request")
+			return
+		}
+		ucloudPath, size, err := app.playgroundCustomizationSaveFileRpc(scope, workbenchId, kind, skillName, content)
+		if err != nil {
+			app.hubSendRpcErr(client, reqId, 400, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, func(out *util.UBuffer) {
+			out.WriteStringVarint(ucloudPath)
+			out.WriteS64(size)
+		})
+
+	case playgroundOpRpcCustomizationDeleteFile:
+		b := util.NewBufferBytes(frame.Payload)
+		scope := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		workbenchId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		kind := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		skillName := strings.TrimSpace(b.ReadStringVarintLimited(128))
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid customization delete request")
+			return
+		}
+		if err := app.playgroundCustomizationDeleteFileRpc(scope, workbenchId, kind, skillName); err != nil {
+			app.hubSendRpcErr(client, reqId, 400, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, nil)
+
+	case playgroundOpRpcCustomizationEnsureSkillsDir:
+		b := util.NewBufferBytes(frame.Payload)
+		scope := strings.TrimSpace(b.ReadStringVarintLimited(32))
+		workbenchId := strings.TrimSpace(b.ReadStringVarintLimited(256))
+		if b.Error != nil {
+			app.hubSendRpcErr(client, reqId, 400, "invalid customization skills dir request")
+			return
+		}
+		ucloudPath, err := app.playgroundCustomizationEnsureSkillsDirRpc(scope, workbenchId)
+		if err != nil {
+			app.hubSendRpcErr(client, reqId, 400, err.Error())
+			return
+		}
+		app.hubSendRpcOk(client, reqId, func(out *util.UBuffer) {
+			out.WriteStringVarint(ucloudPath)
 		})
 	}
 }

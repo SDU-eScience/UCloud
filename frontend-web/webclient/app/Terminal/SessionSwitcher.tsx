@@ -11,7 +11,7 @@ import JobsApi, {ComputeSupport, Job} from "@/UCloud/JobsApi";
 import * as AppStore from "@/Applications/AppStoreApi";
 import {callAPI} from "@/Authentication/DataHook";
 import {bulkRequestOf, shortUUID} from "@/UtilityFunctions";
-import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
+import {sendFailureNotification} from "@/Notifications";
 import AppRoutes from "@/Routes";
 import {SafeLogo} from "@/Applications/AppToolLogo";
 import {formatKeyComboString, matchesKeyCombo, resolveTerminalShortcuts, useTerminalSettings} from "@/Terminal/Settings";
@@ -439,7 +439,6 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
         setOptimisticExpiryByJob(prev => ({...prev, [jobId]: nextExpiresAt}));
         try {
             await callAPI(JobsApi.extend(bulkRequestOf({jobId, requestedTime: {hours, minutes: 0, seconds: 0}})));
-            sendSuccessNotification(`Extended job by ${hours} hour${hours === 1 ? "" : "s"}.`);
             void fetchRunningJobs();
         } catch {
             setOptimisticExpiryByJob(prev => {
@@ -803,7 +802,7 @@ export const TerminalSessionSwitcher = React.memo(function TerminalSessionSwitch
                             placeholder="Session name"
                             onChange={e => setRenameValue(e.target.value)}
                         />
-                        <Button type="submit" color="linkColor" textColor="fixedWhite" height="26px">Save</Button>
+                        <Button type="submit" color="primaryMain" textColor="fixedWhite" height="26px">Save</Button>
                     </form> : <button
                         ref={registerMainRef("rename-session")}
                         type="button"

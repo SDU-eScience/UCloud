@@ -37,6 +37,12 @@ func (app *InferencePlaygroundApp) chatSystemPromptForThreadLocked(threadId stri
 	for _, tool := range tools {
 		available = append(available, tool.Function.Name)
 	}
+	resolved := playgroundResolveInstructionsAndSkills(
+		app.Owner.CreatedBy,
+		app.Owner.Project,
+		app.playgroundThreadWorkbenchFolderLocked(threadId),
+		"",
+	)
 
 	return agentloop.AgentBuildSystemPrompt(agentloop.AgentPromptOptions{
 		ModelTitle:       title,
@@ -49,6 +55,8 @@ func (app *InferencePlaygroundApp) chatSystemPromptForThreadLocked(threadId stri
 		Workspace:        nil,
 		MachineOptions:   app.agentMachineOptionsForThreadLocked(threadId),
 		WorkbenchStatus:  app.agentWorkbenchStatusForThreadLocked(threadId),
+		Instructions:     resolved.Instructions,
+		Skills:           playgroundSkillSummaries(resolved.Skills),
 	})
 }
 

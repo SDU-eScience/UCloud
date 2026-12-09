@@ -294,6 +294,32 @@ func AgentToolDefAttachJobFile() AgentChatTool {
 	)
 }
 
+func AgentToolDefExposePort() AgentChatTool {
+	return AgentToolDefinitionOptional(
+		AgentToolNameExposePort,
+		"Expose an HTTP, HTTPS, or WebSocket server running in the workbench job on a private, UCloud-authenticated web link so the user can open it in their browser. The server must listen on 0.0.0.0 (not 127.0.0.1/localhost). Unless the user has enabled always-allow for this workbench, they will be asked to confirm before the port is exposed. A clickable card is added to your reply automatically; do not fabricate or guess proxy URLs.",
+		map[string]any{
+			"port":   map[string]any{"type": "integer", "description": "TCP port number the server listens on (1-65535).", "minimum": 1, "maximum": 65535},
+			"name":   map[string]any{"type": "string", "description": "Optional short hostname-safe label (e.g. \"app\", \"docs\", \"tensorboard\"). Defaults to \"port-<port>\"."},
+			"reason": map[string]any{"type": "string", "description": "Brief explanation of what is running on this port so the user knows what they are opening."},
+			"tls":    map[string]any{"type": "boolean", "description": "Set true only if the server speaks HTTPS/TLS on this port.", "default": false},
+			"path":   map[string]any{"type": "string", "description": "Optional relative URL path starting with / (e.g. \"/dashboard\") to open when the user clicks the link."},
+		},
+		[]string{"port", "reason"},
+	)
+}
+
+func AgentToolDefClosePort() AgentChatTool {
+	return AgentToolDefinition(
+		AgentToolNameClosePort,
+		"Remove a previously exposed private web interface on the workbench job when the server is no longer needed.",
+		map[string]any{
+			"name": map[string]any{"type": "string", "description": "Name of the exposed interface to close."},
+		},
+		[]string{"name"},
+	)
+}
+
 func AgentToolDefSpawnSubagent() AgentChatTool {
 	return AgentToolDefinitionOptional(
 		AgentToolNameSpawnSubagent,
@@ -334,6 +360,181 @@ func AgentToolDefSubagent() AgentChatTool {
 		},
 		[]string{"action"},
 	)
+}
+
+func AgentToolDefQuestion() AgentChatTool {
+	return AgentToolDefinitionOptional(
+		AgentToolNameQuestion,
+		"Ask the user one or more structured questions during execution to gather preferences, clarify ambiguous requirements, or confirm important decisions. Keep each header short (max 30 characters) and each option label concise (1-5 words) with an optional brief description. Put your recommended option first and append '(Recommended)' to its label when appropriate. A free-text custom answer option is shown automatically unless `custom` is set to false; do not add a manual 'Other' option.",
+		map[string]any{
+			"questions": map[string]any{
+				"type":        "array",
+				"description": "Questions to ask the user (1 to 6 questions).",
+				"minItems":    1,
+				"maxItems":    6,
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"question": map[string]any{
+							"type":        "string",
+							"description": "Complete question text shown to the user.",
+						},
+						"header": map[string]any{
+							"type":        "string",
+							"description": "Very short label (max 30 chars) used as the tab/chip title.",
+						},
+						"options": map[string]any{
+							"type":        "array",
+							"description": "Available choices for this question.",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"label": map[string]any{
+										"type":        "string",
+										"description": "Concise display text for the option (1-5 words).",
+									},
+									"description": map[string]any{
+										"type":        "string",
+										"description": "Optional short explanation of the choice.",
+									},
+								},
+								"required": []string{"label"},
+							},
+						},
+						"multiple": map[string]any{
+							"type":        "boolean",
+							"description": "Allow selecting multiple options (default false).",
+							"default":     false,
+						},
+						"custom": map[string]any{
+							"type":        "boolean",
+							"description": "Allow typing a custom free-text answer (default true).",
+							"default":     true,
+						},
+					},
+					"required": []string{"question", "header", "options"},
+				},
+			},
+		},
+		[]string{"questions"},
+	)
+}
+
+func AgentParseQuestionArgs(call AgentChatToolCall) ([]AgentQuestionItem, string) {
+	var raw struct {
+		Questions []struct {
+			Header   string `json:"header"`
+			Question string `json:"question"`
+			Options  []struct {
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"options"`
+			Multiple bool  `json:"multiple"`
+			Custom   *bool `json:"custom"`
+		} `json:"questions"`
+	}
+	if errMsg := AgentToolDecodeArgs(call, &raw); errMsg != "" {
+		return nil, errMsg
+	}
+	if len(raw.Questions) == 0 {
+		return nil, "questions must contain at least one question"
+	}
+	if len(raw.Questions) > 6 {
+		raw.Questions = raw.Questions[:6]
+	}
+	items := make([]AgentQuestionItem, 0, len(raw.Questions))
+	for i, q := range raw.Questions {
+		questionText := strings.TrimSpace(q.Question)
+		if questionText == "" {
+			return nil, fmt.Sprintf("questions[%d].question must not be empty", i)
+		}
+		header := strings.TrimSpace(q.Header)
+		if header == "" {
+			header = fmt.Sprintf("Question %d", i+1)
+		}
+		if len(header) > 40 {
+			header = header[:40]
+		}
+		customAllowed := true
+		if q.Custom != nil {
+			customAllowed = *q.Custom
+		}
+		options := make([]AgentQuestionOption, 0, len(q.Options))
+		for _, opt := range q.Options {
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				continue
+			}
+			options = append(options, AgentQuestionOption{
+				Label:       label,
+				Description: strings.TrimSpace(opt.Description),
+			})
+			if len(options) >= 12 {
+				break
+			}
+		}
+		if len(options) == 0 && !customAllowed {
+			return nil, fmt.Sprintf("questions[%d] must provide at least one option or allow custom answers", i)
+		}
+		items = append(items, AgentQuestionItem{
+			Header:   header,
+			Question: questionText,
+			Options:  options,
+			Multiple: q.Multiple,
+			Custom:   customAllowed,
+		})
+	}
+	return items, ""
+}
+
+func AgentFormatQuestionResult(callId string, questions []AgentQuestionItem, decision AgentApprovalDecision) AgentToolResult {
+	if !decision.Approved {
+		reason := strings.TrimSpace(decision.Error)
+		if reason == "" {
+			reason = "user dismissed the questions without answering"
+		}
+		out := AgentToolJSON(map[string]any{
+			"status": "dismissed",
+			"reason": reason,
+		})
+		return AgentToolResult{
+			Message: AgentToolMessage(callId, out),
+			Output:  out,
+		}
+	}
+
+	answers := make([]AgentQuestionAnswer, len(questions))
+	summaryParts := make([]string, 0, len(questions))
+	for i, q := range questions {
+		var vals []string
+		if i < len(decision.Answers) {
+			for _, a := range decision.Answers[i].Answers {
+				trimmed := strings.TrimSpace(a)
+				if trimmed != "" {
+					vals = append(vals, trimmed)
+				}
+			}
+		}
+		answers[i] = AgentQuestionAnswer{
+			Question: q.Question,
+			Answers:  vals,
+		}
+		formatted := "Unanswered"
+		if len(vals) > 0 {
+			formatted = strings.Join(vals, ", ")
+		}
+		summaryParts = append(summaryParts, fmt.Sprintf("%q=%q", q.Question, formatted))
+	}
+
+	out := AgentToolJSON(map[string]any{
+		"status":  "answered",
+		"answers": answers,
+		"summary": fmt.Sprintf("User has answered your questions: %s. Continue with these answers.", strings.Join(summaryParts, ", ")),
+	})
+	return AgentToolResult{
+		Message: AgentToolMessage(callId, out),
+		Output:  out,
+	}
 }
 
 func AgentToolJSON(value any) string {

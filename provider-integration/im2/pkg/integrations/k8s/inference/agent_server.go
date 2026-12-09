@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
@@ -424,6 +425,18 @@ func inferenceAgentBuildWorkspaceContext(job *orcapi.Job, threadId string, works
 			})
 		}
 	}
+	for _, target := range ctrl.JobResolveDynamicTargets(job) {
+		if target.Type != orcapi.InteractiveSessionTypeWeb || target.Rank != 0 {
+			continue
+		}
+		hostname, _ := ctrl.JobPrivateWebHostname(job.Id, target.Rank, target.Target)
+		ctx.Interfaces = append(ctx.Interfaces, agentloop.AgentWorkspaceInterface{
+			Name:     target.Target,
+			Port:     target.Port,
+			TLS:      target.TLS,
+			Hostname: hostname,
+		})
+	}
 	if ctx.FolderPath != "" {
 		target := strings.TrimRight(ctx.FolderPath, "/")
 		for _, mount := range ctx.Mounts {
@@ -446,6 +459,7 @@ func playgroundJobHasInitScript(job *orcapi.Job) bool {
 }
 
 func inferenceAgentInitServer() {
+	ctrl.JobOnDynamicInterfaceChanged(playgroundHubBroadcastJobWorkspaceStatus)
 	rpc.DefaultServer.Mux.HandleFunc(agentloop.AgentInternalChatStreamPath, inferenceAgentHandleChatStream)
 	rpc.DefaultServer.Mux.HandleFunc(agentloop.AgentInternalThreadCheckpointPath, inferenceAgentHandleThreadCheckpoint)
 	rpc.DefaultServer.Mux.HandleFunc(agentloop.AgentInternalToolProxyPath, inferenceAgentHandleToolProxy)
@@ -645,6 +659,16 @@ func inferenceAgentHandleToolProxy(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
+	if toolName == agentloop.AgentToolNameExposePort {
+		resp := inferenceAgentExposePort(job, req.Call)
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+	if toolName == agentloop.AgentToolNameClosePort {
+		resp := inferenceAgentClosePort(job, req.Call)
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
 	if toolName == agentloop.AgentToolNameTestInitScript {
 		resp := inferenceAgentTestInitScriptBuild(r.Context(), owner, job, req.ThreadId, req.Call)
 		_ = json.NewEncoder(w).Encode(resp)
@@ -653,6 +677,11 @@ func inferenceAgentHandleToolProxy(w http.ResponseWriter, r *http.Request) {
 	if toolName == agentloop.AgentToolNameSpawnSubagent || toolName == agentloop.AgentToolNameSubagent {
 		hub := playgroundHubAcquire(owner)
 		resp := hub.playgroundHandleSubagentToolProxy(r.Context(), req.ThreadId, req.ModelName, req.Call)
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+	if toolName == agentloop.AgentToolNameSkill {
+		resp := inferenceAgentLoadSkill(owner, job, req.ThreadId, req.Call)
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
@@ -886,6 +915,87 @@ func inferenceAgentAttachWorkspaceFile(owner orcapi.ResourceOwner, job *orcapi.J
 	}
 }
 
+func inferenceAgentExposePort(job *orcapi.Job, call agentloop.AgentChatToolCall) agentloop.AgentInternalToolProxyResponse {
+	var args struct {
+		Port int    `json:"port"`
+		Name string `json:"name"`
+		TLS  bool   `json:"tls"`
+		Path string `json:"path"`
+	}
+	if errMsg := agentloop.AgentToolDecodeArgs(call, &args); errMsg != "" {
+		return agentloop.AgentInternalToolProxyResponse{Error: errMsg}
+	}
+	portPath := strings.TrimSpace(args.Path)
+	if portPath != "" && (!strings.HasPrefix(portPath, "/") || strings.HasPrefix(portPath, "//")) {
+		return agentloop.AgentInternalToolProxyResponse{Error: "path must be a relative path starting with /"}
+	}
+
+	dyn, hostname, regErr := ctrl.JobRegisterDynamicInterface(job, 0, args.Name, args.Port, args.TLS)
+	if regErr != nil {
+		return agentloop.AgentInternalToolProxyResponse{Error: regErr.Why}
+	}
+
+	probeStatus := shared.ProbeTcpTarget(cfg.HostInfo{
+		Address: shared.JobHostName(job, 0),
+		Port:    dyn.Port,
+	})
+
+	part := agentloop.AgentMessagePart{
+		Kind:           "workspace_interface",
+		InterfaceName:  dyn.Target,
+		InterfaceJobId: job.Id,
+		InterfacePort:  dyn.Port,
+		InterfaceTLS:   dyn.TLS,
+		InterfacePath:  portPath,
+		Status:         "completed",
+	}
+
+	outputFields := map[string]any{
+		"exposed":  true,
+		"name":     dyn.Target,
+		"port":     dyn.Port,
+		"tls":      dyn.TLS,
+		"hostname": hostname,
+	}
+	if portPath != "" {
+		outputFields["path"] = portPath
+	}
+	if probeStatus != "" {
+		reachable := probeStatus == "reachable"
+		outputFields["reachable"] = reachable
+		outputFields["probe_status"] = probeStatus
+		if !reachable {
+			outputFields["warning"] = fmt.Sprintf("Port %d is not reachable on the job pod IP (probe: %s). Ensure the server is running and bound to 0.0.0.0 rather than 127.0.0.1.", dyn.Port, probeStatus)
+		}
+	}
+	return agentloop.AgentInternalToolProxyResponse{
+		Output: agentloop.AgentToolJSON(outputFields),
+		Parts:  []agentloop.AgentMessagePart{part},
+	}
+}
+
+func inferenceAgentClosePort(job *orcapi.Job, call agentloop.AgentChatToolCall) agentloop.AgentInternalToolProxyResponse {
+	var args struct {
+		Name string `json:"name"`
+	}
+	if errMsg := agentloop.AgentToolDecodeArgs(call, &args); errMsg != "" {
+		return agentloop.AgentInternalToolProxyResponse{Error: errMsg}
+	}
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return agentloop.AgentInternalToolProxyResponse{Error: "interface name is required"}
+	}
+	if remErr := ctrl.JobUnregisterDynamicInterface(job, 0, name); remErr != nil {
+		return agentloop.AgentInternalToolProxyResponse{Error: remErr.Why}
+	}
+	return agentloop.AgentInternalToolProxyResponse{
+		Output: agentloop.AgentToolJSON(map[string]any{
+			"closed": true,
+			"name":   name,
+		}),
+	}
+}
+
 func inferenceAgentResolveWorkbench(owner orcapi.ResourceOwner, thread playgroundChatThread, threadExists bool, job *orcapi.Job) (playgroundWorkbench, bool) {
 	if threadExists && strings.TrimSpace(thread.WorkbenchId) != "" {
 		if workbench, ok := inferencePlaygroundWorkbenchLoadById(owner.CreatedBy, owner.Project, thread.WorkbenchId); ok {
@@ -1011,6 +1121,60 @@ func inferenceAgentTestInitScriptBuild(
 	}
 }
 
+func inferenceAgentLoadSkill(
+	owner orcapi.ResourceOwner,
+	job *orcapi.Job,
+	threadId string,
+	call agentloop.AgentChatToolCall,
+) agentloop.AgentInternalToolProxyResponse {
+	var args struct {
+		Name string `json:"name"`
+		File string `json:"file"`
+	}
+	if errMsg := agentloop.AgentToolDecodeArgs(call, &args); errMsg != "" {
+		return agentloop.AgentInternalToolProxyResponse{Error: errMsg}
+	}
+	thread, threadExists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, threadId)
+	workbench, wbOk := inferenceAgentResolveWorkbench(owner, thread, threadExists, job)
+	var ws *agentloop.AgentWorkspaceRef
+	if threadExists && thread.Workspace != nil {
+		wsCopy := *thread.Workspace
+		if strings.TrimSpace(wsCopy.FolderPath) == "" && wbOk && strings.TrimSpace(workbench.FolderPath) != "" {
+			wsCopy.FolderPath = strings.TrimSpace(workbench.FolderPath)
+		}
+		ws = &wsCopy
+	} else if wbOk && strings.TrimSpace(workbench.FolderPath) != "" {
+		ws = &agentloop.AgentWorkspaceRef{FolderPath: strings.TrimSpace(workbench.FolderPath)}
+	}
+	wsCtx := inferenceAgentBuildWorkspaceContext(job, threadId, ws)
+
+	loaded, fileContent, errMsg := playgroundLoadSkillForThread(
+		owner.CreatedBy,
+		owner.Project,
+		wsCtx.FolderPath,
+		wsCtx.WorkDir,
+		args.Name,
+		args.File,
+		true,
+	)
+	if errMsg != "" {
+		return agentloop.AgentInternalToolProxyResponse{Error: errMsg}
+	}
+	if strings.TrimSpace(args.File) != "" {
+		return agentloop.AgentInternalToolProxyResponse{
+			Output: agentloop.AgentToolJSON(map[string]any{
+				"name":    strings.ToLower(strings.TrimSpace(args.Name)),
+				"file":    strings.TrimSpace(args.File),
+				"content": fileContent,
+			}),
+		}
+	}
+	return agentloop.AgentInternalToolProxyResponse{
+		Output:      agentloop.AgentFormatSkillLoadedOutput(loaded),
+		LoadedSkill: &loaded,
+	}
+}
+
 func inferenceAgentHandleWorkspaceContext(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1029,23 +1193,34 @@ func inferenceAgentHandleWorkspaceContext(w http.ResponseWriter, r *http.Request
 	owner := inferenceAgentOwnerFromLease(lease)
 	var ws *agentloop.AgentWorkspaceRef
 	thread, threadExists := inferencePlaygroundThreadLoadById(owner.CreatedBy, owner.Project, req.ThreadId)
-	if threadExists {
-		ws = thread.Workspace
+	workbench, wbOk := inferenceAgentResolveWorkbench(owner, thread, threadExists, job)
+	if threadExists && thread.Workspace != nil {
+		wsCopy := *thread.Workspace
+		if strings.TrimSpace(wsCopy.FolderPath) == "" && wbOk && strings.TrimSpace(workbench.FolderPath) != "" {
+			wsCopy.FolderPath = strings.TrimSpace(workbench.FolderPath)
+		}
+		ws = &wsCopy
+	} else if wbOk && strings.TrimSpace(workbench.FolderPath) != "" {
+		ws = &agentloop.AgentWorkspaceRef{FolderPath: strings.TrimSpace(workbench.FolderPath)}
 	}
 	wsCtx := inferenceAgentBuildWorkspaceContext(job, req.ThreadId, ws)
 	wsCtx.InitScriptCacheEnabled = shared.ServiceConfig.Registry.Enabled
 	wsCtx.InternetAccess = playgroundWorkbenchInternetDisabled
-	if workbench, ok := inferenceAgentResolveWorkbench(owner, thread, threadExists, job); ok {
+	if wbOk {
 		wsCtx.WorkbenchId = workbench.Id
 		wsCtx.WorkbenchName = workbench.Name
 		wsCtx.InitScriptPath = workbench.InitScriptPath
 		wsCtx.InitScript = inferencePlaygroundWorkbenchReadInitScriptFor(owner.CreatedBy, owner.Project, workbench)
 		wsCtx.InternetAccess = playgroundWorkbenchNormalizeInternetAccess(workbench.InternetAccess)
 		wsCtx.InternetAccessRequested = workbench.InternetAccessRequested
+		wsCtx.AllowExposePorts = workbench.AllowExposePorts
 		hasInit := playgroundJobHasInitScript(job)
 		wsCtx.InitScriptApplied = hasInit
 		wsCtx.InitScriptPending = workbench.InitScriptPath != "" && !hasInit
 	}
+	resolved := playgroundResolveInstructionsAndSkills(owner.CreatedBy, owner.Project, wsCtx.FolderPath, wsCtx.WorkDir)
+	wsCtx.Instructions = resolved.Instructions
+	wsCtx.Skills = playgroundSkillSummaries(resolved.Skills)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(agentloop.AgentInternalWorkspaceContextResponse{Context: wsCtx})
 }

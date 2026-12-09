@@ -35,22 +35,23 @@ const (
 )
 
 type playgroundWorkspaceStatus struct {
-	Attached             bool                            `json:"attached"`
-	WorkbenchId          string                          `json:"workbenchId"`
-	WorkbenchName        string                          `json:"workbenchName"`
-	JobId                string                          `json:"jobId"`
-	JobName              string                          `json:"jobName"`
-	AppName              string                          `json:"appName"`
-	ProviderId           string                          `json:"providerId"`
-	State                string                          `json:"state"`
-	Cpu                  float64                         `json:"cpu"`
-	MemoryGb             float64                         `json:"memoryGb"`
-	Gpu                  int                             `json:"gpu"`
-	TimeRemainingSeconds int64                           `json:"timeRemainingSeconds"`
-	DynamicFolderMounts  bool                            `json:"dynamicFolderMounts"`
-	FolderPath           string                          `json:"folderPath"`
-	Mounts               []agentloop.AgentWorkspaceMount `json:"mounts"`
-	Error                string                          `json:"error"`
+	Attached             bool                                `json:"attached"`
+	WorkbenchId          string                              `json:"workbenchId"`
+	WorkbenchName        string                              `json:"workbenchName"`
+	JobId                string                              `json:"jobId"`
+	JobName              string                              `json:"jobName"`
+	AppName              string                              `json:"appName"`
+	ProviderId           string                              `json:"providerId"`
+	State                string                              `json:"state"`
+	Cpu                  float64                             `json:"cpu"`
+	MemoryGb             float64                             `json:"memoryGb"`
+	Gpu                  int                                 `json:"gpu"`
+	TimeRemainingSeconds int64                               `json:"timeRemainingSeconds"`
+	DynamicFolderMounts  bool                                `json:"dynamicFolderMounts"`
+	FolderPath           string                              `json:"folderPath"`
+	Mounts               []agentloop.AgentWorkspaceMount     `json:"mounts"`
+	Interfaces           []agentloop.AgentWorkspaceInterface `json:"interfaces"`
+	Error                string                              `json:"error"`
 }
 
 type playgroundFolderSuggestRequest struct {
@@ -445,6 +446,7 @@ func (app *InferencePlaygroundApp) workspaceStatusForThreadLocked(threadId strin
 	status.DynamicFolderMounts = wsCtx.DynamicFolderMounts
 	status.FolderPath = wsCtx.FolderPath
 	status.Mounts = wsCtx.Mounts
+	status.Interfaces = wsCtx.Interfaces
 	return status
 }
 
@@ -821,6 +823,10 @@ func (app *InferencePlaygroundApp) runWorkspaceTurn(
 		return
 	}
 
+	if turn, _ := ctx.Value(playgroundTurnKey{}).(*playgroundTurn); turn != nil && turn.InvokedSkillPrompt != "" && len(history) > 0 && history[len(history)-1].Role == "user" {
+		history[len(history)-1].Content = turn.InvokedSkillPrompt
+	}
+
 	job, errMsg := playgroundValidateWorkspaceJob(app.Owner, ws.JobId)
 	if errMsg != "" {
 		app.finishWorkspaceTurnWithError(threadId, assistantIndex, request.Model, errMsg)
@@ -953,6 +959,11 @@ func (app *InferencePlaygroundApp) runWorkspaceTurn(
 	app.hubBroadcastWorkspaceStatusLocked(threadId)
 	app.mu.Unlock()
 
+	var preloadedSkills []agentloop.AgentSkillLoaded
+	if turn, _ := ctx.Value(playgroundTurnKey{}).(*playgroundTurn); turn != nil && len(turn.PreloadedSkills) > 0 {
+		preloadedSkills = turn.PreloadedSkills
+	}
+
 	startPayload := &agentloop.AgentStartTurnPayload{
 		ThreadId:         threadId,
 		JobId:            job.Id,
@@ -968,6 +979,7 @@ func (app *InferencePlaygroundApp) runWorkspaceTurn(
 		DisableTools:     model.ChatSettings.DisableTools,
 		InternetAccess:   internetAccess,
 		ExtraTools:       extraTools,
+		PreloadedSkills:  preloadedSkills,
 		Request:          agentReq,
 		Thread:           agentThread,
 		StartedAt:        time.Now().UnixMilli(),
@@ -1465,7 +1477,11 @@ func (app *InferencePlaygroundApp) requestWorkspaceProposal(ctx context.Context,
 			if app.Threads[i].Id == threadId {
 				app.Threads[i].PendingApproval = nil
 				if app.Threads[i].RunState == agentloop.AgentRunStateAwaitingApproval {
-					app.Threads[i].RunState = agentloop.AgentRunStateRunning
+					if app.threadLoading(threadId) {
+						app.Threads[i].RunState = agentloop.AgentRunStateRunning
+					} else {
+						app.Threads[i].RunState = agentloop.AgentRunStateIdle
+					}
 				}
 				break
 			}
@@ -1512,30 +1528,28 @@ func (app *InferencePlaygroundApp) handleApprovalResponseWireLocked(req playgrou
 	kind := strings.TrimSpace(req.Kind)
 	decision := req.Decision
 
-	if kind == agentloop.AgentApprovalWorkbench || kind == agentloop.AgentApprovalInitScriptUpdate {
-		app.workspaceProposalPendingMu.Lock()
-		ch := app.workspaceProposalPending[threadId]
-		app.workspaceProposalPendingMu.Unlock()
+	app.workspaceProposalPendingMu.Lock()
+	ch := app.workspaceProposalPending[threadId]
+	app.workspaceProposalPendingMu.Unlock()
 
-		if kind == agentloop.AgentApprovalWorkbench || ch != nil {
-			app.clearPendingApprovalLocked(threadId)
-			if ch == nil {
-				app.setThreadRunStateLocked(threadId, agentloop.AgentRunStateIdle)
-			}
-			app.hubBroadcastWorkspaceStatusLocked(threadId)
-
-			if decision.Approved && decision.JobId != "" {
-				app.handleWorkspaceAttachLocked(threadId, decision.JobId, decision.FolderPath, decision.WorkbenchId, false)
-			}
-
-			if ch != nil {
-				select {
-				case ch <- decision:
-				default:
-				}
-			}
-			return
+	if ch != nil || kind == agentloop.AgentApprovalWorkbench {
+		app.clearPendingApprovalLocked(threadId)
+		if ch == nil {
+			app.setThreadRunStateLocked(threadId, agentloop.AgentRunStateIdle)
 		}
+		app.hubBroadcastWorkspaceStatusLocked(threadId)
+
+		if decision.Approved && decision.JobId != "" {
+			app.handleWorkspaceAttachLocked(threadId, decision.JobId, decision.FolderPath, decision.WorkbenchId, false)
+		}
+
+		if ch != nil {
+			select {
+			case ch <- decision:
+			default:
+			}
+		}
+		return
 	}
 
 	if app.agentMuxClients != nil {
@@ -1587,6 +1601,23 @@ func (app *InferencePlaygroundApp) handleApprovalResponseWireLocked(req playgrou
 				}()
 				return
 			}
+			if kind == agentloop.AgentApprovalExposePort && decision.Approved && decision.AlwaysAllow {
+				workbenchId := strings.TrimSpace(decision.WorkbenchId)
+				if thread, hasThread := app.threadByIdLocked(threadId); hasThread {
+					if workbenchId == "" {
+						workbenchId = strings.TrimSpace(thread.WorkbenchId)
+					}
+					if workbenchId == "" && thread.PendingApproval != nil {
+						workbenchId = strings.TrimSpace(thread.PendingApproval.WorkbenchId)
+					}
+				}
+				if wb, hasWb := app.workbenchByIdLocked(workbenchId); hasWb && !wb.AllowExposePorts {
+					wb.AllowExposePorts = true
+					wb.UpdatedAt = time.Now().UnixMilli()
+					_ = inferencePlaygroundWorkbenchWrite(app.Owner.CreatedBy, app.Owner.Project, wb)
+					app.hubBroadcastWorkbenchUpsertLocked(*wb)
+				}
+			}
 			_ = client.send(agentloop.AgentMuxMessage{
 				Op:               agentloop.AgentMuxOpApprovalResponse,
 				ThreadId:         threadId,
@@ -1602,4 +1633,54 @@ func (app *InferencePlaygroundApp) handleApprovalResponseWireLocked(req playgrou
 	if kind == agentloop.AgentApprovalInternet {
 		app.resolveInternetPermission(threadId, decision.Approved)
 	}
+}
+
+func (app *InferencePlaygroundApp) playgroundExposeWorkspacePortRpc(threadId string, name string, port int, tls bool) (agentloop.AgentWorkspaceInterface, string, error) {
+	app.mu.Lock()
+	status := app.workspaceStatusForThreadLocked(strings.TrimSpace(threadId))
+	app.mu.Unlock()
+
+	if status.JobId == "" {
+		return agentloop.AgentWorkspaceInterface{}, "", util.UserHttpError("no compute job is attached to this thread")
+	}
+	job, errMsg := playgroundValidateWorkspaceJob(app.Owner, status.JobId)
+	if errMsg != "" {
+		return agentloop.AgentWorkspaceInterface{}, "", util.UserHttpError("%s", errMsg)
+	}
+	dyn, hostname, regErr := ctrl.JobRegisterDynamicInterface(job, 0, name, port, tls)
+	if regErr != nil {
+		return agentloop.AgentWorkspaceInterface{}, "", regErr
+	}
+	probeStatus := shared.ProbeTcpTarget(cfg.HostInfo{
+		Address: shared.JobHostName(job, 0),
+		Port:    dyn.Port,
+	})
+	warning := ""
+	if probeStatus != "" && probeStatus != "reachable" {
+		warning = fmt.Sprintf("Port %d is not reachable on the job pod IP (probe: %s). Ensure the server listens on 0.0.0.0 rather than 127.0.0.1.", dyn.Port, probeStatus)
+	}
+	return agentloop.AgentWorkspaceInterface{
+		Name:     dyn.Target,
+		Port:     dyn.Port,
+		TLS:      dyn.TLS,
+		Hostname: hostname,
+	}, warning, nil
+}
+
+func (app *InferencePlaygroundApp) playgroundCloseWorkspacePortRpc(threadId string, name string) error {
+	app.mu.Lock()
+	status := app.workspaceStatusForThreadLocked(strings.TrimSpace(threadId))
+	app.mu.Unlock()
+
+	if status.JobId == "" {
+		return util.UserHttpError("no compute job is attached to this thread")
+	}
+	job, errMsg := playgroundValidateWorkspaceJob(app.Owner, status.JobId)
+	if errMsg != "" {
+		return util.UserHttpError("%s", errMsg)
+	}
+	if remErr := ctrl.JobUnregisterDynamicInterface(job, 0, strings.TrimSpace(name)); remErr != nil {
+		return remErr
+	}
+	return nil
 }

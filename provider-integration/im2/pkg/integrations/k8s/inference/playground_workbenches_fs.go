@@ -49,6 +49,7 @@ type playgroundWorkbench struct {
 	JobId                   string  `json:"jobId,omitempty"`
 	InternetAccess          string  `json:"internetAccess,omitempty"`
 	InternetAccessRequested bool    `json:"internetAccessRequested,omitempty"`
+	AllowExposePorts        bool    `json:"allowExposePorts,omitempty"`
 	CreatedAt               int64   `json:"createdAt"`
 	UpdatedAt               int64   `json:"updatedAt"`
 	StoragePath             string  `json:"-" ucx:"-"`
@@ -69,6 +70,7 @@ type playgroundPersistedWorkbench struct {
 	JobId                   string  `json:"jobId,omitempty"`
 	InternetAccess          string  `json:"internetAccess,omitempty"`
 	InternetAccessRequested bool    `json:"internetAccessRequested,omitempty"`
+	AllowExposePorts        bool    `json:"allowExposePorts,omitempty"`
 	CreatedAt               string  `json:"createdAt"`
 	UpdatedAt               string  `json:"updatedAt"`
 }
@@ -276,6 +278,7 @@ func playgroundWorkbenchPersisted(workbench playgroundWorkbench) playgroundPersi
 		JobId:                   workbench.JobId,
 		InternetAccess:          playgroundWorkbenchNormalizeInternetAccess(workbench.InternetAccess),
 		InternetAccessRequested: workbench.InternetAccessRequested,
+		AllowExposePorts:        workbench.AllowExposePorts,
 		CreatedAt:               playgroundFormatTime(workbench.CreatedAt),
 		UpdatedAt:               playgroundFormatTime(workbench.UpdatedAt),
 	}
@@ -315,6 +318,7 @@ func playgroundWorkbenchFromPersisted(persisted playgroundPersistedWorkbench) (p
 		JobId:                   strings.TrimSpace(persisted.JobId),
 		InternetAccess:          playgroundWorkbenchNormalizeInternetAccess(persisted.InternetAccess),
 		InternetAccessRequested: persisted.InternetAccessRequested,
+		AllowExposePorts:        persisted.AllowExposePorts,
 		CreatedAt:               createdAt,
 		UpdatedAt:               updatedAt,
 	}, true

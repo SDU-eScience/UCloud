@@ -46,6 +46,7 @@ func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(thre
 			tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefProposeInitScriptUpdate(true)))
 		}
 		tools = append(tools,
+			playgroundToolFromAgentLoop(agentloop.AgentToolDefQuestion()),
 			playgroundToolFromAgentLoop(agentloop.AgentToolDefSpawnSubagent()),
 			playgroundToolFromAgentLoop(agentloop.AgentToolDefSubagent()),
 		)
@@ -55,6 +56,16 @@ func (app *InferencePlaygroundApp) playgroundToolDefinitionsForThreadLocked(thre
 		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefRequestInternetAccess()))
 	} else {
 		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefWebFetch()))
+	}
+
+	resolved := playgroundResolveInstructionsAndSkills(
+		app.Owner.CreatedBy,
+		app.Owner.Project,
+		app.playgroundThreadWorkbenchFolderLocked(threadId),
+		"",
+	)
+	if playgroundHasModelInvocableSkills(playgroundSkillSummaries(resolved.Skills)) {
+		tools = append(tools, playgroundToolFromAgentLoop(agentloop.AgentToolDefSkill()))
 	}
 
 	if !isSubagent {
@@ -131,6 +142,10 @@ func (app *InferencePlaygroundApp) playgroundToolDispatch(ctx context.Context, t
 		return app.playgroundTranscribeTool(ctx, call)
 	case "generate_image", "edit_image":
 		return app.playgroundImageTool(ctx, call)
+	case agentloop.AgentToolNameQuestion:
+		return app.inferenceToolQuestion(ctx, threadId, call)
+	case agentloop.AgentToolNameSkill:
+		return app.inferenceToolSkill(threadId, call)
 	case playgroundWorkbenchToolPropose:
 		return app.inferenceToolProposeWorkbench(ctx, threadId, call)
 	case playgroundWorkbenchToolProposeInitScript:
@@ -328,6 +343,75 @@ func (app *InferencePlaygroundApp) inferenceToolProposeInitScriptUpdate(ctx cont
 	}
 }
 
+func (app *InferencePlaygroundApp) inferenceToolQuestion(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
+	agentCall := agentloop.AgentChatToolCall{
+		Id:   call.Id,
+		Type: call.Type,
+		Function: agentloop.AgentChatToolCallFunction{
+			Name:      call.Function.Name,
+			Arguments: call.Function.Arguments,
+		},
+	}
+	questions, errMsg := agentloop.AgentParseQuestionArgs(agentCall)
+	if errMsg != "" {
+		return playgroundToolResult{Message: playgroundToolError(call.Id, errMsg), Error: errMsg}
+	}
+	title := questions[0].Header
+	if len(questions) > 1 {
+		title = fmt.Sprintf("%d questions", len(questions))
+	}
+	decision := app.requestWorkspaceProposal(ctx, threadId, agentloop.AgentPendingApproval{
+		Active:     true,
+		Kind:       agentloop.AgentApprovalQuestion,
+		ThreadId:   threadId,
+		ToolCallId: call.Id,
+		Title:      title,
+		Questions:  questions,
+	})
+	res := agentloop.AgentFormatQuestionResult(call.Id, questions, decision)
+	return playgroundToolResult{
+		Message: playgroundToolMessage(call.Id, res.Output),
+		Output:  res.Output,
+		Error:   res.Error,
+	}
+}
+
+func (app *InferencePlaygroundApp) inferenceToolSkill(threadId string, call InferenceChatToolCall) playgroundToolResult {
+	var args struct {
+		Name string `json:"name"`
+		File string `json:"file"`
+	}
+	if err := playgroundToolDecodeArgs(call, &args); err != "" {
+		return playgroundToolResult{Message: playgroundToolError(call.Id, err), Error: err}
+	}
+	app.mu.Lock()
+	wbFolder := app.playgroundThreadWorkbenchFolderLocked(threadId)
+	app.mu.Unlock()
+
+	loaded, fileContent, errMsg := playgroundLoadSkillForThread(
+		app.Owner.CreatedBy,
+		app.Owner.Project,
+		wbFolder,
+		"",
+		args.Name,
+		args.File,
+		false,
+	)
+	if errMsg != "" {
+		return playgroundToolResult{Message: playgroundToolError(call.Id, errMsg), Error: errMsg}
+	}
+	if strings.TrimSpace(args.File) != "" {
+		output := playgroundToolJSON(map[string]any{
+			"name":    strings.ToLower(strings.TrimSpace(args.Name)),
+			"file":    strings.TrimSpace(args.File),
+			"content": fileContent,
+		})
+		return playgroundToolResult{Message: playgroundToolMessage(call.Id, output), Output: output}
+	}
+	output := agentloop.AgentFormatSkillLoadedOutput(loaded)
+	return playgroundToolResult{Message: playgroundToolMessage(call.Id, output), Output: output}
+}
+
 func (app *InferencePlaygroundApp) inferenceToolRequestInternetAccess(ctx context.Context, threadId string, call InferenceChatToolCall) playgroundToolResult {
 	granted := app.requestInternetPermission(ctx, threadId, "")
 	if granted {
@@ -375,18 +459,30 @@ func (app *InferencePlaygroundApp) playgroundToolAvailableForThread(threadId str
 	}
 	app.mu.Lock()
 	hasWorkbench := app.threadHasWorkbenchLocked(threadId)
+	wbFolder := app.playgroundThreadWorkbenchFolderLocked(threadId)
+	isSubagent := false
+	if thread, ok := app.threadByIdLocked(threadId); ok && thread.ParentThreadId != "" {
+		isSubagent = true
+	}
 	app.mu.Unlock()
 
 	switch name {
 	case "transcribe_file":
-		return playgroundDefaultModel(app.walletOwner(), InferenceSpeechToText) != ""
+		return !isSubagent && playgroundDefaultModel(app.walletOwner(), InferenceSpeechToText) != ""
 	case "generate_image":
-		return playgroundDefaultModel(app.walletOwner(), InferenceTextToImage) != ""
+		return !isSubagent && playgroundDefaultModel(app.walletOwner(), InferenceTextToImage) != ""
 	case "edit_image":
-		return playgroundDefaultModel(app.walletOwner(), InferenceImageToImage) != ""
+		return !isSubagent && playgroundDefaultModel(app.walletOwner(), InferenceImageToImage) != ""
 	case playgroundWorkbenchToolProposeInitScript:
-		return hasWorkbench
-	case playgroundWorkbenchToolPropose, playgroundInternetToolRequestAccess, playgroundInternetToolWebFetch:
+		return !isSubagent && hasWorkbench
+	case agentloop.AgentToolNameQuestion, agentloop.AgentToolNameSpawnSubagent, agentloop.AgentToolNameSubagent:
+		return !isSubagent
+	case agentloop.AgentToolNameSkill:
+		resolved := playgroundResolveInstructionsAndSkills(app.Owner.CreatedBy, app.Owner.Project, wbFolder, "")
+		return len(resolved.Skills) > 0
+	case playgroundWorkbenchToolPropose:
+		return !isSubagent
+	case playgroundInternetToolRequestAccess, playgroundInternetToolWebFetch:
 	default:
 		return false
 	}

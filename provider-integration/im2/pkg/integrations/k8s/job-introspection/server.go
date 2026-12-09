@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/shared"
@@ -156,6 +157,91 @@ func InitServerHandlers() {
 			UCloudPath: ucloudPath,
 			BinaryName: result.BinaryName,
 		}, nil
+	})
+
+	InterfaceExpose.Handler(func(info rpc.RequestInfo, request InterfaceExposeRequest) (InterfaceExposeResponse, *util.HttpError) {
+		jobId, _, ok := Authenticate(request.Token)
+		if !ok {
+			return InterfaceExposeResponse{}, util.HttpErr(http.StatusForbidden, "forbidden")
+		}
+		job, ok := ctrl.JobRetrieve(jobId)
+		if !ok {
+			return InterfaceExposeResponse{}, util.HttpErr(http.StatusNotFound, "job not found")
+		}
+
+		dyn, hostname, regErr := ctrl.JobRegisterDynamicInterface(job, 0, request.Name, request.Port, request.TLS)
+		if regErr != nil {
+			return InterfaceExposeResponse{}, regErr
+		}
+
+		probeStatus := shared.ProbeTcpTarget(cfg.HostInfo{
+			Address: shared.JobHostName(job, 0),
+			Port:    dyn.Port,
+		})
+		reachable := probeStatus == "reachable"
+		warning := ""
+		if probeStatus != "" && !reachable {
+			warning = fmt.Sprintf("Port %d is not reachable on the job pod IP (probe: %s). Ensure the server is running and listening on 0.0.0.0 rather than 127.0.0.1.", dyn.Port, probeStatus)
+		}
+
+		return InterfaceExposeResponse{
+			JobId: job.Id,
+			Interface: JobInterfaceInfo{
+				Name:        dyn.Target,
+				Port:        dyn.Port,
+				TLS:         dyn.TLS,
+				Hostname:    hostname,
+				Reachable:   reachable,
+				ProbeStatus: probeStatus,
+			},
+			Warning: warning,
+		}, nil
+	})
+
+	InterfaceList.Handler(func(info rpc.RequestInfo, request IntrospectAuthRequest) (InterfaceListResponse, *util.HttpError) {
+		jobId, _, ok := Authenticate(request.Token)
+		if !ok {
+			return InterfaceListResponse{}, util.HttpErr(http.StatusForbidden, "forbidden")
+		}
+		job, ok := ctrl.JobRetrieve(jobId)
+		if !ok {
+			return InterfaceListResponse{}, util.HttpErr(http.StatusNotFound, "job not found")
+		}
+
+		targets := ctrl.JobResolveDynamicTargets(job)
+		items := make([]JobInterfaceInfo, 0, len(targets))
+		for _, target := range targets {
+			if target.Type != orc.InteractiveSessionTypeWeb || target.Rank != 0 {
+				continue
+			}
+			hostname, _ := ctrl.JobPrivateWebHostname(job.Id, target.Rank, target.Target)
+			items = append(items, JobInterfaceInfo{
+				Name:     target.Target,
+				Port:     target.Port,
+				TLS:      target.TLS,
+				Hostname: hostname,
+			})
+		}
+		return InterfaceListResponse{
+			JobId:      job.Id,
+			Interfaces: items,
+		}, nil
+	})
+
+	InterfaceRemove.Handler(func(info rpc.RequestInfo, request InterfaceRemoveRequest) (InterfaceRemoveResponse, *util.HttpError) {
+		jobId, _, ok := Authenticate(request.Token)
+		if !ok {
+			return InterfaceRemoveResponse{}, util.HttpErr(http.StatusForbidden, "forbidden")
+		}
+		job, ok := ctrl.JobRetrieve(jobId)
+		if !ok {
+			return InterfaceRemoveResponse{}, util.HttpErr(http.StatusNotFound, "job not found")
+		}
+
+		if remErr := ctrl.JobUnregisterDynamicInterface(job, 0, request.Name); remErr != nil {
+			return InterfaceRemoveResponse{}, remErr
+		}
+		return InterfaceRemoveResponse{Removed: true}, nil
 	})
 }
 

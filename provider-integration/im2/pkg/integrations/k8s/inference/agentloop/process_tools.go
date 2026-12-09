@@ -288,6 +288,20 @@ func (m *AgentProcessManager) List() []AgentProcessInfo {
 	return m.ListForThread("")
 }
 
+func (m *AgentProcessManager) HasRunning() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.processes {
+		if p != nil && p.info().Status == agentProcessStatusRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *AgentProcessManager) ListForThread(threadId string) []AgentProcessInfo {
 	threadId = strings.TrimSpace(threadId)
 	m.mu.Lock()

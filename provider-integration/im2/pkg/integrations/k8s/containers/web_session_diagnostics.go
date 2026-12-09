@@ -1,7 +1,6 @@
 package containers
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -66,17 +65,7 @@ func containersResolveWebPort(job *orc.Job, rank int, suffix string) int {
 		return port
 	}
 
-	for i := range job.Updates {
-		update := &job.Updates[i]
-		if !strings.HasPrefix(update.Status.Value, "Target: ") {
-			continue
-		}
-		asJson := strings.TrimPrefix(update.Status.Value, "Target: ")
-		var dynTarget orc.DynamicTarget
-		err := json.Unmarshal([]byte(asJson), &dynTarget)
-		if err != nil {
-			continue
-		}
+	for _, dynTarget := range controller.JobResolveDynamicTargets(job) {
 		if dynTarget.Rank == rank && controller.ToHostnameSafe(dynTarget.Target) == normalizedSuffix {
 			port = dynTarget.Port
 		}

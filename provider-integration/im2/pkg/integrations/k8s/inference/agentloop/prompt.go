@@ -24,6 +24,8 @@ type AgentPromptOptions struct {
 	WorkbenchStatus         *AgentWorkbenchStatus
 	IsSubagent              bool
 	SubagentMode            string
+	Instructions            []AgentInstructionEntry
+	Skills                  []AgentSkillSummary
 }
 
 func AgentBuildSystemPrompt(opts AgentPromptOptions) string {
@@ -40,7 +42,57 @@ func AgentBuildSystemPrompt(opts AgentPromptOptions) string {
 	prompt = strings.ReplaceAll(prompt, "$MODEL_PROVIDER", provider)
 	prompt += fmt.Sprintf("\n\nCurrent date is: %s", time.Now().Format("Mon January _2 2006"))
 	prompt += agentPromptToolSections(opts)
+	prompt += agentPromptInstructionsSection(opts.Instructions)
+	prompt += agentPromptSkillsSection(opts.Skills, opts.DisableTools)
 	return strings.TrimSpace(prompt)
+}
+
+func agentPromptInstructionsSection(instructions []AgentInstructionEntry) string {
+	if len(instructions) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n## User and workspace instructions\n\n")
+	b.WriteString("Follow these instructions from the user's workspace and workbench. When instructions from multiple scopes conflict, later (more specific) sections take precedence.\n")
+	for _, entry := range instructions {
+		content := strings.TrimSpace(entry.Content)
+		if content == "" {
+			continue
+		}
+		b.WriteString("\n### Instructions from ")
+		b.WriteString(entry.Label)
+		b.WriteString("\n\n")
+		b.WriteString(content)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func agentPromptSkillsSection(skills []AgentSkillSummary, disableTools bool) string {
+	if disableTools || len(skills) == 0 {
+		return ""
+	}
+	var visible []AgentSkillSummary
+	for _, s := range skills {
+		if s.DisableModelInvocation {
+			continue
+		}
+		visible = append(visible, s)
+	}
+	if len(visible) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n## Available skills\n\n")
+	b.WriteString("Skills provide specialized workflows and domain instructions. When a user request matches one of the skills below, call the `skill` tool with its exact `name` before proceeding so you follow its full instructions.\n\n")
+	for _, s := range visible {
+		b.WriteString("* `")
+		b.WriteString(s.Name)
+		b.WriteString("`: ")
+		b.WriteString(s.Description)
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 func agentPromptToolSections(opts AgentPromptOptions) string {
@@ -76,11 +128,17 @@ func agentPromptToolSections(opts AgentPromptOptions) string {
 		sections = append(sections, "\n## Sub-agent role\n\n"+modeNote+"\n* Focus strictly on the assigned task and return a clear, concise, self-contained final answer with the key findings, file paths, or results the parent agent needs.\n* You cannot spawn nested sub-agents.\n")
 	} else {
 		hasSubagentTool := false
+		hasQuestionTool := false
 		for _, name := range opts.AvailableTools {
 			if name == AgentToolNameSpawnSubagent {
 				hasSubagentTool = true
-				break
 			}
+			if name == AgentToolNameQuestion {
+				hasQuestionTool = true
+			}
+		}
+		if hasQuestionTool {
+			sections = append(sections, "\n## Asking the user\n\n* Use `question` when genuine ambiguity, user preferences, or important design decisions need user input before proceeding.\n* Group related questions into a single `question` call, keep headers short, put the recommended choice first with `(Recommended)`, and rely on the built-in custom text option instead of adding an 'Other' choice.\n* Do not call `question` for trivial assumptions you can state and proceed with directly.\n")
 		}
 		if hasSubagentTool {
 			sections = append(sections, "\n## Sub-agents\n\n* Use `spawn_subagent` to isolate noisy exploration, large codebase searches, or independent parallel work into separate child context windows.\n* `spawn_subagent` returns immediately with a `subagent_id`; you may spawn multiple sub-agents in parallel, then use `subagent` (`wait`, `status`, `list`, `stop`) to collect their results.\n* Provide complete, self-contained context in each sub-agent's `prompt` since sub-agents do not see the parent conversation.\n")
@@ -161,7 +219,7 @@ func agentPromptToolSections(opts AgentPromptOptions) string {
 		ws := opts.Workspace
 		var wsLines []string
 		wsLines = append(wsLines, "\n## Attached UCloud workbench\n")
-		wsLines = append(wsLines, "Job rules:\n* Prefer `read`, `write`, `edit`, `glob`, and `grep` over `cat`, heredocs, `sed`, `find`, or `grep` in `bash`. Batch independent `read`/`glob`/`grep` calls in parallel, and batch multiple changes to one file in a single `edit` call with `edits`.\n* Use `bash` for builds, tests, package installs, and commands; use `background: true` + `process` for long-running servers/watchers (never `setsid`, `nohup`, or `&`) and stop them when done.\n* Do all file work in your working folder (visible in the UCloud file manager) and verify outputs before reporting them.\n* Call `attach_job_file` to present generated plots, images, videos (prefer H.264/AAC MP4 or WebM), or workspace files (place the returned `markdown` in your reply to show images/videos inline; never invent media references). Call `request_extend_time` if remaining time drops low.\n* Preinstalled Ubuntu tools: bash/zsh/fish, tmux, screen, Python 3 + pip (mpi4py, openai), Node.js + npm, gcc/g++/gfortran, make/cmake/autoconf, git, curl, wget, jq, rsync, tar/gzip/zip, tree, htop, pandoc, ImageMagick, SSH, and EasyBuild (`module load`). Check before assuming other runtimes (R, Julia, Java) or packages exist.")
+		wsLines = append(wsLines, "Job rules:\n* Prefer `read`, `write`, `edit`, `glob`, and `grep` over `cat`, heredocs, `sed`, `find`, or `grep` in `bash`. Batch independent `read`/`glob`/`grep` calls in parallel, and batch multiple changes to one file in a single `edit` call with `edits`.\n* Use `bash` for builds, tests, package installs, and commands; use `background: true` + `process` for long-running servers/watchers (never `setsid`, `nohup`, or `&`).\n* When starting a web server, app, or dashboard for the user to inspect, bind to `0.0.0.0` (never `127.0.0.1` or `localhost`), allow proxy host headers if the framework checks `Host` (e.g. Vite `server.allowedHosts: true`), leave the background process running, and call `expose_port` to give the user a clickable private link. Call `close_port` when tearing down an exposed server.\n* Do all file work in your working folder (visible in the UCloud file manager) and verify outputs before reporting them.\n* Call `attach_job_file` to present generated plots, images, videos (prefer H.264/AAC MP4 or WebM), or workspace files (place the returned `markdown` in your reply to show images/videos inline; never invent media references). Call `request_extend_time` if remaining time drops low.\n* Preinstalled Ubuntu tools: bash/zsh/fish, tmux, screen, Python 3 + pip (mpi4py, openai), Node.js + npm, gcc/g++/gfortran, make/cmake/autoconf, git, curl, wget, jq, rsync, tar/gzip/zip, tree, htop, pandoc, ImageMagick, SSH, and EasyBuild (`module load`). Check before assuming other runtimes (R, Julia, Java) or packages exist.")
 		if ws.WorkbenchId != "" {
 			wsLines = append(wsLines, "\n"+AgentInitScriptExecutionConditions())
 			wsLines = append(wsLines, "* Test candidate `init.sh` changes with `test_init_script` before saving them with `propose_init_script_update`.")
@@ -196,6 +254,20 @@ func agentPromptToolSections(opts AgentPromptOptions) string {
 			}
 		} else {
 			wsLines = append(wsLines, "* Mounted folders: none (call `request_folder_mount` if you need access to another user folder).")
+		}
+		if len(ws.Interfaces) > 0 {
+			wsLines = append(wsLines, "* Exposed private web interfaces:")
+			for _, iface := range ws.Interfaces {
+				scheme := "http"
+				if iface.TLS {
+					scheme = "https"
+				}
+				if iface.Hostname != "" {
+					wsLines = append(wsLines, fmt.Sprintf("  * `%s` -> `%s://0.0.0.0:%d` (`%s`)", iface.Name, scheme, iface.Port, iface.Hostname))
+				} else {
+					wsLines = append(wsLines, fmt.Sprintf("  * `%s` -> `%s://0.0.0.0:%d`", iface.Name, scheme, iface.Port))
+				}
+			}
 		}
 		if ws.OtherActiveThreads > 0 {
 			wsLines = append(wsLines, fmt.Sprintf("* Shared job notice: %d other chat thread(s) are also attached to this job. Avoid overwriting files created by other threads; prefer a dedicated subdirectory inside `%s` when writing scratch or output files.", ws.OtherActiveThreads, workDir))

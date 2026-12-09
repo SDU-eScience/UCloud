@@ -711,12 +711,14 @@ func (app *InferencePlaygroundApp) runSubagentDirectTurn(
 		availableToolNames = append(availableToolNames, t.Function.Name)
 	}
 	internetDenied := app.threadInternetDeniedLocked(subId)
+	wbFolder := app.playgroundThreadWorkbenchFolderLocked(subId)
 	startedAt := time.Now().UnixMilli()
 	if sub, ok := app.Subagents[subId]; ok && sub.StartedAt > 0 {
 		startedAt = sub.StartedAt
 	}
 	app.mu.Unlock()
 
+	resolved := playgroundResolveInstructionsAndSkills(app.Owner.CreatedBy, app.Owner.Project, wbFolder, "")
 	sysPrompt := agentloop.AgentBuildSystemPrompt(agentloop.AgentPromptOptions{
 		ModelTitle:     model.Title,
 		ModelProvider:  playgroundModelProvider(model),
@@ -724,6 +726,8 @@ func (app *InferencePlaygroundApp) runSubagentDirectTurn(
 		InternetDenied: internetDenied,
 		IsSubagent:     true,
 		SubagentMode:   mode,
+		Instructions:   resolved.Instructions,
+		Skills:         playgroundSkillSummaries(resolved.Skills),
 	})
 	request := InferenceChatRequest{
 		Model: modelId,

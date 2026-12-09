@@ -20,6 +20,7 @@ import (
 	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
+	"ucloud.dk/pkg/integrations/k8s/inference/agentloop"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	apm "ucloud.dk/shared/pkg/accounting"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
@@ -34,13 +35,15 @@ const playgroundInlineImageBudget = 12 << 20
 type playgroundTurnKey struct{}
 
 type playgroundTurn struct {
-	ThreadId       string
-	AssistantIndex int
-	ChatModel      string
-	StartedAt      int64
-	Reference      string
-	Calls          int
-	FileReference  string
+	ThreadId           string
+	AssistantIndex     int
+	ChatModel          string
+	StartedAt          int64
+	Reference          string
+	Calls              int
+	FileReference      string
+	PreloadedSkills    []agentloop.AgentSkillLoaded
+	InvokedSkillPrompt string
 }
 
 type playgroundImageArgs struct {

@@ -1,7 +1,7 @@
 import {BinaryReader, BinaryWriter} from "@/Utilities/BinaryCodec";
 import {InferenceCapability, InferenceModelOption} from "./api";
 
-export const PLAYGROUND_WIRE_VERSION = 4;
+export const PLAYGROUND_WIRE_VERSION = 7;
 export const PLAYGROUND_WIRE_HEADER_BYTES = 9;
 
 export const enum PlaygroundOp {
@@ -32,6 +32,13 @@ export const enum PlaygroundOp {
     RpcWorkbenchDelete = 0x37,
     RpcWorkbenchGetInitScript = 0x38,
     RpcWorkbenchUpdateInitScript = 0x39,
+    RpcWorkspaceExposePort = 0x3A,
+    RpcWorkspaceClosePort = 0x3B,
+    RpcCustomizationList = 0x3C,
+    RpcCustomizationReadFile = 0x3D,
+    RpcCustomizationSaveFile = 0x3E,
+    RpcCustomizationDeleteFile = 0x3F,
+    RpcCustomizationEnsureSkillsDir = 0x40,
 
     HelloAck = 0x81,
     AuthError = 0x82,
@@ -118,6 +125,7 @@ export interface PlaygroundWorkbench {
     jobExpiresAtMs: number;
     internetAccess: "enabled" | "disabled";
     internetAccessRequested: boolean;
+    allowExposePorts: boolean;
 }
 
 export interface PlaygroundThreadSummary {
@@ -141,6 +149,7 @@ export type PlaygroundMessagePartKind =
     | "tool"
     | "transcript"
     | "workspace_file"
+    | "workspace_interface"
     | "compaction";
 
 export interface PlaygroundMessagePart {
@@ -167,6 +176,11 @@ export interface PlaygroundMessagePart {
     workspacePath: string;
     workspaceContainerPath: string;
     workspaceMimeType: string;
+    interfaceName: string;
+    interfaceJobId: string;
+    interfacePort: number;
+    interfaceTls: boolean;
+    interfacePath: string;
 }
 
 export interface PlaygroundChatMessage {
@@ -203,6 +217,13 @@ export interface PlaygroundWorkspaceMount {
     readOnly: boolean;
 }
 
+export interface PlaygroundWorkspaceInterface {
+    name: string;
+    port: number;
+    tls: boolean;
+    hostname: string;
+}
+
 export interface PlaygroundWorkspaceStatus {
     attached: boolean;
     workbenchId: string;
@@ -219,7 +240,26 @@ export interface PlaygroundWorkspaceStatus {
     dynamicFolderMounts: boolean;
     folderPath: string;
     mounts: PlaygroundWorkspaceMount[];
+    interfaces: PlaygroundWorkspaceInterface[];
     error: string;
+}
+
+export interface PlaygroundQuestionOption {
+    label: string;
+    description: string;
+}
+
+export interface PlaygroundQuestionItem {
+    header: string;
+    question: string;
+    options: PlaygroundQuestionOption[];
+    multiple: boolean;
+    custom: boolean;
+}
+
+export interface PlaygroundQuestionAnswer {
+    question: string;
+    answers: string[];
 }
 
 export interface PlaygroundPendingApproval {
@@ -243,6 +283,11 @@ export interface PlaygroundPendingApproval {
     folderHint: string;
     suggestedPath: string;
     suggestedExtendMinutes: number;
+    exposePortName: string;
+    exposePort: number;
+    exposePortTls: boolean;
+    exposePortPath: string;
+    questions: PlaygroundQuestionItem[];
 }
 
 export interface PlaygroundInternetPermission {
@@ -313,6 +358,7 @@ export interface PlaygroundApprovalDecisionPayload {
     toolCallId: string;
     kind: string;
     approved: boolean;
+    alwaysAllow?: boolean;
     workbenchId?: string;
     jobId?: string;
     providerId?: string;
@@ -321,6 +367,7 @@ export interface PlaygroundApprovalDecisionPayload {
     initScript?: string;
     initScriptPath?: string;
     extendedByMins?: number;
+    answers?: PlaygroundQuestionAnswer[];
     error?: string;
 }
 
@@ -337,6 +384,58 @@ export interface PlaygroundWorkbenchSavePayload {
     timeAllocationHours: number;
     initScript: string;
     internetAccess: "enabled" | "disabled";
+    allowExposePorts?: boolean;
+}
+
+export type PlaygroundCustomizationScope = "workbench" | "session" | "personal";
+export type PlaygroundCustomizationKind = "instruction" | "skill";
+
+export interface PlaygroundInstructionScopeInfo {
+    scope: PlaygroundCustomizationScope;
+    label: string;
+    available: boolean;
+    exists: boolean;
+    filename: string;
+    ucloudPath: string;
+    bytes: number;
+    active: boolean;
+    truncated: boolean;
+    usingFallback: boolean;
+}
+
+export interface PlaygroundSkillInfo {
+    name: string;
+    description: string;
+    scope: PlaygroundCustomizationScope;
+    scopeLabel: string;
+    ucloudPath: string;
+    dirUcloudPath: string;
+    disableModelInvocation: boolean;
+    companionFiles: string[];
+    overriddenBy: string;
+}
+
+export interface PlaygroundCustomizationOverview {
+    workbenchId: string;
+    workbenchName: string;
+    hasProject: boolean;
+    totalBytes: number;
+    maxFileBytes: number;
+    maxTotalBytes: number;
+    instructions: PlaygroundInstructionScopeInfo[];
+    skills: PlaygroundSkillInfo[];
+}
+
+export interface PlaygroundCustomizationReadResult {
+    exists: boolean;
+    content: string;
+    ucloudPath: string;
+    filename: string;
+}
+
+export interface PlaygroundCustomizationSaveResult {
+    ucloudPath: string;
+    bytes: number;
 }
 
 export function encodePlaygroundFrame(
@@ -435,6 +534,7 @@ export function decodePlaygroundWorkbench(r: BinaryReader): PlaygroundWorkbench 
         jobExpiresAtMs: r.readS64(),
         internetAccess: r.readString() === "enabled" ? "enabled" : "disabled",
         internetAccessRequested: r.readBool(),
+        allowExposePorts: r.readBool(),
     };
 }
 
@@ -478,6 +578,11 @@ export function decodePlaygroundMessagePart(r: BinaryReader): PlaygroundMessageP
         workspacePath: (flags & (1 << 19)) !== 0 ? r.readString() : "",
         workspaceContainerPath: (flags & (1 << 20)) !== 0 ? r.readString() : "",
         workspaceMimeType: (flags & (1 << 21)) !== 0 ? r.readString() : "",
+        interfaceName: (flags & (1 << 22)) !== 0 ? r.readString() : "",
+        interfaceJobId: (flags & (1 << 23)) !== 0 ? r.readString() : "",
+        interfacePort: (flags & (1 << 24)) !== 0 ? r.readS32() : 0,
+        interfaceTls: (flags & (1 << 25)) !== 0,
+        interfacePath: (flags & (1 << 26)) !== 0 ? r.readString() : "",
     };
 }
 
@@ -546,6 +651,16 @@ export function decodePlaygroundWorkspaceStatus(r: BinaryReader): PlaygroundWork
             readOnly: r.readBool(),
         });
     }
+    const ifaceCount = r.readUvarint();
+    const interfaces: PlaygroundWorkspaceInterface[] = [];
+    for (let i = 0; i < ifaceCount; i++) {
+        interfaces.push({
+            name: r.readString(),
+            port: r.readS32(),
+            tls: r.readBool(),
+            hostname: r.readString(),
+        });
+    }
     const error = r.readString();
     return {
         attached,
@@ -563,6 +678,7 @@ export function decodePlaygroundWorkspaceStatus(r: BinaryReader): PlaygroundWork
         dynamicFolderMounts,
         folderPath,
         mounts,
+        interfaces,
         error,
     };
 }
@@ -591,6 +707,27 @@ export function decodePlaygroundApproval(r: BinaryReader): PlaygroundPendingAppr
         folderHint: r.readString(),
         suggestedPath: r.readString(),
         suggestedExtendMinutes: r.readS32(),
+        exposePortName: r.readString(),
+        exposePort: r.readS32(),
+        exposePortTls: r.readBool(),
+        exposePortPath: r.readString(),
+        questions: (() => {
+            const count = r.readUvarint();
+            const list: PlaygroundQuestionItem[] = [];
+            for (let i = 0; i < count; i++) {
+                const header = r.readString();
+                const question = r.readString();
+                const multiple = r.readBool();
+                const custom = r.readBool();
+                const optCount = r.readUvarint();
+                const options: PlaygroundQuestionOption[] = [];
+                for (let j = 0; j < optCount; j++) {
+                    options.push({label: r.readString(), description: r.readString()});
+                }
+                list.push({header, question, multiple, custom, options});
+            }
+            return list;
+        })(),
     };
 }
 
@@ -755,6 +892,7 @@ export function encodePlaygroundApprovalRespond(payload: PlaygroundApprovalDecis
         w.writeString(payload.toolCallId);
         w.writeString(payload.kind);
         w.writeBool(payload.approved);
+        w.writeBool(Boolean(payload.alwaysAllow));
         w.writeString(payload.workbenchId ?? "");
         w.writeString(payload.jobId ?? "");
         w.writeString(payload.providerId ?? "");
@@ -764,6 +902,16 @@ export function encodePlaygroundApprovalRespond(payload: PlaygroundApprovalDecis
         w.writeString(payload.initScriptPath ?? "");
         w.writeS32(payload.extendedByMins ?? 0);
         w.writeString(payload.error ?? "");
+        const answers = payload.answers ?? [];
+        w.writeUvarint(answers.length);
+        for (const ans of answers) {
+            w.writeString(ans.question ?? "");
+            const vals = ans.answers ?? [];
+            w.writeUvarint(vals.length);
+            for (const v of vals) {
+                w.writeString(v);
+            }
+        }
     });
 }
 
@@ -781,5 +929,6 @@ export function encodePlaygroundWorkbenchSave(reqId: number, payload: Playground
         w.writeS32(payload.timeAllocationHours);
         w.writeString(payload.initScript);
         w.writeString(payload.internetAccess);
+        w.writeBool(Boolean(payload.allowExposePorts));
     });
 }

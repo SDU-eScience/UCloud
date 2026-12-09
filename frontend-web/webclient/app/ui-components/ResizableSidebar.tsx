@@ -10,9 +10,14 @@ export function ResizableSidebar({
     defaultWidth = 256,
     onResizeWidth,
     header,
+    beforeFooter,
     footer,
     className = "",
     dataOpen,
+    dataPaneActive,
+    dataZone,
+    asideRef,
+    tabIndex,
     onClick,
     children,
 }: {
@@ -23,9 +28,14 @@ export function ResizableSidebar({
     defaultWidth?: number;
     onResizeWidth: (nextWidth: number) => void;
     header?: React.ReactNode;
+    beforeFooter?: React.ReactNode;
     footer?: React.ReactNode;
     className?: string;
     dataOpen?: boolean;
+    dataPaneActive?: boolean;
+    dataZone?: string;
+    asideRef?: React.Ref<HTMLElement>;
+    tabIndex?: number;
     onClick?: React.MouseEventHandler<HTMLElement>;
     children: React.ReactNode;
 }): React.ReactNode {
@@ -41,14 +51,19 @@ export function ResizableSidebar({
     const classes = className ? `${ResizableSidebarClass} ${className}` : ResizableSidebarClass;
 
     return <aside
+        ref={asideRef}
+        tabIndex={tabIndex}
         className={classes}
         data-placement={placement}
         data-open={dataOpen}
+        data-pane-active={dataPaneActive ? "true" : undefined}
+        data-playground-zone={dataZone}
         style={{width: `${width}px`}}
         onClick={onClick}
     >
         {header ? <div className="vsidebar-header">{header}</div> : null}
         <div className="vsidebar-scroll">{children}</div>
+        {beforeFooter ? <div className="vsidebar-before-footer">{beforeFooter}</div> : null}
         {footer ? <div className="vsidebar-footer">{footer}</div> : null}
         <div
             className="vsidebar-resize-handle"
@@ -100,6 +115,14 @@ export const ResizableSidebarClass = injectStyle("resizable-sidebar", k => `
         display: flex;
         flex-direction: column;
         gap: 10px;
+    }
+    ${k} .vsidebar-before-footer {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 4px;
+        padding: 4px 6px;
     }
     ${k} .vsidebar-footer {
         flex: none;

@@ -21,6 +21,11 @@ import {
     PlaygroundApprovalDecisionPayload,
     PlaygroundChatMessage,
     PlaygroundCompactionRecord,
+    PlaygroundCustomizationKind,
+    PlaygroundCustomizationOverview,
+    PlaygroundCustomizationReadResult,
+    PlaygroundCustomizationSaveResult,
+    PlaygroundCustomizationScope,
     PlaygroundHelloAck,
     PlaygroundInternetPermission,
     PlaygroundMessagePart,
@@ -33,6 +38,7 @@ import {
     PlaygroundTokenUsage,
     PlaygroundWorkbench,
     PlaygroundWorkbenchSavePayload,
+    PlaygroundWorkspaceInterface,
     PlaygroundWorkspaceStatus,
 } from "./PlaygroundWire";
 
@@ -110,6 +116,13 @@ export interface PlaygroundClient {
     rpcDeleteWorkbench(workbenchId: string): Promise<void>;
     rpcGetWorkbenchInitScript(workbenchId: string): Promise<string>;
     rpcUpdateWorkbenchInitScript(workbenchId: string, initScript: string): Promise<{workbenchId: string; initScriptPath: string; initScript: string}>;
+    rpcExposeWorkspacePort(threadId: string, name: string, port: number, tls: boolean): Promise<{interface: PlaygroundWorkspaceInterface; warning: string}>;
+    rpcCloseWorkspacePort(threadId: string, name: string): Promise<void>;
+    rpcListCustomization(workbenchId: string): Promise<PlaygroundCustomizationOverview>;
+    rpcReadCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName?: string): Promise<PlaygroundCustomizationReadResult>;
+    rpcSaveCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName: string, content: string): Promise<PlaygroundCustomizationSaveResult>;
+    rpcDeleteCustomizationFile(scope: PlaygroundCustomizationScope, workbenchId: string, kind: PlaygroundCustomizationKind, skillName: string): Promise<void>;
+    rpcEnsureCustomizationSkillsDir(scope: PlaygroundCustomizationScope, workbenchId: string): Promise<{ucloudPath: string}>;
 
     close(): void;
 }
@@ -233,7 +246,19 @@ export function createPlaygroundClient(
                 case PlaygroundOp.RpcAttachmentChunk:
                 case PlaygroundOp.RpcAttachmentDelete:
                 case PlaygroundOp.RpcWorkbenchDelete:
+                case PlaygroundOp.RpcWorkspaceClosePort:
                     pending.resolve(undefined);
+                    break;
+                case PlaygroundOp.RpcWorkspaceExposePort:
+                    pending.resolve({
+                        interface: {
+                            name: r.readString(),
+                            port: r.readS32(),
+                            tls: r.readBool(),
+                            hostname: r.readString(),
+                        },
+                        warning: r.readString(),
+                    });
                     break;
                 case PlaygroundOp.RpcWorkspaceProbeJob:
                     pending.resolve({supported: r.readBool(), reason: r.readString()});
@@ -250,6 +275,28 @@ export function createPlaygroundClient(
                         initScriptPath: r.readString(),
                         initScript: r.readString(),
                     });
+                    break;
+                case PlaygroundOp.RpcCustomizationList:
+                    pending.resolve(JSON.parse(r.readString()) as PlaygroundCustomizationOverview);
+                    break;
+                case PlaygroundOp.RpcCustomizationReadFile:
+                    pending.resolve({
+                        exists: r.readBool(),
+                        content: r.readString(),
+                        ucloudPath: r.readString(),
+                        filename: r.readString(),
+                    } satisfies PlaygroundCustomizationReadResult);
+                    break;
+                case PlaygroundOp.RpcCustomizationSaveFile:
+                    pending.resolve({
+                        ucloudPath: r.readString(),
+                        bytes: r.readS64(),
+                    } satisfies PlaygroundCustomizationSaveResult);
+                    break;
+                case PlaygroundOp.RpcCustomizationEnsureSkillsDir:
+                    pending.resolve({
+                        ucloudPath: r.readString(),
+                    } satisfies {ucloudPath: string});
                     break;
                 default:
                     pending.resolve(undefined);
@@ -701,6 +748,61 @@ export function createPlaygroundClient(
                 encodePlaygroundFrame(PlaygroundOp.RpcWorkbenchUpdateInitScript, reqId, w => {
                     w.writeString(workbenchId);
                     w.writeString(initScript);
+                }));
+        },
+        rpcExposeWorkspacePort(threadId, name, port, tls) {
+            return callRpc<{interface: PlaygroundWorkspaceInterface; warning: string}>(PlaygroundOp.RpcWorkspaceExposePort, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcWorkspaceExposePort, reqId, w => {
+                    w.writeString(threadId);
+                    w.writeString(name);
+                    w.writeS32(port);
+                    w.writeBool(tls);
+                }));
+        },
+        rpcCloseWorkspacePort(threadId, name) {
+            return callRpc<void>(PlaygroundOp.RpcWorkspaceClosePort, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcWorkspaceClosePort, reqId, w => {
+                    w.writeString(threadId);
+                    w.writeString(name);
+                }));
+        },
+        rpcListCustomization(workbenchId) {
+            return callRpc<PlaygroundCustomizationOverview>(PlaygroundOp.RpcCustomizationList, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationList, reqId, w => w.writeString(workbenchId)));
+        },
+        rpcReadCustomizationFile(scope, workbenchId, kind, skillName = "") {
+            return callRpc<PlaygroundCustomizationReadResult>(PlaygroundOp.RpcCustomizationReadFile, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationReadFile, reqId, w => {
+                    w.writeString(scope);
+                    w.writeString(workbenchId);
+                    w.writeString(kind);
+                    w.writeString(skillName);
+                }));
+        },
+        rpcSaveCustomizationFile(scope, workbenchId, kind, skillName, content) {
+            return callRpc<PlaygroundCustomizationSaveResult>(PlaygroundOp.RpcCustomizationSaveFile, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationSaveFile, reqId, w => {
+                    w.writeString(scope);
+                    w.writeString(workbenchId);
+                    w.writeString(kind);
+                    w.writeString(skillName);
+                    w.writeString(content);
+                }));
+        },
+        rpcDeleteCustomizationFile(scope, workbenchId, kind, skillName) {
+            return callRpc<void>(PlaygroundOp.RpcCustomizationDeleteFile, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationDeleteFile, reqId, w => {
+                    w.writeString(scope);
+                    w.writeString(workbenchId);
+                    w.writeString(kind);
+                    w.writeString(skillName);
+                }));
+        },
+        rpcEnsureCustomizationSkillsDir(scope, workbenchId) {
+            return callRpc<{ucloudPath: string}>(PlaygroundOp.RpcCustomizationEnsureSkillsDir, reqId =>
+                encodePlaygroundFrame(PlaygroundOp.RpcCustomizationEnsureSkillsDir, reqId, w => {
+                    w.writeString(scope);
+                    w.writeString(workbenchId);
                 }));
         },
 

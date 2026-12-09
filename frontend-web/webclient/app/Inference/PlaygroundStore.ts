@@ -6,6 +6,7 @@ import {
     PlaygroundCatalog,
     PlaygroundChatMessage,
     PlaygroundCompactionRecord,
+    PlaygroundCustomizationOverview,
     PlaygroundHelloAck,
     PlaygroundInternetPermission,
     PlaygroundMessagePart,
@@ -31,6 +32,14 @@ export interface PlaygroundConnectionState {
     providerDomain: string;
 }
 
+export interface PlaygroundWorkbenchFlow {
+    mode: "new" | "edit";
+    threadId: string;
+    providerId: string;
+    folderPath: string;
+    workbenchId: string;
+}
+
 export interface PlaygroundStoreState {
     connection: PlaygroundConnectionState;
     catalog: PlaygroundCatalog | null;
@@ -44,7 +53,10 @@ export interface PlaygroundStoreState {
     activeThread: PlaygroundThreadDetail | null;
     tasksByThread: Record<string, PlaygroundTask[]>;
     composerFocusSeq: number;
+    composerPromptSeq: number;
     unreadThreadIds: string[];
+    customization: PlaygroundCustomizationOverview | null;
+    workbenchFlow: PlaygroundWorkbenchFlow | null;
 }
 
 const EMPTY_USAGE: PlaygroundTokenUsage = {input: 0, cachedInput: 0, output: 0, reported: 0};
@@ -66,6 +78,7 @@ export function emptyWorkspaceStatus(providerId = "", workbenchId = ""): Playgro
         dynamicFolderMounts: false,
         folderPath: "",
         mounts: [],
+        interfaces: [],
         error: "",
     };
 }
@@ -81,9 +94,14 @@ export interface PlaygroundStore {
     setActiveThreadLocal(threadId: string, draftWorkbenchId?: string): void;
     setDraftWorkbenchId(workbenchId: string): void;
     createThread(workbenchId: string): void;
+    setComposerPrompt(threadId: string, text: string): void;
     resetForProjectChange(): void;
     getDraft(threadId: string): string;
     setDraft(threadId: string, text: string): void;
+    setCustomization(overview: PlaygroundCustomizationOverview | null): void;
+    refreshCustomization(workbenchId?: string): Promise<PlaygroundCustomizationOverview | null>;
+    beginWorkbenchFlow(flow: PlaygroundWorkbenchFlow): void;
+    endWorkbenchFlow(): void;
     buildCallbacks(onAuthError: (statusCode: number, reason: string) => void, onActiveThreadChange: (threadId: string) => void): PlaygroundClientCallbacks;
     dispose(): void;
 }
@@ -143,7 +161,10 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         activeThread: null,
         tasksByThread: {},
         composerFocusSeq: 0,
+        composerPromptSeq: 0,
         unreadThreadIds: [],
+        customization: null,
+        workbenchFlow: null,
     };
 
     let pendingThreadCreation = false;
@@ -221,6 +242,16 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             pendingThreadCreation = true;
             client.createThread(workbenchId);
         },
+        setComposerPrompt(threadId, text) {
+            const key = threadId || "__new__";
+            if (text === "") {
+                drafts.delete(key);
+            } else {
+                drafts.set(key, text);
+            }
+            state = {...state, composerPromptSeq: state.composerPromptSeq + 1};
+            emit();
+        },
         setActiveThreadLocal(threadId, draftWorkbenchId) {
             if (threadId === "") {
                 state = {
@@ -275,6 +306,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 activeThread: null,
                 tasksByThread: {},
                 unreadThreadIds: [],
+                customization: null,
             };
             emit();
         },
@@ -288,6 +320,34 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             } else {
                 drafts.set(key, text);
             }
+        },
+        setCustomization(overview) {
+            state = {...state, customization: overview};
+            emit();
+        },
+        async refreshCustomization(workbenchId) {
+            const activeClient = client;
+            if (!activeClient || !state.connection.ready) return null;
+            const targetWorkbenchId = workbenchId !== undefined
+                ? workbenchId
+                : (state.activeThread?.workbenchId || state.draftWorkbenchId || "");
+            try {
+                const overview = await activeClient.rpcListCustomization(targetWorkbenchId);
+                state = {...state, customization: overview};
+                emit();
+                return overview;
+            } catch {
+                return null;
+            }
+        },
+        beginWorkbenchFlow(flow) {
+            state = {...state, workbenchFlow: flow};
+            emit();
+        },
+        endWorkbenchFlow() {
+            if (!state.workbenchFlow) return;
+            state = {...state, workbenchFlow: null};
+            emit();
         },
         buildCallbacks(onAuthError, onActiveThreadChange): PlaygroundClientCallbacks {
             return {
@@ -536,6 +596,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                                 workspacePath: "",
                                 workspaceContainerPath: "",
                                 workspaceMimeType: "",
+                                interfaceName: "",
+                                interfaceJobId: "",
+                                interfacePort: 0,
+                                interfaceTls: false,
+                                interfacePath: "",
                             });
                         }
                         messages[msgIdx] = {
@@ -581,6 +646,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                                 workspacePath: "",
                                 workspaceContainerPath: "",
                                 workspaceMimeType: "",
+                                interfaceName: "",
+                                interfaceJobId: "",
+                                interfacePort: 0,
+                                interfaceTls: false,
+                                interfacePath: "",
                             });
                         }
                         messages[msgIdx] = {
@@ -624,6 +694,11 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                                 workspacePath: "",
                                 workspaceContainerPath: "",
                                 workspaceMimeType: "",
+                                interfaceName: "",
+                                interfaceJobId: "",
+                                interfacePort: 0,
+                                interfaceTls: false,
+                                interfacePath: "",
                             });
                         }
                         messages[msgIdx] = {
@@ -697,17 +772,35 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     emit();
                 },
                 onApprovalUpdate(threadId, approval) {
+                    const hasApproval = Boolean(approval?.active);
                     updateCachedThread(threadId, detail => ({
                         ...detail,
                         pendingApproval: approval,
+                        runState: hasApproval ? "awaiting_approval" : (detail.runState === "awaiting_approval" ? (detail.loading ? "running" : "idle") : detail.runState),
                     }));
+                    state = {
+                        ...state,
+                        threads: state.threads.map(t => t.id === threadId ? {
+                            ...t,
+                            hasPendingApproval: hasApproval,
+                            runState: hasApproval ? "awaiting_approval" : (t.runState === "awaiting_approval" ? (t.loading ? "running" : "idle") : t.runState),
+                        } : t),
+                    };
                     emit();
                 },
                 onInternetUpdate(threadId, permission) {
+                    const hasPerm = Boolean(permission?.active);
                     updateCachedThread(threadId, detail => ({
                         ...detail,
                         internetPermission: permission,
                     }));
+                    state = {
+                        ...state,
+                        threads: state.threads.map(t => t.id === threadId ? {
+                            ...t,
+                            hasPendingApproval: hasPerm || Boolean(threadCache.get(threadId)?.pendingApproval?.active),
+                        } : t),
+                    };
                     emit();
                 },
                 onWorkbenchUpsert(workbench) {

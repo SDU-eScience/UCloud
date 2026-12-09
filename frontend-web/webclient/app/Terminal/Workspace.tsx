@@ -1288,7 +1288,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
             {connectionState === "replaced" || connectionState === "disconnected" ? <div className="connection-bar">
                 <Icon name="heroExclamationTriangle" size={15} />
                 <span>{connectionNotice || "Terminal connection disconnected."}</span>
-                <Button type="button" color="linkColor" textColor="fixedWhite" height="25px" onClick={() => setWsReconnectNonce(n => n + 1)}>
+                <Button type="button" color="primaryMain" textColor="fixedWhite" height="25px" onClick={() => setWsReconnectNonce(n => n + 1)}>
                     Reconnect here
                 </Button>
             </div> : null}
@@ -1301,7 +1301,7 @@ export const TerminalWorkspace: React.FunctionComponent<{
                         <Icon name="heroCommandLine" size={32} />
                         <h3>No active terminal sessions</h3>
                         <p>Create a persistent terminal session on any running job, or click Open terminal from a job page.</p>
-                        <Button type="button" color="linkColor" textColor="fixedWhite" onClick={() => setSwitcherOpen(true)}>
+                        <Button type="button" color="primaryMain" textColor="fixedWhite" onClick={() => setSwitcherOpen(true)}>
                             <Icon name="heroPlus" size={14} /><span>New session</span>
                         </Button>
                     </div>

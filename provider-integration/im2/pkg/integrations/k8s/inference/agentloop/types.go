@@ -16,6 +16,8 @@ const (
 	AgentApprovalFolderMount      = "folder_mount"
 	AgentApprovalExtendTime       = "extend_time"
 	AgentApprovalInternet         = "internet"
+	AgentApprovalExposePort       = "expose_port"
+	AgentApprovalQuestion         = "question"
 
 	AgentToolNameBash                    = "bash"
 	AgentToolNameWebFetch                = "web_fetch"
@@ -26,8 +28,11 @@ const (
 	AgentToolNameRequestFolderMount      = "request_folder_mount"
 	AgentToolNameRequestExtendTime       = "request_extend_time"
 	AgentToolNameAttachJobFile           = "attach_job_file"
+	AgentToolNameExposePort              = "expose_port"
+	AgentToolNameClosePort               = "close_port"
 	AgentToolNameSpawnSubagent           = "spawn_subagent"
 	AgentToolNameSubagent                = "subagent"
+	AgentToolNameQuestion                = "question"
 
 	AgentDefaultMaxIterationsTier1 = 0
 	AgentDefaultMaxIterationsTier2 = 0
@@ -180,6 +185,11 @@ type AgentMessagePart struct {
 	WorkspacePath          string `json:"workspacePath,omitempty"`
 	WorkspaceContainerPath string `json:"workspaceContainerPath,omitempty"`
 	WorkspaceMimeType      string `json:"workspaceMimeType,omitempty"`
+	InterfaceName          string `json:"interfaceName,omitempty"`
+	InterfaceJobId         string `json:"interfaceJobId,omitempty"`
+	InterfacePort          int    `json:"interfacePort,omitempty"`
+	InterfaceTLS           bool   `json:"interfaceTls,omitempty"`
+	InterfacePath          string `json:"interfacePath,omitempty"`
 }
 
 type AgentWorkspaceRef struct {
@@ -193,6 +203,13 @@ type AgentWorkspaceMount struct {
 	Path      string `json:"path"`
 	MountPath string `json:"mountPath"`
 	ReadOnly  bool   `json:"readOnly,omitempty"`
+}
+
+type AgentWorkspaceInterface struct {
+	Name     string `json:"name"`
+	Port     int    `json:"port"`
+	TLS      bool   `json:"tls,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
 }
 
 type AgentMachineOption struct {
@@ -214,65 +231,94 @@ type AgentWorkbenchStatus struct {
 }
 
 type AgentWorkspaceContext struct {
-	WorkbenchId             string                `json:"workbenchId,omitempty"`
-	WorkbenchName           string                `json:"workbenchName,omitempty"`
-	JobId                   string                `json:"jobId"`
-	JobName                 string                `json:"jobName"`
-	AppName                 string                `json:"appName"`
-	State                   string                `json:"state"`
-	Cpu                     float64               `json:"cpu"`
-	MemoryGb                float64               `json:"memoryGb"`
-	Gpu                     int                   `json:"gpu"`
-	TimeRemainingSeconds    int64                 `json:"timeRemainingSeconds"`
-	ExpiresAt               string                `json:"expiresAt,omitempty"`
-	WorkDir                 string                `json:"workDir"`
-	FolderPath              string                `json:"folderPath,omitempty"`
-	DynamicFolderMounts     bool                  `json:"dynamicFolderMounts"`
-	Mounts                  []AgentWorkspaceMount `json:"mounts,omitempty"`
-	OtherActiveThreads      int                   `json:"otherActiveThreads,omitempty"`
-	InitScriptPath          string                `json:"initScriptPath,omitempty"`
-	InitScriptPending       bool                  `json:"initScriptPending,omitempty"`
-	InitScriptApplied       bool                  `json:"initScriptApplied,omitempty"`
-	InitScriptCacheEnabled  bool                  `json:"initScriptCacheEnabled,omitempty"`
-	InitScript              string                `json:"initScript,omitempty"`
-	InternetAccess          string                `json:"internetAccess,omitempty"`
-	InternetAccessRequested bool                  `json:"internetAccessRequested,omitempty"`
+	WorkbenchId             string                    `json:"workbenchId,omitempty"`
+	WorkbenchName           string                    `json:"workbenchName,omitempty"`
+	JobId                   string                    `json:"jobId"`
+	JobName                 string                    `json:"jobName"`
+	AppName                 string                    `json:"appName"`
+	State                   string                    `json:"state"`
+	Cpu                     float64                   `json:"cpu"`
+	MemoryGb                float64                   `json:"memoryGb"`
+	Gpu                     int                       `json:"gpu"`
+	TimeRemainingSeconds    int64                     `json:"timeRemainingSeconds"`
+	ExpiresAt               string                    `json:"expiresAt,omitempty"`
+	WorkDir                 string                    `json:"workDir"`
+	FolderPath              string                    `json:"folderPath,omitempty"`
+	DynamicFolderMounts     bool                      `json:"dynamicFolderMounts"`
+	Mounts                  []AgentWorkspaceMount     `json:"mounts,omitempty"`
+	Interfaces              []AgentWorkspaceInterface `json:"interfaces,omitempty"`
+	OtherActiveThreads      int                       `json:"otherActiveThreads,omitempty"`
+	InitScriptPath          string                    `json:"initScriptPath,omitempty"`
+	InitScriptPending       bool                      `json:"initScriptPending,omitempty"`
+	InitScriptApplied       bool                      `json:"initScriptApplied,omitempty"`
+	InitScriptCacheEnabled  bool                      `json:"initScriptCacheEnabled,omitempty"`
+	InitScript              string                    `json:"initScript,omitempty"`
+	InternetAccess          string                    `json:"internetAccess,omitempty"`
+	InternetAccessRequested bool                      `json:"internetAccessRequested,omitempty"`
+	AllowExposePorts        bool                      `json:"allowExposePorts,omitempty"`
+	Instructions            []AgentInstructionEntry   `json:"instructions,omitempty"`
+	Skills                  []AgentSkillSummary       `json:"skills,omitempty"`
+}
+
+type AgentQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type AgentQuestionItem struct {
+	Header   string                `json:"header"`
+	Question string                `json:"question"`
+	Options  []AgentQuestionOption `json:"options"`
+	Multiple bool                  `json:"multiple,omitempty"`
+	Custom   bool                  `json:"custom"`
+}
+
+type AgentQuestionAnswer struct {
+	Question string   `json:"question,omitempty"`
+	Answers  []string `json:"answers"`
 }
 
 type AgentPendingApproval struct {
-	Active                   bool    `json:"active"`
-	Kind                     string  `json:"kind"`
-	ThreadId                 string  `json:"threadId"`
-	ToolCallId               string  `json:"toolCallId,omitempty"`
-	Title                    string  `json:"title,omitempty"`
-	Reason                   string  `json:"reason,omitempty"`
-	URL                      string  `json:"url,omitempty"`
-	WorkbenchId              string  `json:"workbenchId,omitempty"`
-	SuggestedName            string  `json:"suggestedName,omitempty"`
-	SuggestedDurationMinutes int     `json:"suggestedDurationMinutes,omitempty"`
-	SuggestedFoldersHint     string  `json:"suggestedFoldersHint,omitempty"`
-	SuggestedFolderName      string  `json:"suggestedFolderName,omitempty"`
-	MinCpu                   float64 `json:"minCpu,omitempty"`
-	MinMemoryGb              float64 `json:"minMemoryGb,omitempty"`
-	CurrentInitScript        string  `json:"currentInitScript,omitempty"`
-	SuggestedInitScript      string  `json:"suggestedInitScript,omitempty"`
-	RestartWorkbench         bool    `json:"restartWorkbench,omitempty"`
-	FolderHint               string  `json:"folderHint,omitempty"`
-	SuggestedPath            string  `json:"suggestedPath,omitempty"`
-	SuggestedExtendMinutes   int     `json:"suggestedExtendMinutes,omitempty"`
+	Active                   bool                `json:"active"`
+	Kind                     string              `json:"kind"`
+	ThreadId                 string              `json:"threadId"`
+	ToolCallId               string              `json:"toolCallId,omitempty"`
+	Title                    string              `json:"title,omitempty"`
+	Reason                   string              `json:"reason,omitempty"`
+	URL                      string              `json:"url,omitempty"`
+	WorkbenchId              string              `json:"workbenchId,omitempty"`
+	SuggestedName            string              `json:"suggestedName,omitempty"`
+	SuggestedDurationMinutes int                 `json:"suggestedDurationMinutes,omitempty"`
+	SuggestedFoldersHint     string              `json:"suggestedFoldersHint,omitempty"`
+	SuggestedFolderName      string              `json:"suggestedFolderName,omitempty"`
+	MinCpu                   float64             `json:"minCpu,omitempty"`
+	MinMemoryGb              float64             `json:"minMemoryGb,omitempty"`
+	CurrentInitScript        string              `json:"currentInitScript,omitempty"`
+	SuggestedInitScript      string              `json:"suggestedInitScript,omitempty"`
+	RestartWorkbench         bool                `json:"restartWorkbench,omitempty"`
+	FolderHint               string              `json:"folderHint,omitempty"`
+	SuggestedPath            string              `json:"suggestedPath,omitempty"`
+	SuggestedExtendMinutes   int                 `json:"suggestedExtendMinutes,omitempty"`
+	ExposePortName           string              `json:"exposePortName,omitempty"`
+	ExposePort               int                 `json:"exposePort,omitempty"`
+	ExposePortTLS            bool                `json:"exposePortTls,omitempty"`
+	ExposePortPath           string              `json:"exposePortPath,omitempty"`
+	Questions                []AgentQuestionItem `json:"questions,omitempty"`
 }
 
 type AgentApprovalDecision struct {
-	Approved       bool   `json:"approved"`
-	WorkbenchId    string `json:"workbenchId,omitempty"`
-	JobId          string `json:"jobId,omitempty"`
-	ProviderId     string `json:"providerId,omitempty"`
-	MountPath      string `json:"mountPath,omitempty"`
-	FolderPath     string `json:"folderPath,omitempty"`
-	InitScript     string `json:"initScript,omitempty"`
-	InitScriptPath string `json:"initScriptPath,omitempty"`
-	ExtendedByMins int    `json:"extendedByMins,omitempty"`
-	Error          string `json:"error,omitempty"`
+	Approved       bool                  `json:"approved"`
+	AlwaysAllow    bool                  `json:"alwaysAllow,omitempty"`
+	WorkbenchId    string                `json:"workbenchId,omitempty"`
+	JobId          string                `json:"jobId,omitempty"`
+	ProviderId     string                `json:"providerId,omitempty"`
+	MountPath      string                `json:"mountPath,omitempty"`
+	FolderPath     string                `json:"folderPath,omitempty"`
+	InitScript     string                `json:"initScript,omitempty"`
+	InitScriptPath string                `json:"initScriptPath,omitempty"`
+	ExtendedByMins int                   `json:"extendedByMins,omitempty"`
+	Answers        []AgentQuestionAnswer `json:"answers,omitempty"`
+	Error          string                `json:"error,omitempty"`
 }
 
 type AgentToolResult struct {

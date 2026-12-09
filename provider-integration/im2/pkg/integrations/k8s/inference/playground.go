@@ -135,6 +135,11 @@ type playgroundChatMessagePart struct {
 	WorkspacePath          string
 	WorkspaceContainerPath string
 	WorkspaceMimeType      string
+	InterfaceName          string
+	InterfaceJobId         string
+	InterfacePort          int
+	InterfaceTLS           bool
+	InterfacePath          string
 }
 
 type playgroundChatAttachment struct {
@@ -634,6 +639,186 @@ func (app *InferencePlaygroundApp) buildChatRequestForThreadLocked(thread *playg
 	return req
 }
 
+func (app *InferencePlaygroundApp) playgroundHandleTestPromptSlashCommandLocked(threadId string, rawPrompt string) bool {
+	trimmed := strings.TrimSpace(rawPrompt)
+	command, rest, _ := strings.Cut(trimmed, " ")
+	rest = strings.TrimSpace(rest)
+
+	if command != "/test-question" && command != "/test-question1" && command != "/test-approval" {
+		return false
+	}
+	if threadId == "" {
+		app.hubBroadcastNoticeLocked(threadId, 1, "Open or create a thread before running a test prompt command.")
+		return true
+	}
+	thread, ok := app.threadByIdLocked(threadId)
+	if !ok || thread.Deleted {
+		app.hubBroadcastNoticeLocked(threadId, 1, "Open or create a thread before running a test prompt command.")
+		return true
+	}
+
+	toolCallId := fmt.Sprintf("test-prompt-%d", time.Now().UnixNano())
+	var approval agentloop.AgentPendingApproval
+
+	switch command {
+	case "/test-question":
+		approval = agentloop.AgentPendingApproval{
+			Active:     true,
+			Kind:       agentloop.AgentApprovalQuestion,
+			ThreadId:   threadId,
+			ToolCallId: toolCallId,
+			Title:      "3 questions",
+			Questions: []agentloop.AgentQuestionItem{
+				{
+					Header:   "Framework",
+					Question: "Which framework should the new demo service use?",
+					Options: []agentloop.AgentQuestionOption{
+						{Label: "FastAPI (Recommended)", Description: "Typed Python API with automatic OpenAPI docs"},
+						{Label: "Flask", Description: "Minimal synchronous Python web server"},
+						{Label: "Go net/http", Description: "Single static binary with low memory footprint"},
+					},
+					Multiple: false,
+					Custom:   true,
+				},
+				{
+					Header:   "Features",
+					Question: "Which optional components should be included?",
+					Options: []agentloop.AgentQuestionOption{
+						{Label: "Metrics endpoint", Description: "Expose Prometheus-compatible /metrics"},
+						{Label: "Structured JSON logs", Description: "Emit machine-readable logs to stdout"},
+						{Label: "Dockerfile", Description: "Include a multi-stage container build"},
+					},
+					Multiple: true,
+					Custom:   true,
+				},
+				{
+					Header:   "Database",
+					Question: "Do you want local persistence for this prototype?",
+					Options: []agentloop.AgentQuestionOption{
+						{Label: "SQLite (Recommended)", Description: "Zero-setup embedded file database"},
+						{Label: "In-memory only", Description: "Fastest setup, resets on restart"},
+					},
+					Multiple: false,
+					Custom:   true,
+				},
+			},
+		}
+	case "/test-question1":
+		approval = agentloop.AgentPendingApproval{
+			Active:     true,
+			Kind:       agentloop.AgentApprovalQuestion,
+			ThreadId:   threadId,
+			ToolCallId: toolCallId,
+			Title:      "Output format",
+			Questions: []agentloop.AgentQuestionItem{
+				{
+					Header:   "Output format",
+					Question: "How should the exported report be formatted?",
+					Options: []agentloop.AgentQuestionOption{
+						{Label: "Markdown (Recommended)", Description: "Readable summary with tables and code blocks"},
+						{Label: "CSV", Description: "Spreadsheet-friendly tabular export"},
+						{Label: "JSON", Description: "Structured output for downstream scripts"},
+					},
+					Multiple: false,
+					Custom:   true,
+				},
+			},
+		}
+	case "/test-approval":
+		kind := strings.ToLower(rest)
+		if kind == "" {
+			kind = agentloop.AgentApprovalExposePort
+		}
+		switch kind {
+		case agentloop.AgentApprovalInternet, "internet_access":
+			approval = agentloop.AgentPendingApproval{
+				Active:      true,
+				Kind:        agentloop.AgentApprovalInternet,
+				ThreadId:    threadId,
+				ToolCallId:  toolCallId,
+				WorkbenchId: thread.WorkbenchId,
+				Title:       "Enable internet access for this workbench?",
+				Reason:      "Need to download Python dependencies from PyPI to run the benchmark suite.",
+				URL:         "https://pypi.org/simple/",
+			}
+		case agentloop.AgentApprovalExposePort, "port":
+			approval = agentloop.AgentPendingApproval{
+				Active:         true,
+				Kind:           agentloop.AgentApprovalExposePort,
+				ThreadId:       threadId,
+				ToolCallId:     toolCallId,
+				WorkbenchId:    thread.WorkbenchId,
+				Title:          "Expose port 8080 (dashboard)?",
+				Reason:         "The interactive training dashboard is running on port 8080.",
+				ExposePortName: "dashboard",
+				ExposePort:     8080,
+				ExposePortTLS:  false,
+				ExposePortPath: "/overview",
+			}
+		case agentloop.AgentApprovalExtendTime, "extend", "time":
+			approval = agentloop.AgentPendingApproval{
+				Active:                 true,
+				Kind:                   agentloop.AgentApprovalExtendTime,
+				ThreadId:               threadId,
+				ToolCallId:             toolCallId,
+				Title:                  "Extend job time?",
+				Reason:                 "The current training run needs about 2 more hours to finish.",
+				SuggestedExtendMinutes: 120,
+			}
+		case agentloop.AgentApprovalFolderMount, "folder", "mount":
+			approval = agentloop.AgentPendingApproval{
+				Active:        true,
+				Kind:          agentloop.AgentApprovalFolderMount,
+				ThreadId:      threadId,
+				ToolCallId:    toolCallId,
+				Title:         "Mount folder into the job?",
+				Reason:        "Need read/write access to your datasets folder to run preprocessing.",
+				FolderHint:    "datasets/experiment-2026",
+				SuggestedPath: thread.WorkspaceFolder,
+			}
+		case agentloop.AgentApprovalInitScriptUpdate, "init", "init_script":
+			approval = agentloop.AgentPendingApproval{
+				Active:              true,
+				Kind:                agentloop.AgentApprovalInitScriptUpdate,
+				ThreadId:            threadId,
+				ToolCallId:          toolCallId,
+				WorkbenchId:         thread.WorkbenchId,
+				Title:               "Update workbench initialization script?",
+				Reason:              "Persist uv and ffmpeg installation across workbench restarts.",
+				CurrentInitScript:   "#!/usr/bin/env bash\nset -euo pipefail\npip install numpy\n",
+				SuggestedInitScript: "#!/usr/bin/env bash\nset -euo pipefail\npip install numpy pandas\nsudo apt-get update && sudo apt-get install -y ffmpeg\n",
+				RestartWorkbench:    false,
+			}
+		case agentloop.AgentApprovalWorkbench:
+			approval = agentloop.AgentPendingApproval{
+				Active:                   true,
+				Kind:                     agentloop.AgentApprovalWorkbench,
+				ThreadId:                 threadId,
+				ToolCallId:               toolCallId,
+				Title:                    "Create a workbench?",
+				Reason:                   "Need a persistent Linux environment to run scripts and analyze your files.",
+				SuggestedName:            "Data analysis",
+				SuggestedDurationMinutes: 120,
+				SuggestedFoldersHint:     "Select the folder containing your CSV files",
+				SuggestedFolderName:      "analysis",
+				MinCpu:                   4,
+				MinMemoryGb:              16,
+				SuggestedInitScript:      "#!/usr/bin/env bash\nset -euo pipefail\npip install pandas matplotlib\n",
+			}
+		default:
+			app.hubBroadcastNoticeLocked(threadId, 1, "Usage: /test-approval [internet|expose_port|extend_time|folder_mount|init_script_update|workbench]")
+			return true
+		}
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		_ = app.requestWorkspaceProposal(ctx, threadId, approval)
+	}()
+	return true
+}
+
 func (app *InferencePlaygroundApp) runChatFromWireLocked(client *playgroundWsConn, wireReq playgroundWireThreadSend) {
 	app.refreshModels()
 	rawPrompt := strings.TrimSpace(wireReq.Prompt)
@@ -651,13 +836,32 @@ func (app *InferencePlaygroundApp) runChatFromWireLocked(client *playgroundWsCon
 
 	directImage := playgroundImageCommand(rawPrompt)
 	directTranscription := playgroundTranscriptionCommand(rawPrompt)
+	skillSlashName := ""
+	skillSlashTrailing := ""
 	if strings.HasPrefix(rawPrompt, "/") && !directImage && !directTranscription {
 		if app.playgroundHandleCompactionSlashCommandLocked(threadId, wireReq.ModelId, rawPrompt) {
 			return
 		}
-		command, _, _ := strings.Cut(rawPrompt, " ")
-		app.hubBroadcastNoticeLocked(threadId, 1, fmt.Sprintf("Unknown command %q. Messages starting with '/' are reserved for commands.", command))
-		return
+		if app.playgroundHandleTestPromptSlashCommandLocked(threadId, rawPrompt) {
+			return
+		}
+		targetWbFolder := ""
+		if threadId != "" {
+			targetWbFolder = app.playgroundThreadWorkbenchFolderLocked(threadId)
+		} else if wbId := strings.TrimSpace(wireReq.WorkbenchId); wbId != "" {
+			if wb, ok := app.workbenchByIdLocked(wbId); ok {
+				targetWbFolder = strings.TrimSpace(wb.FolderPath)
+			}
+		}
+		resolvedSkills := playgroundResolveInstructionsAndSkills(app.Owner.CreatedBy, app.Owner.Project, targetWbFolder, "").Skills
+		if name, trailing, matched := playgroundParseSkillSlashCommand(rawPrompt, resolvedSkills); matched {
+			skillSlashName = name
+			skillSlashTrailing = trailing
+		} else {
+			command, _, _ := strings.Cut(rawPrompt, " ")
+			app.hubBroadcastNoticeLocked(threadId, 1, fmt.Sprintf("Unknown command %q. Messages starting with '/' are reserved for commands.", command))
+			return
+		}
 	}
 
 	prompt := playgroundPromptWithTextAttachments(rawPrompt, wireReq.Attachments)
@@ -744,6 +948,36 @@ func (app *InferencePlaygroundApp) runChatFromWireLocked(client *playgroundWsCon
 	for _, msg := range history {
 		reqMessages = append(reqMessages, InferenceChatMessage{Role: msg.Role, Content: playgroundInferenceContent(msg)})
 	}
+	wsRef, hasWorkspaceJob := app.threadHasAttachedJobLocked(threadId)
+	var preloadedSkills []agentloop.AgentSkillLoaded
+	invokedSkillPrompt := ""
+	if skillSlashName != "" {
+		workDir := app.playgroundResolveSkillWorkDirLocked(threadId, wsRef, hasWorkspaceJob)
+		loaded, _, errMsg := playgroundLoadSkillForThread(
+			app.Owner.CreatedBy,
+			app.Owner.Project,
+			app.playgroundThreadWorkbenchFolderLocked(threadId),
+			workDir,
+			skillSlashName,
+			"",
+			hasWorkspaceJob,
+		)
+		if errMsg == "" {
+			if hasWorkspaceJob && loaded.Scope != "workbench" && len(loaded.StageFiles) > 0 {
+				loaded.BaseDir = filepath.Join(agentloop.AgentSkillStageRoot, loaded.Name)
+				preloadedSkills = append(preloadedSkills, loaded)
+			}
+			invokedPart := playgroundSkillInvocationPart(loaded)
+			thread.Messages[assistantIndex].Parts = append(thread.Messages[assistantIndex].Parts, invokedPart)
+			newMsgs[len(newMsgs)-1].Parts = append(newMsgs[len(newMsgs)-1].Parts, invokedPart)
+			trailingWithAttachments := playgroundPromptWithTextAttachments(skillSlashTrailing, wireReq.Attachments)
+			expanded := playgroundFormatInvokedSkillPrompt(loaded, trailingWithAttachments)
+			invokedSkillPrompt = expanded
+			if len(reqMessages) > 0 && reqMessages[len(reqMessages)-1].Role == "user" {
+				reqMessages[len(reqMessages)-1].Content = inferenceChatTextContent(expanded)
+			}
+		}
+	}
 	reqMessages = playgroundInsertCompactionMessages(reqMessages, latestComp)
 
 	request := app.buildChatRequestForThreadLocked(thread, model, wireReq.ReasoningEffort, reqMessages)
@@ -751,12 +985,14 @@ func (app *InferencePlaygroundApp) runChatFromWireLocked(client *playgroundWsCon
 	app.setThreadLoading(threadId, true)
 	ctx := app.startChatContext(threadId)
 	turn := &playgroundTurn{
-		ThreadId:       threadId,
-		AssistantIndex: assistantIndex,
-		ChatModel:      request.Model,
-		StartedAt:      now,
-		Reference:      wireReq.ImageReference,
-		FileReference:  wireReq.AudioReference,
+		ThreadId:           threadId,
+		AssistantIndex:     assistantIndex,
+		ChatModel:          request.Model,
+		StartedAt:          now,
+		Reference:          wireReq.ImageReference,
+		FileReference:      wireReq.AudioReference,
+		PreloadedSkills:    preloadedSkills,
+		InvokedSkillPrompt: invokedSkillPrompt,
 	}
 	ctx = context.WithValue(ctx, playgroundTurnKey{}, turn)
 
@@ -768,7 +1004,6 @@ func (app *InferencePlaygroundApp) runChatFromWireLocked(client *playgroundWsCon
 	app.hubBroadcastThreadSummaryLocked(threadId)
 	app.hubBroadcastCompactionStatusLocked(threadId)
 
-	_, hasWorkspaceJob := app.threadHasAttachedJobLocked(threadId)
 	attachments := wireReq.Attachments
 	go func() {
 		if directTranscription {
@@ -871,6 +1106,39 @@ func (app *InferencePlaygroundApp) regenerateChatForThreadLocked(threadId string
 	for _, msg := range history {
 		reqMessages = append(reqMessages, InferenceChatMessage{Role: msg.Role, Content: playgroundInferenceContent(msg)})
 	}
+	wsRef, hasWorkspaceJob := app.threadHasAttachedJobLocked(threadId)
+	var preloadedSkills []agentloop.AgentSkillLoaded
+	invokedSkillPrompt := ""
+	if !directImage && !directTranscription && strings.HasPrefix(strings.TrimSpace(userMessage.Content), "/") {
+		wbFolder := app.playgroundThreadWorkbenchFolderLocked(threadId)
+		workDir := app.playgroundResolveSkillWorkDirLocked(threadId, wsRef, hasWorkspaceJob)
+		resolvedSkills := playgroundResolveInstructionsAndSkills(app.Owner.CreatedBy, app.Owner.Project, wbFolder, workDir).Skills
+		if skillName, trailing, matched := playgroundParseSkillSlashCommand(userMessage.Content, resolvedSkills); matched {
+			loaded, _, errMsg := playgroundLoadSkillForThread(
+				app.Owner.CreatedBy,
+				app.Owner.Project,
+				wbFolder,
+				workDir,
+				skillName,
+				"",
+				hasWorkspaceJob,
+			)
+			if errMsg == "" {
+				if hasWorkspaceJob && loaded.Scope != "workbench" && len(loaded.StageFiles) > 0 {
+					loaded.BaseDir = filepath.Join(agentloop.AgentSkillStageRoot, loaded.Name)
+					preloadedSkills = append(preloadedSkills, loaded)
+				}
+				invokedPart := playgroundSkillInvocationPart(loaded)
+				thread.Messages[assistantIndex].Parts = append(thread.Messages[assistantIndex].Parts, invokedPart)
+				assistantMsg.Parts = append(assistantMsg.Parts, invokedPart)
+				expanded := playgroundFormatInvokedSkillPrompt(loaded, trailing)
+				invokedSkillPrompt = expanded
+				if len(reqMessages) > 0 && reqMessages[len(reqMessages)-1].Role == "user" {
+					reqMessages[len(reqMessages)-1].Content = inferenceChatTextContent(expanded)
+				}
+			}
+		}
+	}
 	reqMessages = playgroundInsertCompactionMessages(reqMessages, latestComp)
 
 	request := app.buildChatRequestForThreadLocked(thread, model, "", reqMessages)
@@ -878,12 +1146,14 @@ func (app *InferencePlaygroundApp) regenerateChatForThreadLocked(threadId string
 	app.setThreadLoading(threadId, true)
 	ctx := app.startChatContext(threadId)
 	turn := &playgroundTurn{
-		ThreadId:       threadId,
-		AssistantIndex: assistantIndex,
-		ChatModel:      request.Model,
-		StartedAt:      now,
-		Reference:      userMessage.ImageReference,
-		FileReference:  userMessage.AudioReference,
+		ThreadId:           threadId,
+		AssistantIndex:     assistantIndex,
+		ChatModel:          request.Model,
+		StartedAt:          now,
+		Reference:          userMessage.ImageReference,
+		FileReference:      userMessage.AudioReference,
+		PreloadedSkills:    preloadedSkills,
+		InvokedSkillPrompt: invokedSkillPrompt,
 	}
 	ctx = context.WithValue(ctx, playgroundTurnKey{}, turn)
 
@@ -891,7 +1161,6 @@ func (app *InferencePlaygroundApp) regenerateChatForThreadLocked(threadId string
 	app.hubBroadcastMessageAppendLocked(threadId, thread.Revision, assistantIndex, []playgroundChatMessage{assistantMsg})
 	app.hubBroadcastUsageLocked(threadId, thread.Usage, thread.LastQuery)
 
-	_, hasWorkspaceJob := app.threadHasAttachedJobLocked(threadId)
 	go func() {
 		if directTranscription {
 			if err := app.playgroundPrepareAudio(ctx, threadId); err != nil {
@@ -1351,6 +1620,18 @@ func playgroundToolStatus(result playgroundToolResult) string {
 		return "error"
 	}
 	return "completed"
+}
+
+func playgroundSkillInvocationPart(loaded agentloop.AgentSkillLoaded) playgroundChatMessagePart {
+	args := playgroundToolJSON(map[string]any{"name": loaded.Name})
+	return playgroundChatMessagePart{
+		Kind:     "tool",
+		Summary:  agentloop.AgentToolNameSkill,
+		Text:     args,
+		ToolName: agentloop.AgentToolNameSkill,
+		Body:     "Arguments:\n" + args + "\n\nResult:\n" + agentloop.AgentFormatSkillLoadedOutput(loaded),
+		Status:   "completed",
+	}
 }
 
 func playgroundToolChatPart(call InferenceChatToolCall, status string, body string) playgroundChatMessagePart {
