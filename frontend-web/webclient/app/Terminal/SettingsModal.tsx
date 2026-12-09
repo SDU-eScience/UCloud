@@ -7,9 +7,7 @@ import * as Heading from "@/ui-components/Heading";
 import Icon from "@/ui-components/Icon";
 import {IconButton} from "@/ui-components/IconButton";
 import Input from "@/ui-components/Input";
-import RangeInput from "@/ui-components/RangeInput";
 import Select from "@/ui-components/Select";
-import {Toggle} from "@/ui-components/Toggle";
 import Warning from "@/ui-components/Warning";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {isLikelyMac} from "@/UtilityFunctions";
@@ -48,7 +46,8 @@ import {
     updateTerminalSettings,
     useTerminalSettings,
 } from "@/Terminal/Settings";
-import {KeyComboChips, TerminalModal} from "@/Terminal/Shared";
+import {KeyComboChips, SettingsModalShell, TerminalModal} from "@/Terminal/Shared";
+import {SettingsRangeRow, SettingsRow, SettingsShell, SettingsToggleRow} from "@/ui-components/SettingsShell";
 
 export type SettingsTabId = "themes" | "fonts" | "cursor" | "controls" | "layout";
 
@@ -113,35 +112,6 @@ function SettingsTabIcon({tabId}: {tabId: SettingsTabId}): React.ReactNode {
         ? "M4.5 4.25A1.25 1.25 0 0 1 5.75 3h12.5a1.25 1.25 0 0 1 1.25 1.25v3a1 1 0 1 1-2 0V5.5H13.25v13.25h2.25a1 1 0 1 1 0 2h-7a1 1 0 1 1 0-2h2.25V5.5H6.5v1.75a1 1 0 1 1-2 0v-3Z"
         : "M7.5 3.25a1 1 0 0 1 1-1h7a1 1 0 1 1 0 2H13v15.5h2.5a1 1 0 1 1 0 2h-7a1 1 0 1 1 0-2H11V4.25H8.5a1 1 0 0 1-1-1Z";
     return <svg viewBox="0 0 24 24" width={15} height={15} fill="currentColor" aria-hidden="true" style={{flex: "none"}}><path d={d} /></svg>;
-}
-
-function SettingRow({
-    title, desc, htmlFor, onClick, controlClassName, children,
-}: {
-    title: string; desc: string; htmlFor?: string; onClick?: () => void; controlClassName?: string; children: React.ReactNode;
-}): React.ReactNode {
-    const copy = <><span className="setting-row-title">{title}</span><span className="setting-row-desc">{desc}</span></>;
-    return <div className={onClick ? "setting-row setting-row-clickable" : "setting-row"} onClick={onClick}>
-        {htmlFor ? <label className="setting-row-copy" htmlFor={htmlFor}>{copy}</label> : <div className="setting-row-copy">{copy}</div>}
-        <div className={controlClassName ? `setting-row-control ${controlClassName}` : "setting-row-control"}>{children}</div>
-    </div>;
-}
-
-function RangeSettingRow({
-    title, desc, min, max, value, displayValue, onChange,
-}: {
-    title: string; desc: string; min: number; max: number; value: number; displayValue: string; onChange: (value: number) => void;
-}): React.ReactNode {
-    return <SettingRow title={title} desc={desc} controlClassName="setting-range-control">
-        <div className="compact-range"><RangeInput min={min} max={max} value={value} thumbColor="var(--linkColor)" ariaLabel={title} onChange={onChange} /></div>
-        <span className="setting-range-value">{displayValue}</span>
-    </SettingRow>;
-}
-
-function ToggleSettingRow({title, desc, checked, onToggle}: {title: string; desc: string; checked: boolean; onToggle: (next: boolean) => void}): React.ReactNode {
-    return <SettingRow title={title} desc={desc} onClick={() => onToggle(!checked)}>
-        <Toggle checked={checked} height={22} ariaLabel={title} onChange={prev => onToggle(!prev)} />
-    </SettingRow>;
 }
 
 function renderStaticKeys(keys: string[]): React.ReactNode {
@@ -370,37 +340,18 @@ export function TerminalSettingsModal({
         "--font-card-fg-muted": `color-mix(in srgb, ${activePaletteTheme.palette.foreground} 68%, ${activePaletteTheme.palette.background})`,
     } as React.CSSProperties), [activePaletteTheme.palette.background, activePaletteTheme.palette.foreground]);
 
-    return <TerminalModal
+    return <SettingsModalShell
         open={open}
         onClose={() => { if (recordingSlot) { setRecordingSlot(null); return; } onClose(); }}
         contentLabel="Terminal settings"
-        width="min(980px, calc(100vw - 24px))"
-        height="min(740px, calc(100vh - 36px))"
-        maxHeight="calc(100vh - 36px)"
         disableEscape={Boolean(recordingSlot)}
-        zIndex={102}
+        tabs={SETTINGS_TABS.map(tab => ({id: tab.id, label: tab.label, icon: <SettingsTabIcon tabId={tab.id}/>}))}
+        activeTab={activeTab}
+        onTabChange={id => { setActiveTab(id as SettingsTabId); setRecordingSlot(null); }}
+        title={<Heading.h3>{activeTabLabel}</Heading.h3>}
+        headerActions={<IconButton icon="heroXMark" tooltip="Close" onClick={onClose}/>}
     >
-        <div className={SettingsModalClass}>
-            <div className="settings-layout">
-                <nav className="settings-nav" aria-label="Settings categories">
-                    {SETTINGS_TABS.map(tab => <button
-                        key={tab.id}
-                        type="button"
-                        className="settings-nav-item"
-                        data-active={activeTab === tab.id}
-                        onClick={() => { setActiveTab(tab.id); setRecordingSlot(null); }}
-                    >
-                        <SettingsTabIcon tabId={tab.id} />
-                        <span>{tab.label}</span>
-                    </button>)}
-                </nav>
-
-                <div className="settings-content">
-                    <div className="settings-content-header">
-                        <Heading.h3>{activeTabLabel}</Heading.h3>
-                        <IconButton icon="heroXMark" tooltip="Close" onClick={onClose} />
-                    </div>
-
+            <div className={SettingsModalClass}>
                     {activeTab === "themes" ? <div className="tab-panel">
                         {editingTheme ? <div className="subpanel-card">
                             <div className="subpanel-header">
@@ -441,7 +392,7 @@ export function TerminalSettingsModal({
                                 {importError ? <div className="error-text">{importError}</div> : null}
                                 <div className="subpanel-footer">
                                     <Button type="button" color="ghost" height="25px" onClick={() => { setShowImportPanel(false); setImportError(""); }}>Cancel</Button>
-                                    <Button type="button" color="linkColor" textColor="fixedWhite" height="25px" onClick={() => handleApplyImportToEditor(importText)}>Apply import</Button>
+                                    <Button type="button" color="primaryMain" textColor="fixedWhite" height="25px" onClick={() => handleApplyImportToEditor(importText)}>Apply import</Button>
                                 </div>
                             </div> : null}
 
@@ -474,7 +425,7 @@ export function TerminalSettingsModal({
 
                             <div className="subpanel-footer">
                                 <Button type="button" color="ghost" onClick={() => { setEditingTheme(null); resetImportState(); }}>Cancel</Button>
-                                <Button type="button" color="linkColor" textColor="fixedWhite" onClick={handleSaveEditedTheme}>Save theme</Button>
+                                <Button type="button" color="primaryMain" textColor="fixedWhite" onClick={handleSaveEditedTheme}>Save theme</Button>
                             </div>
                         </div> : <div className="theme-sections">
                             {orderedThemeModes.map(mode => {
@@ -545,14 +496,14 @@ export function TerminalSettingsModal({
                         <div className="theme-section">
                             <div className="section-header"><Heading.h4>Font settings</Heading.h4></div>
                             <div className="settings-rows">
-                                <RangeSettingRow title="Font size" desc="Character size in terminal panes" min={10} max={28} value={settings.fontSize} displayValue={`${settings.fontSize}px`} onChange={fontSize => updateTerminalSettings({fontSize})} />
-                                <RangeSettingRow title="Line height" desc="Vertical spacing between terminal rows" min={0} max={16} value={Math.round((settings.lineHeight - 1.0) / 0.05)} displayValue={settings.lineHeight.toFixed(2)} onChange={step => updateTerminalSettings({lineHeight: Number((1.0 + step * 0.05).toFixed(2))})} />
-                                <SettingRow title="Font weight" desc="Stroke weight for regular terminal text" htmlFor="terminal-font-weight-select">
+                                <SettingsRangeRow title="Font size" desc="Character size in terminal panes" min={10} max={28} value={settings.fontSize} displayValue={`${settings.fontSize}px`} onChange={fontSize => updateTerminalSettings({fontSize})} />
+                                <SettingsRangeRow title="Line height" desc="Vertical spacing between terminal rows" min={0} max={16} value={Math.round((settings.lineHeight - 1.0) / 0.05)} displayValue={settings.lineHeight.toFixed(2)} onChange={step => updateTerminalSettings({lineHeight: Number((1.0 + step * 0.05).toFixed(2))})} />
+                                <SettingsRow title="Font weight" desc="Stroke weight for regular terminal text" htmlFor="terminal-font-weight-select">
                                     <Select id="terminal-font-weight-select" width="160px" value={String(settings.fontWeight)} onChange={e => updateTerminalSettings({fontWeight: Number(e.target.value)})}>
                                         {WEIGHT_OPTIONS.map(opt => <option key={opt.value} value={String(opt.value)}>{opt.label}</option>)}
                                     </Select>
-                                </SettingRow>
-                                <ToggleSettingRow title="Font ligatures" desc="Combine multi-character operators like =>, !==, <=, -> when supported by the font" checked={settings.fontLigatures} onToggle={fontLigatures => updateTerminalSettings({fontLigatures})} />
+                                </SettingsRow>
+                                <SettingsToggleRow title="Font ligatures" desc="Combine multi-character operators like =>, !==, <=, -> when supported by the font" checked={settings.fontLigatures} onToggle={fontLigatures => updateTerminalSettings({fontLigatures})} />
                             </div>
                         </div>
 
@@ -640,7 +591,7 @@ export function TerminalSettingsModal({
                             </div>
                         </div>
                         <div className="settings-rows">
-                            <ToggleSettingRow title="Cursor blinking" desc="Blink the cursor in the focused terminal pane" checked={settings.cursorBlink} onToggle={cursorBlink => updateTerminalSettings({cursorBlink})} />
+                            <SettingsToggleRow title="Cursor blinking" desc="Blink the cursor in the focused terminal pane" checked={settings.cursorBlink} onToggle={cursorBlink => updateTerminalSettings({cursorBlink})} />
                         </div>
                     </div> : null}
 
@@ -749,7 +700,7 @@ export function TerminalSettingsModal({
                         </div>
 
                         {settings.tabStripPlacement === "left" || settings.tabStripPlacement === "right" ? <div className="settings-rows">
-                            <RangeSettingRow title="Sidebar width" desc="You can also drag the inner edge of the vertical sidebar directly to resize it." min={180} max={420} value={settings.sidebarWidth} displayValue={`${settings.sidebarWidth}px`} onChange={sidebarWidth => updateTerminalSettings({sidebarWidth})} />
+                            <SettingsRangeRow title="Sidebar width" desc="You can also drag the inner edge of the vertical sidebar directly to resize it." min={180} max={420} value={settings.sidebarWidth} displayValue={`${settings.sidebarWidth}px`} onChange={sidebarWidth => updateTerminalSettings({sidebarWidth})} />
                         </div> : null}
 
                         <div>
@@ -758,10 +709,8 @@ export function TerminalSettingsModal({
                             </Button>
                         </div>
                     </div> : null}
-                </div>
             </div>
-        </div>
-    </TerminalModal>;
+    </SettingsModalShell>;
 }
 
 function ColorField({label, value, onChange}: {label: string; value: string; onChange: (nextHex: string) => void}): React.ReactNode {
@@ -808,64 +757,12 @@ const SettingsModalClass = injectStyle("terminal-settings-modal", k => `
     ${k} {
         display: flex;
         flex-direction: column;
-        height: 100%;
+        flex: 1 1 auto;
         min-height: 0;
         font-family: var(--sansSerif);
         color: var(--textPrimary);
     }
-    ${k} .settings-layout {
-        display: flex;
-        flex: 1 1 auto;
-        min-height: 0;
-    }
-    ${k} .settings-nav {
-        width: 180px;
-        flex: none;
-        padding: 16px 8px 16px 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        box-sizing: border-box;
-    }
-    ${k} .settings-nav-item {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        width: 100%;
-        padding: 9px 12px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--textSecondary);
-        font: inherit;
-        font-size: 13.5px;
-        font-weight: 500;
-        text-align: left;
-        cursor: pointer;
-    }
-    ${k} .settings-nav-item:hover,
-    ${k} .settings-nav-item[data-active="true"] {
-        background: color-mix(in srgb, var(--textPrimary) 8%, transparent);
-        color: var(--textPrimary);
-    }
-    ${k} .settings-nav-item[data-active="true"] {
-        font-weight: 600;
-    }
-    ${k} .settings-nav-item[data-active="true"] svg {
-        color: var(--linkColor);
-    }
 
-    ${k} .settings-content {
-        flex: 1 1 auto;
-        min-width: 0;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 18px 22px 24px 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-    }
-    ${k} .settings-content-header,
     ${k} .section-header,
     ${k} .subpanel-header {
         display: flex;
@@ -876,7 +773,6 @@ const SettingsModalClass = injectStyle("terminal-settings-modal", k => `
     ${k} .subpanel-header {
         flex-wrap: wrap;
     }
-    ${k} .tab-panel,
     ${k} .theme-sections,
     ${k} .theme-section,
     ${k} .settings-rows,
@@ -885,7 +781,6 @@ const SettingsModalClass = injectStyle("terminal-settings-modal", k => `
         display: flex;
         flex-direction: column;
     }
-    ${k} .tab-panel,
     ${k} .controls-list {
         gap: 14px;
     }
@@ -1153,65 +1048,6 @@ const SettingsModalClass = injectStyle("terminal-settings-modal", k => `
         border: 1px dashed var(--borderColor);
     }
 
-    ${k} .setting-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 20px;
-        padding: 12px 0;
-        border-top: 1px solid var(--borderColor);
-    }
-    ${k} .setting-row:first-child {
-        border-top: 0;
-        padding-top: 4px;
-    }
-    ${k} .setting-row-clickable {
-        cursor: pointer;
-    }
-    ${k} .setting-row-copy {
-        flex: 1 1 auto;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-    ${k} .setting-row-title {
-        font-size: 13.5px;
-        font-weight: 600;
-    }
-    ${k} .setting-row-desc {
-        font-size: 12px;
-        color: var(--textSecondary);
-    }
-    ${k} .setting-row-control {
-        flex: none;
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 10px;
-    }
-    ${k} .setting-range-control {
-        width: 210px;
-    }
-    ${k} .setting-range-control .compact-range {
-        flex: 1 1 auto;
-        min-width: 0;
-    }
-    ${k} .setting-range-value {
-        min-width: 42px;
-        text-align: right;
-        font-size: 12.5px;
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
-    }
-    ${k} .compact-range > div {
-        --rangeInputHeight: 24px;
-        --rangeTrackHeight: 8px;
-        --rangeThumbSize: 16px;
-    }
-    ${k} .compact-range input[type="range"] {
-        padding: 8px 0;
-    }
 
     ${k} .shape-glyph-box {
         width: 100%;
@@ -1426,21 +1262,6 @@ const SettingsModalClass = injectStyle("terminal-settings-modal", k => `
     }
 
     @media (max-width: 720px) {
-        ${k} .settings-layout {
-            flex-direction: column;
-        }
-        ${k} .settings-nav {
-            width: 100%;
-            flex-direction: row;
-            overflow-x: auto;
-            padding: 10px 12px 4px;
-        }
-        ${k} .settings-nav-item {
-            width: auto;
-        }
-        ${k} .setting-row {
-            flex-wrap: wrap;
-        }
         ${k} .controls-group-head,
         ${k} .controls-row {
             grid-template-columns: minmax(120px, 1fr) 1fr 1fr 28px;

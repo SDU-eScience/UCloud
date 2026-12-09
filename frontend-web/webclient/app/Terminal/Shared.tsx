@@ -8,50 +8,60 @@ import {Operation} from "@/ui-components/Operation";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {TabStripItem} from "@/ui-components/TabStrip";
 import {createKeyboardShortcut, isLikelyMac} from "@/UtilityFunctions";
+import {SettingsShell, SettingsShellTab} from "@/ui-components/SettingsShell";
 import {formatKeyComboParts, TerminalKeyCombo} from "@/Terminal/Settings";
 import {PaneProcMeta, resolvePaneDisplayTitle} from "@/Terminal/Layout";
 import {TabProcessIconCluster} from "@/Terminal/ProcessIcons";
 import {TerminalSessionTab} from "@/UCloud/TerminalSessionsApi";
 
-export function startPointerDrag(
-    event: React.PointerEvent,
-    onMove: (moveEvent: PointerEvent) => void,
-    onEnd?: (endEvent: PointerEvent) => void,
-    onCancel?: () => void,
-): void {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const pointerId = event.pointerId;
-    const cleanup = () => {
-        window.removeEventListener("pointermove", handleMove, true);
-        window.removeEventListener("pointerup", handleUp, true);
-        window.removeEventListener("pointercancel", handleCancel, true);
-        window.removeEventListener("keydown", handleKey, true);
-        window.removeEventListener("blur", handleCancel);
-    };
-    const handleMove = (e: PointerEvent) => { if (e.pointerId === pointerId) onMove(e); };
-    const handleUp = (e: PointerEvent) => {
-        if (e.pointerId !== pointerId) return;
-        cleanup();
-        onEnd?.(e);
-    };
-    const handleCancel = (e?: PointerEvent | Event) => {
-        if (e && "pointerId" in e && e.pointerId !== pointerId) return;
-        cleanup();
-        onCancel?.();
-    };
-    const handleKey = (e: KeyboardEvent) => {
-        if (e.key !== "Escape") return;
-        e.preventDefault();
-        e.stopPropagation();
-        cleanup();
-        onCancel?.();
-    };
-    window.addEventListener("pointermove", handleMove, true);
-    window.addEventListener("pointerup", handleUp, true);
-    window.addEventListener("pointercancel", handleCancel, true);
-    window.addEventListener("keydown", handleKey, true);
-    window.addEventListener("blur", handleCancel);
+export {startPointerDrag} from "@/Utilities/PointerDrag";
+
+export function SettingsModalShell({
+    open,
+    onClose,
+    contentLabel,
+    disableEscape = false,
+    tabs,
+    activeTab,
+    onTabChange,
+    title,
+    headerActions,
+    editor = false,
+    children,
+}: {
+    open: boolean;
+    onClose: () => void;
+    contentLabel: string;
+    disableEscape?: boolean;
+    tabs: SettingsShellTab[];
+    activeTab: string;
+    onTabChange: (id: string) => void;
+    title: React.ReactNode;
+    headerActions?: React.ReactNode;
+    editor?: boolean;
+    children: React.ReactNode;
+}): React.ReactNode {
+    return <TerminalModal
+        open={open}
+        onClose={onClose}
+        contentLabel={contentLabel}
+        width="min(980px, calc(100vw - 24px))"
+        height="min(740px, calc(100vh - 36px))"
+        maxHeight="calc(100vh - 36px)"
+        disableEscape={disableEscape}
+        zIndex={102}
+    >
+        <SettingsShell
+            tabs={tabs}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            title={title}
+            headerActions={headerActions}
+            editor={editor}
+        >
+            {children}
+        </SettingsShell>
+    </TerminalModal>;
 }
 
 export function TerminalModal({

@@ -72,9 +72,60 @@ export const TriggerClass = injectStyle("context-switcher-trigger", k => `
     }
 `);
 
+export const SidebarTriggerClass = injectStyle("context-switcher-sidebar-trigger", k => `
+    ${k} {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        min-width: 0;
+        height: 32px;
+        padding: 0 8px;
+        box-sizing: border-box;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--ws-fg, var(--textPrimary));
+        font-size: 13px;
+        font-weight: 600;
+        user-select: none;
+        cursor: pointer;
+        transition: background-color 120ms ease;
+    }
+
+    ${k}:hover {
+        background: var(--ws-hover, var(--rowHover));
+    }
+
+    ${k} .sidebar-trigger-label {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    ${k} .sidebar-trigger-chevron {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        color: var(--ws-fg-secondary, var(--textSecondary));
+    }
+`);
+
 const ProjectSwitcherClass = injectStyle("project-switcher", k => `
     ${k} {
         grid-area: project-switcher;
+    }
+
+    ${k}[data-variant="sidebar"] {
+        flex: 1;
+        min-width: 0;
+        width: 100%;
+    }
+
+    ${k}[data-variant="sidebar"] > [data-tag="dropdown"] {
+        width: 100%;
+        min-width: 0;
     }
 
     ${k}[data-focusable="true"] > [data-tag="dropdown"]:focus {
@@ -84,9 +135,10 @@ const ProjectSwitcherClass = injectStyle("project-switcher", k => `
     }
 `);
 
-export function ProjectSwitcher({managed, focusable, ...dataAttributes}: {
+export function ProjectSwitcher({managed, focusable, variant = "default", ...dataAttributes}: {
     managed?: {setLocalProject: (project?: string) => void, initialProject?: string}
     focusable?: boolean;
+    variant?: "default" | "sidebar";
 } & DataAttributes): React.ReactNode {
     const refresh = useRefresh();
     const [showHidden, setShowHidden] = React.useState(false);
@@ -236,17 +288,29 @@ export function ProjectSwitcher({managed, focusable, ...dataAttributes}: {
     const showMyWorkspace =
         activeProject !== undefined && "My Workspace".toLocaleLowerCase().includes(filter.toLocaleLowerCase());
 
+    const isSidebar = variant === "sidebar";
+
     return (
         <Flex className={ProjectSwitcherClass} alignItems={"center"}
-            data-component={"project-switcher"} data-focusable={focusable === true ? "true" : undefined}>
+            data-component={"project-switcher"}
+            data-variant={variant}
+            data-focusable={focusable === true ? "true" : undefined}>
             <ClickableDropdown
                 {...dataAttributes}
-                trigger={
+                fullWidth={isSidebar}
+                trigger={isSidebar ? (
+                    <div className={SidebarTriggerClass} ref={switcherRef} title={activeContext}>
+                        <span className="sidebar-trigger-label">{activeContext}</span>
+                        <span className="sidebar-trigger-chevron">
+                            <Icon name="heroChevronDown" size={14} />
+                        </span>
+                    </div>
+                ) : (
                     <div className={TriggerClass} ref={switcherRef}>
                         <Truncate title={activeContext} fontSize={14} width="180px">{activeContext}</Truncate>
                         <Icon name="heroChevronDown" size="14px" ml="4px" mt="4px" />
                     </div>
-                }
+                )}
                 rightAligned
                 closeFnRef={closeFn}
                 paddingControlledByContent
@@ -265,6 +329,7 @@ export function ProjectSwitcher({managed, focusable, ...dataAttributes}: {
                 onOpeningTriggerClick={reload}
                 focusable={focusable}
                 width="500px"
+                contentWidth="500px"
             >
                 <div style={{maxHeight: "385px"}}>
                     <Flex>

@@ -727,3 +727,24 @@ export function usePortal() {
 export function isTouchScreen(e: MouseEvent) {
     return e["pointerType"] === "touch";
 }
+
+export function formatTimeLeft(ms: number, detailed = false): string {
+    if (ms <= 0) return detailed ? "0m 0s" : "Expired";
+    const totalSeconds = Math.floor(ms / 1000);
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const totalHours = Math.floor(totalMinutes / 60);
+    const remMinutes = totalMinutes % 60;
+    const remSeconds = totalSeconds % 60;
+    if (!detailed) {
+        const days = Math.floor(totalHours / 24);
+        if (days > 0) {
+            const remHours = totalHours % 24;
+            return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+        }
+        if (totalHours > 0) return remMinutes > 0 ? `${totalHours}h ${remMinutes}m` : `${totalHours}h`;
+        if (totalMinutes >= 10) return `${totalMinutes}m`;
+    } else if (totalHours > 0) {
+        return `${totalHours}h ${remMinutes}m`;
+    }
+    return totalMinutes > 0 ? `${totalMinutes}m ${remSeconds}s` : `${remSeconds}s`;
+}
