@@ -2020,6 +2020,9 @@ const ScrollerHighlight = injectStyle("color-list", k => `
         background-color: var(--primaryLight);
         border: 4px solid var(--primaryMain);
         border-radius: 8px;
+        filter: opacity(80%);
+        margin-left: -4px;
+        margin-top: -4px;
     }
 
     .dark ${k} div:has(> div[data-scroller]) {
