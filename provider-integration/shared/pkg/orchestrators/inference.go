@@ -18,9 +18,11 @@ type InferenceOpenPlaygroundResponse struct {
 }
 
 type InferencePlaygroundThread struct {
-	Id        string `json:"id"`
-	Title     string `json:"title"`
-	UpdatedAt int64  `json:"updatedAt"`
+	Id             string `json:"id"`
+	Title          string `json:"title"`
+	UpdatedAt      int64  `json:"updatedAt"`
+	RunState       string `json:"runState,omitempty"`
+	WorkspaceJobId string `json:"workspaceJobId,omitempty"`
 }
 
 type InferenceListPlaygroundThreadsRequest struct {

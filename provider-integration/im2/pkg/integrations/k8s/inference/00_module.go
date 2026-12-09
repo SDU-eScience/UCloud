@@ -158,6 +158,9 @@ func Init() {
 	inferenceModelCatalogLoad()
 	controller.InferencePlaygroundImageRead = playgroundImageRead
 	controller.InferencePlaygroundFileRead = playgroundFileRead
+	controller.InferencePlaygroundVideoOpen = playgroundVideoOpen
+	controller.InferencePlaygroundWsHandler = playgroundHandleWebSocket
+	controller.JobOnDynamicInterfaceChanged(playgroundHubBroadcastJobWorkspaceStatus)
 
 	inferenceGlobals.MockImageGeneration = util.DevelopmentModeEnabled() && runtime.GOARCH == "arm64"
 	if inferenceGlobals.MockImageGeneration {

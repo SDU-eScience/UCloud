@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -96,6 +97,10 @@ func metadataOpenSensitivityFile(path string) (*os.File, bool) {
 }
 
 func WriteFileAtomic(path string, data []byte, perm uint32) *util.HttpError {
+	return WriteFileAtomicFromReader(path, bytes.NewReader(data), 0, perm)
+}
+
+func WriteFileAtomicFromReader(path string, src io.Reader, maxBytes int64, perm uint32) *util.HttpError {
 	if err := DoCreateFolder(filepath.Dir(path)); err != nil {
 		return err
 	}
@@ -109,16 +114,20 @@ func WriteFileAtomic(path string, data []byte, perm uint32) *util.HttpError {
 		return util.UserHttpError("Could not create temporary file")
 	}
 
-	writeErr := error(nil)
-	if written, err := tmpFile.Write(data); err != nil {
-		writeErr = err
-	} else if written != len(data) {
-		writeErr = io.ErrShortWrite
+	reader := src
+	if maxBytes > 0 {
+		reader = io.LimitReader(src, maxBytes+1)
 	}
-	if writeErr == nil {
+	written, writeErr := io.Copy(tmpFile, reader)
+	tooLarge := maxBytes > 0 && written > maxBytes
+	if writeErr == nil && !tooLarge {
 		writeErr = tmpFile.Sync()
 	}
 	closeErr := tmpFile.Close()
+	if tooLarge {
+		deleteTemporaryFile(tmpPath)
+		return util.UserHttpError("File is too large")
+	}
 	if writeErr != nil || closeErr != nil {
 		deleteTemporaryFile(tmpPath)
 		return util.UserHttpError("Could not write file")
