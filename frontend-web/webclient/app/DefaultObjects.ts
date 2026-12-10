@@ -1,14 +1,12 @@
 import {DashboardStateProps} from "@/Dashboard";
 import * as ProjectRedux from "@/Project/ReduxState";
 import {initTerminalState, TerminalState} from "@/Terminal/State";
-import {PopInArgs} from "./ui-components/PopIn";
 import {SidebarStateProps} from "./Applications/Redux/Reducer";
 import {getUserThemePreference} from "./UtilityFunctions";
 import {defaultAvatar} from "./AvataaarLib";
 import {HookStore} from "./Utilities/ReduxHooks";
 import {BrandingResponse} from "./UCloud/BrandingApi";
 import {initBranding} from "./Applications/Branding/AutomaticBranding";
-import {SidebarTabId} from "./ui-components/SidebarComponents";
 
 /**
  * Global state created via useGlobal() similar to ReduxObject
@@ -18,7 +16,6 @@ export interface LegacyReduxObject {
     project: ProjectRedux.State;
     terminal: TerminalState;
     branding: BrandingResponse
-    popinChild: PopInArgs;
     sidebar: SidebarStateProps;
 }
 
@@ -39,7 +36,6 @@ export function initObject(): ReduxObject {
         project: ProjectRedux.initialState,
         terminal: initTerminalState(),
         branding: initBranding(),
-        popinChild: {el: undefined},
         sidebar: {favorites: [], theme: getThemeOrDefaultValue()}
     };
 }

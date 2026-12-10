@@ -3,8 +3,8 @@ import {findAvatarQuery, saveAvatarQuery} from "@/Utilities/AvatarUtilities";
 import {errorMessageOrDefault} from "@/UtilityFunctions";
 import {AvatarType} from "@/AvataaarLib";
 import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
-import { ExternalStoreBase } from "@/Utilities/ReduxUtilities";
-import { useSyncExternalStore } from "react";
+import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
+import {useSyncExternalStore} from "react";
 
 export async function saveAvatar(avatar: AvatarType): Promise<void> {
     try {

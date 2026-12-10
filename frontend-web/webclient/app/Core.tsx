@@ -81,7 +81,6 @@ import {OutgoingSharesBrowse} from "@/Files/SharesOutgoing";
 import {TerminalContainer} from "@/Terminal/Container";
 import {LOGIN_REDIRECT_KEY} from "@/Login/Login";
 import AppRoutes from "./Routes";
-import {RightPopIn} from "./ui-components/PopIn";
 import {injectStyleSimple} from "./Unstyled";
 import {SSHKeyBrowse} from "./Applications/SshKeys/SSHKeyBrowse";
 import {ApiTokenBrowse} from "./Applications/ApiTokens/ApiTokensBrowse";
@@ -118,7 +117,6 @@ const Core = (): React.ReactNode => {
             <Dialog />
             <Uploader />
             <NotificationPopups />
-            <RightPopIn />
             <div data-component="router-wrapper" className={RouteWrapperClass}>
                 <React.Suspense fallback={<MainContainer main={<div>Loading...</div>} />}>
                     <Routes>

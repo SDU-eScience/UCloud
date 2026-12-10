@@ -5,7 +5,6 @@ import {initObject} from "@/DefaultObjects";
 import * as ProjectRedux from "@/Project/ReduxState";
 import {terminalReducer} from "@/Terminal/State";
 import {hookStoreReducer} from "@/Utilities/ReduxHooks";
-import {popInReducer} from "@/ui-components/PopIn";
 import {sidebarReducer} from "@/Applications/Redux/Reducer";
 import {EnhancedStore, PayloadAction, ReducersMapObject, configureStore} from "@reduxjs/toolkit";
 import {noopCall} from "@/Authentication/DataHook";
@@ -34,19 +33,15 @@ function confStore(
     });
 }
 
-
-
 export const store = confStore(initObject(), {
     hookStore: hookStoreReducer,
     sidebar: sidebarReducer,
     terminal: terminalReducer,
     branding: brandingReducer,
     project: ProjectRedux.reducer,
-    popinChild: popInReducer,
 });
 
-export const refreshFunctionCache = new class {
-    private refresh: (() => void) | undefined = undefined;
+export class ExternalStoreBase {
     private subscribers: (() => void)[] = [];
 
     public subscribe(subscription: () => void) {
@@ -56,14 +51,18 @@ export const refreshFunctionCache = new class {
         }
     }
 
-    public getSnapshot(): () => void {
-        return this.refresh ?? noopCall;
-    }
-
     public emitChange(): void {
         for (const sub of this.subscribers) {
             sub();
         }
+    }
+}
+
+export const refreshFunctionCache = new class extends ExternalStoreBase {
+    private refresh: (() => void) | undefined = undefined;
+
+    public getSnapshot(): () => void {
+        return this.refresh ?? noopCall;
     }
 
     public setRefreshFunction(refreshFn: () => void): void {
@@ -83,21 +82,4 @@ export function useSetRefreshFunction(refreshFn: () => void): void {
 
 export function useRefresh(): () => void {
     return refreshFunctionCache.getSnapshot();
-}
-
-export class ExternalStoreBase {
-    private subscribers: (() => void)[] = [];
-
-    public subscribe(subscription: () => void) {
-        this.subscribers = [...this.subscribers, subscription];
-        return () => {
-            this.subscribers = this.subscribers.filter(s => s !== subscription);
-        }
-    }
-
-    public emitChange(): void {
-        for (const sub of this.subscribers) {
-            sub();
-        }
-    }
 }
