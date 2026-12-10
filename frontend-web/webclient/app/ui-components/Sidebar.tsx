@@ -31,7 +31,6 @@ import {VersionManager} from "@/VersionManager/VersionManager";
 import Notification from "@/Notifications";
 import AppRoutes from "@/Routes";
 import {APICallState, callAPI, useCloudAPI} from "@/Authentication/DataHook";
-import {findAvatar} from "@/UserSettings/Redux";
 import BackgroundTasks from "@/Services/BackgroundTasks/BackgroundTask";
 import ClickableDropdown from "./ClickableDropdown";
 import Divider from "./Divider";
@@ -80,6 +79,7 @@ import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
 import {setAppFavorites} from "@/Applications/Redux/Reducer";
 import {useInferenceThreads} from "@/Inference/ThreadStore";
+import { avatarStore, useUserAvatar } from "@/UserSettings/Redux";
 
 const SecondarySidebarClass = injectStyle("secondary-sidebar", k => `
     ${k} {
@@ -493,23 +493,19 @@ function sidebarCommand(title: string, description: string, url: string, icon: I
 
 export function Sidebar(): React.ReactNode {
     const sidebarEntries = sideBarMenuElements;
-    const {loggedIn, avatar} = useSidebarReduxProps();
+    const {loggedIn, avatar} = useSidebarProps();
 
     useBackendFeatures();
 
     const [selectedPage, setSelectedPage] = React.useState(SidebarTabId.NONE);
     const [hoveredPage, setHoveredPage] = React.useState(SidebarTabId.NONE);
 
-    const dispatch = useDispatch();
-
     const tab = useSelector((it: ReduxObject) => it.status.tab);
     const branding = useSelector((it: ReduxObject) => it.branding);
 
     React.useEffect(() => {
         if (Client.isLoggedIn) {
-            findAvatar().then(action => {
-                if (action !== null) dispatch(action);
-            });
+            avatarStore.fetchAvatar();
         }
     }, []);
 
@@ -1605,9 +1601,9 @@ function copyUserName(): void {
     copyToClipboard(Client.username);
 }
 
-function useSidebarReduxProps(): SidebarStateProps {
+function useSidebarProps(): SidebarStateProps {
+    const avatar = useUserAvatar();
     const loggedIn = Client.isLoggedIn;
-    const avatar = useSelector((it: ReduxObject) => it.avatar);
     return {
         loggedIn,
         avatar

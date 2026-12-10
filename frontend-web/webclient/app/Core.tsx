@@ -74,7 +74,6 @@ import {ErrorBoundary} from "@/ErrorBoundary/ErrorBoundary";
 import {MainContainer} from "@/ui-components/MainContainer";
 import {Client} from "@/Authentication/HttpClientInstance";
 import {Flex} from "@/ui-components";
-import {findAvatar} from "@/UserSettings/Redux";
 import {USER_LOGIN, UserActionType, store} from "@/Utilities/ReduxUtilities";
 import {removeExpiredFileUploads} from "@/UtilityFunctions";
 import {injectFonts} from "@/ui-components/GlobalStyle";
@@ -107,6 +106,7 @@ import {NotificationPopups} from "./Notifications/Popups";
 import {StacksRouter} from "@/Stacks";
 import ContainerRepositoryBrowse from "@/ContainerRepositories/Browse";
 import CliDownloads from "@/CLI/Downloads";
+import {avatarStore} from "./UserSettings/Redux";
 
 const NotFound = (): React.ReactNode => (<MainContainer main={<div><h1>Not found.</h1></div>} />);
 const JobsOnlyRouter = (): React.ReactNode => <JobsRouter />;
@@ -335,7 +335,7 @@ function LoginSuccess(): React.ReactNode {
     const dispatch = useDispatch();
     React.useEffect(() => {
         dispatchUserAction(dispatch, USER_LOGIN);
-        onLogin(dispatch);
+        onLogin();
     }, []);
 
     const path = sessionStorage.getItem(LOGIN_REDIRECT_KEY) ?? "/";
@@ -347,11 +347,10 @@ function dispatchUserAction(dispatch: Dispatch, type: UserActionType): void {
     dispatch({type});
 }
 
-async function onLogin(dispatch: Dispatch): Promise<void> {
+async function onLogin(): Promise<void> {
     resetBackendFeatures();
     fetchBackendFeatures();
-    const action = await findAvatar();
-    if (action !== null) dispatch(action);
+    await avatarStore.fetchAvatar();
 }
 
 Client.initializeStore(store);

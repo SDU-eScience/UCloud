@@ -4,7 +4,6 @@ import {combineReducers} from "redux";
 import {initObject} from "@/DefaultObjects";
 import {statusReducer} from "@/Navigation/Redux";
 import * as ProjectRedux from "@/Project/ReduxState";
-import {avatarReducer} from "@/UserSettings/Redux";
 import {terminalReducer} from "@/Terminal/State";
 import {hookStoreReducer} from "@/Utilities/ReduxHooks";
 import {popInReducer} from "@/ui-components/PopIn";
@@ -42,7 +41,6 @@ export const store = confStore(initObject(), {
     status: statusReducer,
     hookStore: hookStoreReducer,
     sidebar: sidebarReducer,
-    avatar: avatarReducer,
     terminal: terminalReducer,
     branding: brandingReducer,
     project: ProjectRedux.reducer,

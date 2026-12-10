@@ -22,7 +22,6 @@ export interface StatusReduxObject {
 export interface LegacyReduxObject {
     hookStore: HookStore;
     status: StatusReduxObject;
-    avatar: AvatarReduxObject;
     project: ProjectRedux.State;
     terminal: TerminalState;
     branding: BrandingResponse
@@ -53,7 +52,6 @@ export function initObject(): ReduxObject {
     return {
         hookStore: {},
         status: initStatus(),
-        avatar: initAvatar(),
         project: ProjectRedux.initialState,
         terminal: initTerminalState(),
         branding: initBranding(),

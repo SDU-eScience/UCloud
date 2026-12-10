@@ -3,8 +3,6 @@ import Spinner from "@/LoadingIcon/LoadingIcon";
 import {usePage} from "@/Navigation/Redux";
 import PromiseKeeper from "@/PromiseKeeper";
 import * as React from "react";
-import {useDispatch} from "react-redux";
-
 import {Box, Button, Flex, Label, Select} from "@/ui-components";
 import {findAvatarQuery} from "@/Utilities/AvatarUtilities";
 import {errorMessageOrDefault} from "@/UtilityFunctions";
@@ -22,8 +20,6 @@ function Modification(): React.ReactNode {
     const [loading, setLoading] = React.useState(true);
 
     usePage("Edit Avatar", SidebarTabId.NONE);
-
-    const dispatch = useDispatch();
 
     React.useEffect(() => {
         const promises = new PromiseKeeper();
@@ -49,7 +45,7 @@ function Modification(): React.ReactNode {
                     onClick={async () => {
                         SimpleAvatarComponentCache.deleteCachedAvatar(Client.username!);
                         avatarState.setAvatar(Client.username!, avatar);
-                        await saveAvatar(dispatch, avatar);
+                        await saveAvatar(avatar);
                     }}
                     mt="5px"
                     mb="5px"
@@ -161,8 +157,7 @@ function Modification(): React.ReactNode {
             const r = await promises.makeCancelable(Client.get<AvatarType>(findAvatarQuery, undefined)).promise;
             setAvatar(r.response);
         } catch (e: any) {
-            if (!e.isCanceled)
-                sendFailureNotification(errorMessageOrDefault(e, "An error occurred fetching current Avatar"));
+            if (!e.isCanceled) sendFailureNotification(errorMessageOrDefault(e, "An error occurred fetching current Avatar"));
         } finally {
             setLoading(false);
         }
