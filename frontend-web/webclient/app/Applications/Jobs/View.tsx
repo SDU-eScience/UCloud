@@ -48,7 +48,6 @@ import {LogOutput} from "@/UtilityComponents";
 import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import {useScrollToBottom} from "@/ui-components/ScrollToBottom";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {appendToXterm, useXTerm} from "./XTermLib";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
 import {WebSession} from "./Web";
@@ -58,6 +57,7 @@ import * as JobViz from "@/Applications/Jobs/JobViz"
 import {VirtualMachineStatus} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};

@@ -1,6 +1,5 @@
 import * as React from "react";
 import {useEffect, useId, useLayoutEffect, useRef, useState} from "react";
-import {useSelector} from "react-redux";
 import {editor} from "monaco-editor";
 import {initVimMode, VimMode} from "monaco-vim";
 import {Flex, Text} from "@/ui-components";
@@ -14,6 +13,7 @@ import {useMonaco} from "./Monaco";
 import {bindEditorSchema, EditorSchemaRegistration, EditorSchemaRegistry} from "./SchemaRegistry";
 import {SchemaReference} from "./SchemaReference";
 import {allowEditDialog, getEditorOptions, mapStoredBindings, MonacoEditorSettings, subscribeEditorSettings} from "./EditorSettings";
+import {sidebarStore} from "@/Applications/Redux/Reducer";
 
 export interface CodeEditorProps {
     documentId?: string;
@@ -87,7 +87,7 @@ function registerVimCommands() {
 
 export function CodeEditor(props: CodeEditorProps) {
     const monaco = useMonaco(true);
-    const theme = useSelector((state: ReduxObject) => state.sidebar.theme);
+    const theme = React.useSyncExternalStore(s => sidebarStore.subscribe(s), () => sidebarStore.theme);
     const instanceId = useId();
     const container = useRef<HTMLDivElement>(null);
     const commandBar = useRef<HTMLDivElement>(null);

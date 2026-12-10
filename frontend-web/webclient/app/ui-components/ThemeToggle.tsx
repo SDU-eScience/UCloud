@@ -4,16 +4,15 @@ import {isLightThemeStored} from "@/UtilityFunctions";
 import {toggleTheme} from "./theme";
 import Icon from "./Icon";
 import {injectStyle} from "@/Unstyled";
-import {toggleThemeRedux} from "@/Applications/Redux/Reducer";
+import {sidebarStore} from "@/Applications/Redux/Reducer";
 
 export function ThemeToggler(): React.ReactNode {
     const isLightTheme = isLightThemeStored();
-    const dispatch = useDispatch();
 
     function toggleActive(): void {
         setActive(!active);
         toggleTheme();
-        dispatch(toggleThemeRedux(active ? "dark" : "light"));
+        sidebarStore.toggleThemeRedux(active ? "dark" : "light");
     }
 
     const [active, setActive] = React.useState<boolean>(isLightTheme);

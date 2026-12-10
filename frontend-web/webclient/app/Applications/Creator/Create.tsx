@@ -17,7 +17,6 @@
 import * as React from "react";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {useLocation, useNavigate, useBeforeUnload} from "react-router-dom";
-import {useSelector} from "react-redux";
 import {Box, Button, Flex, Grid, Text} from "@/ui-components";
 import CodeSnippet from "@/ui-components/CodeSnippet";
 import Warning from "@/ui-components/Warning";
@@ -119,6 +118,7 @@ import JobCreate from "@/Applications/Jobs/Create";
 import AppRoutes from "@/Routes";
 import {UcxSpinner} from "@/UCX/UcxView";
 import {customApplicationsEnabled} from "@/Applications/AppStoreApi";
+import {useTheme} from "../Redux/Reducer";
 
 // Shell layout
 // -------------------------------------------------------------------------------------------------------------------
@@ -569,7 +569,7 @@ export const Create: React.FunctionComponent = () => {
         });
     }, [draft?.view, invocationTab, previewScript]);
 
-    const themeName = useSelector((red: ReduxObject) => red.sidebar.theme);
+    const themeName = useTheme();
     draftRef.current = draft;
     if (draft) draftRevisionRef.current = draft.revision;
 

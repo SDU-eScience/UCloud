@@ -3,9 +3,9 @@ import {PageV2} from "@/UCloud";
 import {FileMetadataAttached} from "@/UCloud/MetadataDocumentApi";
 import {errorMessageOrDefault} from "@/UtilityFunctions";
 import metadataApi from "@/UCloud/MetadataDocumentApi";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {UFile} from "@/UCloud/UFile";
 import FilesApi from "@/UCloud/FilesApi";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 export const sidebarFavoriteCache = new class extends ExternalStoreBase {
     private cache: PageV2<FileMetadataAttached> = {items: [], itemsPerPage: 100};

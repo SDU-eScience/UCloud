@@ -2,9 +2,9 @@ import * as UCloud from "@/UCloud";
 import {GetElementType, PropType, timestampUnixMs} from "@/UtilityFunctions";
 import FileApi = UCloud.file.orchestrator;
 import {useSyncExternalStore} from "react";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {PackagedFile} from "./HTML5FileSelector";
 import {reportBackgroundTaskChange} from "@/Services/BackgroundTasks/BackgroundTaskChanges";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 export type WriteConflictPolicy = NonNullable<PropType<FileApi.FilesCreateUploadRequestItem, "conflictPolicy">>;
 export type UploadProtocol = NonNullable<GetElementType<PropType<FileApi.FilesCreateUploadRequestItem, "supportedProtocols">>>;
@@ -143,7 +143,7 @@ export const uploadStore = new class extends ExternalStoreBase {
         /* Note(Jonas): Yes. */
         this.uploads = this.uploads.filter(u => !batch.some(b => b === u)); // Note(Jonas): iterates through uploads and omits the ones in the list in the arguments
         for (const upload of batch) this.observedStates.delete(upload);
-        // Note(Jonas): Find possible entries in paused uploads and remove it. 
+        // Note(Jonas): Find possible entries in paused uploads and remove it.
         setPausedFilesInFolder(entries => {
             let cpy = [...entries];
             for (const upload of batch) {

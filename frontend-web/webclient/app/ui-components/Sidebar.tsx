@@ -63,7 +63,6 @@ import {AvatarType} from "@/AvataaarLib";
 import {NewsPost} from "@/NewsPost";
 import {sidebarFavoriteCache} from "@/Files/FavoriteCache";
 import * as AppStore from "@/Applications/AppStoreApi";
-import {ApplicationSummaryWithFavorite} from "@/Applications/AppStoreApi";
 import {isAdminOrPI} from "@/Project";
 import {FileType} from "@/Files";
 import {onProjectUpdated, projectCache, projectTitle} from "@/Project/ProjectSwitcher";
@@ -77,10 +76,10 @@ import {AutomaticBranding} from "@/Applications/Branding/AutomaticBranding";
 import {BrandingResponse} from "@/UCloud/BrandingApi";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
-import {setAppFavorites} from "@/Applications/Redux/Reducer";
 import {useInferenceThreads} from "@/Inference/ThreadStore";
-import { avatarStore, useUserAvatar } from "@/UserSettings/Redux";
-import { statusStore } from "@/Navigation/Redux";
+import {avatarStore, useUserAvatar} from "@/UserSettings/Redux";
+import {statusStore} from "@/Navigation/Redux";
+import {sidebarStore, useSidebarAppFavorites} from "@/Applications/Redux/Reducer";
 
 const SecondarySidebarClass = injectStyle("secondary-sidebar", k => `
     ${k} {
@@ -1174,10 +1173,10 @@ function SecondarySidebar({
 
     React.useEffect(() => {
         if (favoriteApps.loading) return;
-        dispatch(setAppFavorites(favoriteApps.data.items));
+        sidebarStore.setAppFavorites(favoriteApps.data.items);
     }, [favoriteApps]);
 
-    const appFavorites = useSelector<ReduxObject, ApplicationSummaryWithFavorite[]>(it => it.sidebar.favorites) ?? [];
+    const appFavorites = useSidebarAppFavorites();
     const isLight = isLightThemeStored();
 
     useProvideCommands(staticProvider(appFavorites.map(fav => ({

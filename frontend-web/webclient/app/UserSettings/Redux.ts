@@ -1,10 +1,10 @@
 import {Client} from "@/Authentication/HttpClientInstance";
 import {findAvatarQuery, saveAvatarQuery} from "@/Utilities/AvatarUtilities";
 import {errorMessageOrDefault} from "@/UtilityFunctions";
-import {AvatarType} from "@/AvataaarLib";
+import {AvatarType, defaultAvatar} from "@/AvataaarLib";
 import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {useSyncExternalStore} from "react";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 export async function saveAvatar(avatar: AvatarType): Promise<void> {
     try {
@@ -18,6 +18,10 @@ export async function saveAvatar(avatar: AvatarType): Promise<void> {
 
 export const avatarStore = new class extends ExternalStoreBase {
     private avatar: AvatarType;
+
+    reset() {
+        this.avatar = defaultAvatar;
+    }
 
     getAvatar() {
         return this.avatar;

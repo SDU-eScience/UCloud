@@ -7,7 +7,6 @@ import Flex from "@/ui-components/Flex";
 import {Upload, UploadState, uploadIsTerminal, uploadStore, useUploads} from "@/Files/Upload";
 import {injectStyle, injectStyleSimple, makeKeyframe} from "@/Unstyled";
 import {stopPropagation} from "@/UtilityFunctions";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {IconName} from "@/ui-components/Icon";
 import {TaskRow, UploadCallback, UploaderRow} from "@/Files/Uploader";
 import {addStandardDialog} from "@/UtilityComponents";
@@ -30,6 +29,7 @@ import AppRoutes from "@/Routes";
 import {reportBackgroundTaskChange, useBackgroundTaskChanges} from "@/Services/BackgroundTasks/BackgroundTaskChanges";
 import {useDispatch} from "react-redux";
 import {dispatchSetProjectAction} from "@/Project/ReduxState";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 const iconNames = Object.keys(icons) as IconName[];
 

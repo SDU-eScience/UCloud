@@ -1,8 +1,8 @@
 import * as React from "react";
 import {callAPI} from "@/Authentication/DataHook";
 import {ProviderBranding, providerBrandingApi, ProviderBrandingResponse} from "@/UCloud/ProviderBrandingApi";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import ProviderInfo from "@/Assets/provider_info.json";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 class ProviderBrandingStore extends ExternalStoreBase {
     private branding: ProviderBrandingResponse = {providers: {}};

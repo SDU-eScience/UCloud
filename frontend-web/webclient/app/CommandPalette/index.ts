@@ -1,9 +1,9 @@
 import {IconName} from "@/ui-components/Icon";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {useEffect, useSyncExternalStore} from "react";
 import {fuzzySearch} from "@/Utilities/CollectionUtilities";
 import {doNothing} from "@/UtilityFunctions";
 import {ThemeColor} from "@/ui-components/theme";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
 export interface CommandIconProviderSimple {
     type: "simple";

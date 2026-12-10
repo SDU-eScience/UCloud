@@ -1,44 +1,53 @@
 import {deepCopy} from "@/Utilities/CollectionUtilities";
 import {ApplicationSummaryWithFavorite} from "@/Applications/AppStoreApi";
-
+import * as React from "react";
 import {Application} from "@/Applications/AppStoreApi";
-import {createSlice, PayloadAction} from "@reduxjs/toolkit";
+import {getUserThemePreference} from "@/UtilityFunctions";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 
-export interface SidebarStateProps {
-    favorites: ApplicationSummaryWithFavorite[];
-    theme: "light" | "dark";
-}
+export const sidebarStore = new class extends ExternalStoreBase {
+    favorites: ApplicationSummaryWithFavorite[] = [];
+    theme: "light" | "dark" = getThemeOrDefaultValue();
 
-function initialState(): SidebarStateProps {
-    return {
-        favorites: [],
-        theme: "light"
+    reset() {
+        this.favorites = [];
+        this.theme = getThemeOrDefaultValue();
     }
-}
 
-const sidebarSlice = createSlice({
-    name: "sidebar",
-    initialState: initialState(),
-    reducers: {
-        setAppFavorites(state, action: PayloadAction<Application[]>) {
-            state.favorites = action.payload;
-        },
-        toggleAppFavorite(state, action: PayloadAction<{app: Application, favorite: boolean}>) {
-            const copy = deepCopy(state);
-            const {app: metadata} = action.payload;
-            if (action.payload.favorite) {
-                copy.favorites.push(metadata);
-                copy.favorites.sort((a, b) => a.metadata.name.localeCompare(b.metadata.name));
-            } else {
-                copy.favorites = state.favorites.filter(it => it.metadata.name !== metadata.metadata.name || it.metadata.version !== metadata.metadata.version);
-            }
-            state.favorites = copy.favorites;
-        },
-        toggleThemeRedux(state, action: PayloadAction<"light" | "dark">) {
-            state.theme = action.payload;
+    setAppFavorites(favorites: Application[]) {
+        this.favorites = favorites;
+        this.emitChange();
+    }
+
+    toggleAppFavorite(app: Application, favorite: boolean) {
+        const copy = deepCopy({favorites: this.favorites});
+        if (favorite) {
+            copy.favorites.push(app);
+            copy.favorites.sort((a, b) => a.metadata.name.localeCompare(b.metadata.name));
+        } else {
+            copy.favorites = this.favorites.filter(it => it.metadata.name !== app.metadata.name || it.metadata.version !== app.metadata.version);
         }
+        this.favorites = copy.favorites;
+        this.emitChange();
     }
-});
 
-export const {setAppFavorites, toggleAppFavorite, toggleThemeRedux} = sidebarSlice.actions;
-export const sidebarReducer = sidebarSlice.reducer;
+    toggleThemeRedux(theme: "light" | "dark") {
+        this.theme = theme;
+        this.emitChange();
+    }
+}
+
+export function useTheme(): "light" | "dark" {
+    const theme = React.useSyncExternalStore(s => sidebarStore.subscribe(s), () => sidebarStore.theme);
+    return theme;
+}
+
+export function useSidebarAppFavorites(): ApplicationSummaryWithFavorite[] {
+    const favorites = React.useSyncExternalStore(s => sidebarStore.subscribe(s), () => sidebarStore.favorites);
+    return favorites;
+}
+
+
+function getThemeOrDefaultValue(): "light" | "dark" {
+    return (window.localStorage.getItem("theme") ?? getUserThemePreference()) as "light" | "dark"
+}

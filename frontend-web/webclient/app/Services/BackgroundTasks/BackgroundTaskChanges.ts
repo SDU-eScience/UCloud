@@ -1,5 +1,5 @@
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
 import * as React from "react";
-import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 
 export interface BackgroundTaskChange {
     sequence: number;
