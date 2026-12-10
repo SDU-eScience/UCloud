@@ -2018,11 +2018,11 @@ function FileDropZone({ children }: React.PropsWithChildren): React.ReactNode {
 const ScrollerHighlight = injectStyle("color-list", k => `
     ${k} div[data-scroller-wrapper] {
         background-color: var(--primaryLight);
-        border: 4px solid var(--primaryMain);
+        border: 2px solid var(--primaryMain);
         border-radius: 8px;
         filter: opacity(80%);
-        margin-top: -4px;
-        margin-left: -4px;
+        margin-top: -2px;
+        margin-left: -2px;
     }
 
     ${k} .selector-content div[data-scroller-wrapper] {
