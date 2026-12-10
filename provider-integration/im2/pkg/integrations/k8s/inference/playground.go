@@ -56,6 +56,8 @@ type InferencePlaygroundApp struct {
 
 	Models               []InferenceModel
 	Threads              []playgroundChatThread
+	ThreadOrder          []string
+	ThreadLookup         map[string]int
 	Workbenches          []playgroundWorkbench
 	Subagents            map[string]*playgroundChatThread
 	SubagentsByParent    map[string][]string
@@ -67,6 +69,8 @@ type InferencePlaygroundApp struct {
 	ImageGenerationModel string
 	ImageEditModel       string
 	TranscriptionModel   string
+
+	threadIndex *playgroundThreadIndexStore
 }
 
 type playgroundInternetPermission struct {
@@ -168,6 +172,7 @@ type playgroundChatThread struct {
 	StartedAt       int64
 	FinishedAt      int64
 	Dirty           bool
+	Loaded          bool
 	StoragePath     string
 }
 
@@ -248,14 +253,29 @@ func (app *InferencePlaygroundApp) loadModels() {
 }
 
 func (app *InferencePlaygroundApp) loadThreads() {
-	loaded := inferencePlaygroundThreadsLoad(app.Owner.CreatedBy, app.Owner.Project)
-	for i := range loaded {
-		if loaded[i].RunState == playgroundRunStateRunning || loaded[i].RunState == playgroundRunStateAwaitingApproval {
-			loaded[i].RunState = playgroundRunStateInterrupted
-			loaded[i].PendingApproval = playgroundPendingApproval{}
+	store, err := playgroundThreadIndexStoreFor(app.Owner.CreatedBy, app.Owner.Project)
+	if err != nil {
+		app.Threads = nil
+		app.ThreadOrder = nil
+		app.ThreadLookup = nil
+		return
+	}
+	app.threadIndex = store
+	entries := store.Entries(app.Owner.CreatedBy, app.Owner.Project)
+	loaded := make([]playgroundChatThread, 0, len(entries))
+	for _, entry := range entries {
+		thread := entry.thread()
+		if path, ok := playgroundThreadIndexResolvePath(store.root, entry.StoragePath, entry.Id); ok {
+			thread.StoragePath = path
 		}
+		if thread.RunState == playgroundRunStateRunning || thread.RunState == playgroundRunStateAwaitingApproval {
+			thread.RunState = playgroundRunStateInterrupted
+			thread.PendingApproval = playgroundPendingApproval{}
+		}
+		loaded = append(loaded, thread)
 	}
 	app.Threads = loaded
+	app.rebuildThreadLookupLocked()
 }
 
 func (app *InferencePlaygroundApp) modelByName(name string) (InferenceModel, bool) {
@@ -317,35 +337,47 @@ func (app *InferencePlaygroundApp) flushDirtyThreads() {
 	app.mu.Lock()
 	var dirty []playgroundChatThread
 	for i := range app.Threads {
-		if app.Threads[i].Dirty && len(app.Threads[i].Messages) > 0 {
-			snapshot := app.Threads[i]
+		if !app.Threads[i].Dirty {
+			continue
+		}
+		snapshot := app.Threads[i]
+		if len(snapshot.Messages) > 0 {
 			snapshot.Messages = slices.Clone(snapshot.Messages)
 			for j := range snapshot.Messages {
 				snapshot.Messages[j].Parts = slices.Clone(snapshot.Messages[j].Parts)
 			}
-			dirty = append(dirty, snapshot)
 		}
+		dirty = append(dirty, snapshot)
 	}
 	deleted := append([]string(nil), app.DeletedThreadPaths...)
 	app.DeletedThreadPaths = nil
 	owner := app.Owner
+	store := app.threadIndex
 	app.mu.Unlock()
 
 	if len(dirty) == 0 && len(deleted) == 0 {
 		return
 	}
-	writtenPaths, _ := inferencePlaygroundThreadsFlush(owner.CreatedBy, owner.Project, dirty, deleted)
-	if len(writtenPaths) == 0 {
-		return
+
+	var writtenPaths map[string]string
+	if store != nil {
+		writtenPaths, _ = store.FlushThreads(owner.CreatedBy, owner.Project, dirty, deleted)
+	} else {
+		writtenPaths, _, _ = inferencePlaygroundThreadsFlush(owner.CreatedBy, owner.Project, dirty, deleted)
 	}
+
 	app.mu.Lock()
 	for _, snapshot := range dirty {
-		path, written := writtenPaths[snapshot.Id]
-		if !written {
-			continue
-		}
 		if thread, ok := app.threadByIdLocked(snapshot.Id); ok {
-			thread.StoragePath = path
+			written := false
+			if path, pathWritten := writtenPaths[snapshot.Id]; pathWritten {
+				thread.StoragePath = path
+				written = true
+			}
+			if len(snapshot.Messages) > 0 && !written {
+				app.signalFlush()
+				continue
+			}
 			if thread.Revision == snapshot.Revision && thread.ModelContext == snapshot.ModelContext {
 				thread.Dirty = false
 			} else {
@@ -374,11 +406,18 @@ func (app *InferencePlaygroundApp) createThreadLocked(workbenchId string) string
 		WorkbenchId:    strings.TrimSpace(workbenchId),
 		MachineOptions: playgroundAvailableMachineOptions(),
 		RunState:       playgroundRunStateIdle,
+		Loaded:         true,
 	}
 	if thread.WorkbenchId != "" {
 		app.applyWorkbenchToThreadLocked(&thread)
 	}
-	app.Threads = append([]playgroundChatThread{thread}, app.Threads...)
+	app.Threads = append(app.Threads, thread)
+	if app.ThreadLookup == nil {
+		app.rebuildThreadLookupLocked()
+	} else {
+		app.ThreadLookup[thread.Id] = len(app.Threads) - 1
+	}
+	app.threadOrderInsertLocked(thread.Id)
 	app.hubBroadcastThreadSummaryLocked(id)
 	return id
 }
@@ -396,6 +435,7 @@ func (app *InferencePlaygroundApp) renameThreadLocked(threadId string, title str
 	thread.Revision++
 	thread.UpdatedAt = time.Now().UnixMilli()
 	thread.Dirty = true
+	app.threadOrderInsertLocked(threadId)
 	app.hubBroadcastThreadSummaryLocked(threadId)
 	app.signalFlush()
 }
@@ -412,7 +452,7 @@ func (app *InferencePlaygroundApp) deleteThreadLocked(threadId string) {
 		return
 	}
 	thread := app.Threads[idx]
-	app.Threads = append(app.Threads[:idx], app.Threads[idx+1:]...)
+	app.removeThreadAtLocked(idx)
 	if cancel, ok := app.chatCancels[threadId]; ok {
 		cancel()
 		delete(app.chatCancels, threadId)
@@ -587,6 +627,7 @@ func (app *InferencePlaygroundApp) sendMessageLocked(
 	thread.UpdatedAt = now
 	thread.RunState = playgroundRunStateRunning
 	thread.Dirty = true
+	app.threadOrderInsertLocked(threadId)
 	app.hubBroadcastMessageAppendLocked(threadId, thread.Revision, startIdx, []playgroundChatMessage{userMsg, assistantMsg})
 	app.startThreadTurnLocked(threadId, startIdx+1, modelId, reasoningEffort, prompt, attachments)
 }
@@ -633,6 +674,7 @@ func (app *InferencePlaygroundApp) regenerateThreadLocked(threadId string, model
 	thread.UpdatedAt = now
 	thread.RunState = playgroundRunStateRunning
 	thread.Dirty = true
+	app.threadOrderInsertLocked(threadId)
 	app.hubBroadcastMessageAppendLocked(threadId, thread.Revision, messageIndex, []playgroundChatMessage{assistantMsg})
 
 	prompt := ""
@@ -975,6 +1017,7 @@ func (app *InferencePlaygroundApp) finishThreadAssistant(
 	thread.Revision++
 	thread.UpdatedAt = time.Now().UnixMilli()
 	thread.Dirty = true
+	app.threadOrderInsertLocked(threadId)
 	app.hubBroadcastMessageFinishLocked(threadId, thread.Revision, assistantIdx, *msg)
 }
 

@@ -106,6 +106,8 @@ type ChatMessageViewModel = {
 };
 
 const PLAYGROUND_SCROLL_BOTTOM_THRESHOLD = 16;
+const PLAYGROUND_MESSAGE_WINDOW_INITIAL = 6;
+const PLAYGROUND_MESSAGE_WINDOW_STEP = 12;
 const EMPTY_COMPACTIONS: PlaygroundCompactionRecord[] = [];
 const EMPTY_MESSAGES: PlaygroundChatMessage[] = [];
 
@@ -258,9 +260,16 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         flex: none;
         transition: background-color 120ms ease, border-color 120ms ease;
     }
-    ${k} .playground-subagent-btn:hover { background: var(--playground-hover); border-color: var(--playground-border-hover); }
-    ${k} .playground-subagent-btn[data-danger="true"] { color: var(--errorMain); }
-    ${k} .playground-subagent-btn[data-danger="true"]:hover { border-color: var(--errorMain); }
+    ${k} .playground-subagent-btn:hover {
+        background: var(--playground-hover);
+        border-color: var(--playground-border-hover);
+    }
+    ${k} .playground-subagent-btn[data-danger="true"] {
+        color: var(--errorMain);
+    }
+    ${k} .playground-subagent-btn[data-danger="true"]:hover {
+        border-color: var(--errorMain);
+    }
     ${k} .playground-subagent-composer-notice {
         width: 100%;
         padding: 14px 16px;
@@ -283,7 +292,9 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         flex-direction: column;
         outline: none;
     }
-    ${k} .playground-conversation-pane[data-pane-active="true"] .playground-conversation-header-inner { border-bottom-color: var(--primaryMain); }
+    ${k} .playground-conversation-pane[data-pane-active="true"] .playground-conversation-header-inner {
+        border-bottom-color: var(--primaryMain);
+    }
     ${k} .playground-conversation-scroll {
         flex: 1;
         min-height: 0;
@@ -299,11 +310,22 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         border: 1px solid var(--playground-border, var(--borderColor));
         transition: border-color 120ms ease, box-shadow 120ms ease;
     }
-    ${k} .playground-sidebar { outline: none; transition: border-color 120ms ease; }
+    ${k} .playground-sidebar {
+        outline: none;
+        transition: border-color 120ms ease;
+    }
     ${k} .playground-composer-card[data-pane-active="true"],
     ${k} .playground-subagent-composer-notice[data-pane-active="true"],
-    ${k} .playground-sidebar[data-pane-active="true"] { border-color: var(--primaryMain); }
-    ${k} .playground-zone-corner-hint { position: absolute; top: 6px; right: 8px; z-index: 6; pointer-events: none; }
+    ${k} .playground-sidebar[data-pane-active="true"] {
+        border-color: var(--primaryMain);
+    }
+    ${k} .playground-zone-corner-hint {
+        position: absolute;
+        top: 6px;
+        right: 8px;
+        z-index: 6;
+        pointer-events: none;
+    }
     ${k} .playground-escape-stop-pill {
         font-size: 11px;
         font-weight: 600;
@@ -314,8 +336,17 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         white-space: nowrap;
         flex: none;
     }
-    ${k} .playground-conversation-column { width: 100%; max-width: 920px; margin: 0 auto; box-sizing: border-box; }
-    ${k} .playground-conversation-scroll > .playground-conversation-column { flex: 1 0 auto; display: flex; flex-direction: column; }
+    ${k} .playground-conversation-column {
+        width: 100%;
+        max-width: 920px;
+        margin: 0 auto;
+        box-sizing: border-box;
+    }
+    ${k} .playground-conversation-scroll > .playground-conversation-column {
+        flex: 1 0 auto;
+        display: flex;
+        flex-direction: column;
+    }
     ${k} .playground-empty-state {
         flex: 1;
         display: flex;
@@ -330,127 +361,442 @@ const PlaygroundWorkspaceClass = injectStyle("inference-playground-workspace", k
         padding: 24px;
         box-sizing: border-box;
     }
-    ${k} .playground-empty-state h3 { margin: 0; color: var(--textPrimary); font-size: 16px; }
-    ${k} .playground-empty-state p { margin: 0; max-width: 420px; font-size: 13px; line-height: 1.5; }
-    ${k} .playground-composer-outer { flex-shrink: 0; width: 100%; padding: 0 24px 10px 24px; box-sizing: border-box; }
-    ${k} .playground-sidebar .vsidebar-header { height: 43px; padding: 5px 8px; box-sizing: border-box; }
-    ${k} .playground-sidebar .vsidebar-scroll { padding: 12px 10px; }
-    ${k} .playground-sidebar .vsidebar-footer { padding: 10px 14px; }
-    ${k} .playground-sidebar-header-row { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
-    ${k} .playground-sidebar-header-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+    ${k} .playground-empty-state h3 {
+        margin: 0;
+        color: var(--textPrimary);
+        font-size: 16px;
+    }
+    ${k} .playground-empty-state p {
+        margin: 0;
+        max-width: 420px;
+        font-size: 13px;
+        line-height: 1.5;
+    }
+    ${k} .playground-composer-outer {
+        flex-shrink: 0;
+        width: 100%;
+        padding: 0 24px 10px 24px;
+        box-sizing: border-box;
+    }
+    ${k} .playground-sidebar .vsidebar-header {
+        height: 43px;
+        padding: 5px 8px;
+        box-sizing: border-box;
+    }
+    ${k} .playground-sidebar .vsidebar-scroll {
+        padding: 12px 10px;
+    }
+    ${k} .playground-sidebar .vsidebar-footer {
+        padding: 10px 14px;
+    }
+    ${k} .playground-sidebar-header-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1;
+        min-width: 0;
+    }
+    ${k} .playground-sidebar-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex: none;
+    }
     ${k} .playground-sidebar-header-btn {
-        width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent;
-        color: var(--textSecondary); display: inline-flex; align-items: center; justify-content: center;
-        cursor: pointer; flex: none; transition: background-color 120ms ease, color 120ms ease;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textSecondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: none;
+        transition: background-color 120ms ease, color 120ms ease;
     }
-    ${k} .playground-sidebar-header-btn:hover:not(:disabled) { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
-    ${k} .playground-sidebar-header-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    ${k} .playground-sidebar-footer-inner { position: relative; width: 100%; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; }
+    ${k} .playground-sidebar-header-btn:hover:not(:disabled) {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+    ${k} .playground-sidebar-header-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+    ${k} .playground-sidebar-footer-inner {
+        position: relative;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        box-sizing: border-box;
+    }
     ${k} .playground-context-window {
-        color: var(--textSecondary); font-size: 12px; width: calc(100% + 12px); padding: 4px 6px; margin: -4px -6px;
-        box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        color: var(--textSecondary);
+        font-size: 12px;
+        width: calc(100% + 12px);
+        padding: 4px 6px;
+        margin: -4px -6px;
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
     }
-    ${k} .playground-tasks-anchor { position: relative; width: 100%; }
+    ${k} .playground-tasks-anchor {
+        position: relative;
+        width: 100%;
+    }
     ${k} .playground-tasks-trigger {
-        width: calc(100% + 12px); padding: 4px 6px; margin: -4px -6px; border: 0; border-radius: 6px; background: transparent;
-        color: var(--textSecondary); display: flex; align-items: center; gap: 8px; text-align: left; font: inherit;
-        font-size: 12px; cursor: pointer; box-sizing: border-box; transition: background-color 120ms ease;
+        width: calc(100% + 12px);
+        padding: 4px 6px;
+        margin: -4px -6px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textSecondary);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        text-align: left;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        box-sizing: border-box;
+        transition: background-color 120ms ease;
     }
-    ${k} .playground-tasks-trigger:hover, ${k} .playground-tasks-trigger[data-open="true"] { background: var(--ws-hover, var(--rowHover)); }
-    ${k} .playground-tasks-trigger-head { display: flex; align-items: center; gap: 6px; font-weight: bold; flex: none; }
-    ${k} .playground-tasks-trigger-counts { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1; min-width: 0; }
+    ${k} .playground-tasks-trigger:hover,
+    ${k} .playground-tasks-trigger[data-open="true"] {
+        background: var(--ws-hover, var(--rowHover));
+    }
+    ${k} .playground-tasks-trigger-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: bold;
+        flex: none;
+    }
+    ${k} .playground-tasks-trigger-counts {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        flex: 1;
+        min-width: 0;
+    }
     ${k} .playground-tasks-popover {
-        position: absolute; bottom: calc(100% + 10px); right: 0; width: min(340px, calc(100vw - 24px));
-        max-height: min(420px, 60vh); display: flex; flex-direction: column; border-radius: 10px;
-        border: 1px solid var(--playground-border); background: var(--playground-panel);
-        box-shadow: var(--defaultShadow); z-index: 40; overflow: hidden; outline: none;
+        position: absolute;
+        bottom: calc(100% + 10px);
+        right: 0;
+        width: min(340px, calc(100vw - 24px));
+        max-height: min(420px, 60vh);
+        display: flex;
+        flex-direction: column;
+        border-radius: 10px;
+        border: 1px solid var(--playground-border);
+        background: var(--playground-panel);
+        box-shadow: var(--defaultShadow);
+        z-index: 40;
+        overflow: hidden;
+        outline: none;
     }
     ${k} .playground-tasks-popover-header {
-        display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
-        border-bottom: 1px solid var(--playground-border); font-size: 12px; font-weight: 600; color: var(--textPrimary);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--playground-border);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--textPrimary);
     }
-    ${k} .playground-tasks-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+    ${k} .playground-tasks-list {
+        overflow-y: auto;
+        padding: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
     ${k} .playground-task-section-head {
-        padding: 6px 10px 2px; font-size: 11px; font-weight: 600; color: var(--textSecondary);
-        border-top: 1px solid var(--playground-border, var(--borderColor)); margin-top: 4px;
+        padding: 6px 10px 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--textSecondary);
+        border-top: 1px solid var(--playground-border, var(--borderColor));
+        margin-top: 4px;
     }
-    ${k} .playground-task-item { border-radius: 7px; border: 1px solid transparent; background: transparent; transition: background-color 120ms ease, border-color 120ms ease; }
-    ${k} .playground-task-item:hover, ${k} .playground-task-item[data-cursor="true"] { background: var(--ws-hover, var(--rowHover)); }
-    ${k} .playground-task-item[data-active="true"] { background: var(--ws-active, var(--rowActive)); border-color: var(--playground-border); }
-    ${k} .playground-task-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; }
+    ${k} .playground-task-item {
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    ${k} .playground-task-item:hover,
+    ${k} .playground-task-item[data-cursor="true"] {
+        background: var(--ws-hover, var(--rowHover));
+    }
+    ${k} .playground-task-item[data-active="true"] {
+        background: var(--ws-active, var(--rowActive));
+        border-color: var(--playground-border);
+    }
+    ${k} .playground-task-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 8px;
+    }
     ${k} .playground-task-main {
-        flex: 1; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit;
-        text-align: left; cursor: pointer; display: flex; align-items: center; gap: 8px; font: inherit;
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        padding: 0;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font: inherit;
     }
-    ${k} .playground-task-icon { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--textSecondary); flex-shrink: 0; }
-    ${k} .playground-task-title { font-size: 12px; font-weight: 500; color: var(--textPrimary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    ${k} .playground-task-subtitle { font-size: 11px; color: var(--textSecondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    ${k} .playground-task-icon[data-tone="warning"], ${k} .playground-task-subtitle[data-tone="warning"] { color: var(--warningMain); }
-    ${k} .playground-task-icon[data-tone="error"], ${k} .playground-task-subtitle[data-tone="error"] { color: var(--errorMain); }
+    ${k} .playground-task-icon {
+        width: 20px;
+        height: 20px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--textSecondary);
+        flex-shrink: 0;
+    }
+    ${k} .playground-task-title {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--textPrimary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    ${k} .playground-task-subtitle {
+        font-size: 11px;
+        color: var(--textSecondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    ${k} .playground-task-icon[data-tone="warning"],
+    ${k} .playground-task-subtitle[data-tone="warning"] {
+        color: var(--warningMain);
+    }
+    ${k} .playground-task-icon[data-tone="error"],
+    ${k} .playground-task-subtitle[data-tone="error"] {
+        color: var(--errorMain);
+    }
     ${k} .playground-task-stop {
-        width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: transparent;
-        color: var(--textSecondary); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--textSecondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: none;
     }
-    ${k} .playground-task-stop:hover { background: var(--playground-hover); color: var(--errorMain); }
-    ${k} .playground-task-details { padding: 0 8px 8px 30px; font-size: 11px; color: var(--textSecondary); word-break: break-word; display: flex; flex-direction: column; gap: 2px; }
-    ${k} .threads-popover-toggle { display: none; }
+    ${k} .playground-task-stop:hover {
+        background: var(--playground-hover);
+        color: var(--errorMain);
+    }
+    ${k} .playground-task-details {
+        padding: 0 8px 8px 30px;
+        font-size: 11px;
+        color: var(--textSecondary);
+        word-break: break-word;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+    ${k} .threads-popover-toggle {
+        display: none;
+    }
 
     @media (max-width: 900px) {
-        ${k} { --popOverWidth: min(360px, 100vw - var(--sidebarWidth, 0px) - 42px); }
-        ${k} .playground-conversation-header { padding: 1px 12px 0 12px; }
-        ${k} .playground-conversation-scroll { padding: 12px; }
-        ${k} .playground-composer-outer { padding: 0 12px 8px 12px; }
+        ${k} {
+            --popOverWidth: min(360px, 100vw - var(--sidebarWidth, 0px) - 42px);
+        }
+        ${k} .playground-conversation-header {
+            padding: 1px 12px 0 12px;
+        }
+        ${k} .playground-conversation-scroll {
+            padding: 12px;
+        }
+        ${k} .playground-composer-outer {
+            padding: 0 12px 8px 12px;
+        }
         ${k} .threads-popover-toggle {
-            position: fixed; top: 20vh; display: block; right: -1px; width: 42px; cursor: pointer; height: 42px;
-            border-top-left-radius: 12px; border-bottom-left-radius: 12px; background: var(--playground-panel);
-            border: 1px solid var(--playground-border); padding-left: 8px; padding-top: 6px; z-index: 30;
-            transition: right 0.25s cubic-bezier(0.5,1,0.5,1);
+            position: fixed;
+            top: 20vh;
+            display: block;
+            right: -1px;
+            width: 42px;
+            cursor: pointer;
+            height: 42px;
+            border-top-left-radius: 12px;
+            border-bottom-left-radius: 12px;
+            background: var(--playground-panel);
+            border: 1px solid var(--playground-border);
+            padding-left: 8px;
+            padding-top: 6px;
+            z-index: 30;
+            transition: right 0.25s cubic-bezier(0.5, 1, 0.5, 1);
         }
-        ${k} .threads-popover-toggle[data-open="true"] { right: calc(var(--popOverWidth) - 1px); border-right: 0; }
+        ${k} .threads-popover-toggle[data-open="true"] {
+            right: calc(var(--popOverWidth) - 1px);
+            border-right: 0;
+        }
         ${k} .playground-sidebar {
-            position: fixed; top: 0; right: calc(0px - var(--popOverWidth)); width: var(--popOverWidth) !important;
-            height: 100%; z-index: 29; border-radius: 8px 0 0 8px; transition: right 0.25s cubic-bezier(0.5,1,0.5,1);
+            position: fixed;
+            top: 0;
+            right: calc(0px - var(--popOverWidth));
+            width: var(--popOverWidth) !important;
+            height: 100%;
+            z-index: 29;
+            border-radius: 8px 0 0 8px;
+            transition: right 0.25s cubic-bezier(0.5, 1, 0.5, 1);
         }
-        ${k} .playground-sidebar[data-open="true"] { right: 0; }
-        ${k} .playground-sidebar .vsidebar-resize-handle { display: none; }
+        ${k} .playground-sidebar[data-open="true"] {
+            right: 0;
+        }
+        ${k} .playground-sidebar .vsidebar-resize-handle {
+            display: none;
+        }
     }
     @media (max-width: 500px) {
-        ${k} { padding: 4px; }
-        ${k} .playground-main .${ComposerActionButtonHoverClass} > div { overflow-x: scroll; }
+        ${k} {
+            padding: 4px;
+        }
+        ${k} .playground-main .${ComposerActionButtonHoverClass} > div {
+            overflow-x: scroll;
+        }
     }
 `);
 
 const PlaygroundEmptyCustomizationClass = injectStyle("playground-empty-customization", k => `
-    ${k} { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    ${k} {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 10px;
+    }
     ${k} .empty-custom-chip {
-        display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
-        border: 1px solid var(--playground-border, var(--borderColor)); background: transparent; color: var(--textSecondary);
-        font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 11px;
+        border-radius: 999px;
+        border: 1px solid var(--playground-border, var(--borderColor));
+        background: transparent;
+        color: var(--textSecondary);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
         transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
     }
-    ${k} .empty-custom-chip:hover { background: var(--playground-hover, var(--dialogToolbar)); border-color: var(--playground-border-hover, var(--borderColorHover)); color: var(--textPrimary); }
+    ${k} .empty-custom-chip:hover {
+        background: var(--playground-hover, var(--dialogToolbar));
+        border-color: var(--playground-border-hover, var(--borderColorHover));
+        color: var(--textPrimary);
+    }
 `);
 
 const PlaygroundSlashMenuClass = injectStyle("playground-slash-menu", k => `
     ${k} {
-        position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30;
-        display: flex; flex-direction: column; gap: 2px; padding: 6px; max-height: 280px; overflow-y: auto;
-        border-radius: 10px; border: 1px solid var(--playground-border, var(--borderColor));
-        background: var(--playground-panel, var(--backgroundCard)); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: calc(100% + 8px);
+        z-index: 30;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 6px;
+        max-height: 280px;
+        overflow-y: auto;
+        border-radius: 10px;
+        border: 1px solid var(--playground-border, var(--borderColor));
+        background: var(--playground-panel, var(--backgroundCard));
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
     }
     ${k} .slash-menu-item {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
-        padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--textPrimary);
-        font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textPrimary);
+        font: inherit;
+        font-size: 12.5px;
+        text-align: left;
+        cursor: pointer;
     }
-    ${k} .slash-menu-item[data-manage="true"] { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--playground-border, var(--borderColor)); border-radius: 0 0 6px 6px; color: var(--textSecondary); }
-    ${k} .slash-menu-item[data-active="true"], ${k} .slash-menu-item:hover { background: var(--playground-hover, var(--dialogToolbar)); color: var(--textPrimary); }
-    ${k} .slash-menu-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
-    ${k} .slash-menu-left svg { flex: none; color: var(--textSecondary); }
-    ${k} .slash-menu-command { font-family: var(--monospace); font-weight: 600; flex: none; }
-    ${k} .slash-menu-item[data-manage="true"] .slash-menu-command { font-family: var(--sansSerif); font-weight: 500; }
-    ${k} .slash-menu-desc { color: var(--textSecondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-    ${k} .slash-menu-badge { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--textPrimary) 8%, transparent); color: var(--textSecondary); }
+    ${k} .slash-menu-item[data-manage="true"] {
+        margin-top: 4px;
+        padding-top: 8px;
+        border-top: 1px solid var(--playground-border, var(--borderColor));
+        border-radius: 0 0 6px 6px;
+        color: var(--textSecondary);
+    }
+    ${k} .slash-menu-item[data-active="true"],
+    ${k} .slash-menu-item:hover {
+        background: var(--playground-hover, var(--dialogToolbar));
+        color: var(--textPrimary);
+    }
+    ${k} .slash-menu-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+    }
+    ${k} .slash-menu-left svg {
+        flex: none;
+        color: var(--textSecondary);
+    }
+    ${k} .slash-menu-command {
+        font-family: var(--monospace);
+        font-weight: 600;
+        flex: none;
+    }
+    ${k} .slash-menu-item[data-manage="true"] .slash-menu-command {
+        font-family: var(--sansSerif);
+        font-weight: 500;
+    }
+    ${k} .slash-menu-desc {
+        color: var(--textSecondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+    }
+    ${k} .slash-menu-badge {
+        flex: none;
+        font-size: 11px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--textPrimary) 8%, transparent);
+        color: var(--textSecondary);
+    }
 `);
 
 function handleEscapeStop(
@@ -1156,7 +1502,12 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     const keyboard = usePlaygroundKeyboard();
     const activeThread = usePlaygroundSelector(s => s.activeThread);
     const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
-    const loading = usePlaygroundSelector(s => Boolean(s.activeThread?.loading) || (s.activeThreadId !== "" && s.loadingThreadIds.includes(s.activeThreadId)));
+    const currentDetail = activeThread && activeThread.id === currentThreadId ? activeThread : null;
+    const loading = usePlaygroundSelector(s =>
+        Boolean(s.activeThread?.loading)
+        || (s.activeThreadId !== "" && s.activeThread?.id !== s.activeThreadId)
+        || (s.activeThreadId !== "" && s.loadingThreadIds.includes(s.activeThreadId)),
+    );
     const catalog = usePlaygroundSelector(s => s.catalog);
     const currentModelId = usePlaygroundSelector(s => s.selectedModelId);
     const workbenches = usePlaygroundSelector(s => s.workbenches);
@@ -1165,19 +1516,23 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     const activeWorkbenchId = usePlaygroundSelector(selectActiveWorkbenchId);
     const workspace = usePlaygroundSelector(selectActiveWorkspace);
     const selectedThreadTitle = usePlaygroundSelector(s =>
-        s.activeThread?.title || s.threads.find(t => t.id === s.activeThreadId)?.title || "New thread",
+        s.activeThread && s.activeThread.id === s.activeThreadId
+            ? s.activeThread.title
+            : (s.threads.find(t => t.id === s.activeThreadId)?.title || s.activeThread?.title || "New thread"),
     );
-    const parentThreadId = activeThread?.parentThreadId ?? "";
+    const parentThreadId = currentDetail?.parentThreadId ?? "";
     const parentThreadTitle = usePlaygroundSelector(s =>
         parentThreadId ? (s.threads.find(t => t.id === parentThreadId)?.title || "Main thread") : "",
     );
 
-    const compacting = Boolean(activeThread?.compacting);
-    const compactionStatus = activeThread?.compactionStatus ?? "";
-    const compactions = activeThread?.compactions ?? EMPTY_COMPACTIONS;
-    const rawMessages = activeThread?.messages ?? EMPTY_MESSAGES;
+    const compacting = Boolean(currentDetail?.compacting);
+    const compactionStatus = currentDetail?.compactionStatus ?? "";
+    const deferredActiveThread = React.useDeferredValue(activeThread);
+    const deferredCurrentThreadId = React.useDeferredValue(currentThreadId);
+    const compactions = deferredActiveThread?.compactions ?? EMPTY_COMPACTIONS;
+    const rawMessages = deferredActiveThread?.messages ?? EMPTY_MESSAGES;
     const modelOptions = React.useMemo(() => textGenerationModelOptions(catalog), [catalog]);
-    const messages = React.useMemo(() => buildChatMessageViewModels(rawMessages, currentThreadId), [rawMessages, currentThreadId]);
+    const messages = React.useMemo(() => buildChatMessageViewModels(rawMessages, deferredCurrentThreadId), [rawMessages, deferredCurrentThreadId]);
 
     const [activeImageKey, setActiveImageKey] = React.useState<string | null>(null);
     const {threadImages, threadImagesByPath} = React.useMemo(() => {
@@ -1200,14 +1555,41 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
     const openImage = React.useCallback((part: PlaygroundMessagePart) => setActiveImageKey(playgroundImageKey(part)), []);
     React.useEffect(() => { setActiveImageKey(null); }, [currentThreadId]);
 
-    const permission = activeThread?.internetPermission ?? null;
-    const pendingApproval = activeThread?.pendingApproval ?? null;
+    const permission = currentDetail?.internetPermission ?? null;
+    const pendingApproval = currentDetail?.pendingApproval ?? null;
     const latestMessage = messages[messages.length - 1];
     const latestMessageScrollKey = latestMessage ? chatMessageScrollKey(latestMessage) : "";
     const containerRef = React.useRef<HTMLDivElement | null>(null);
     const contentRef = React.useRef<HTMLDivElement | null>(null);
     const pinnedToBottomRef = React.useRef(true);
     const previousScrollHeightRef = React.useRef(0);
+    const [messageWindowState, setMessageWindowState] = React.useState({threadId: deferredCurrentThreadId, size: PLAYGROUND_MESSAGE_WINDOW_INITIAL});
+    const pendingScrollAdjustRef = React.useRef(0);
+    const messageWindow = messageWindowState.threadId === deferredCurrentThreadId
+        ? messageWindowState.size
+        : PLAYGROUND_MESSAGE_WINDOW_INITIAL;
+    React.useEffect(() => {
+        if (messageWindowState.threadId === deferredCurrentThreadId) return;
+        setMessageWindowState({threadId: deferredCurrentThreadId, size: PLAYGROUND_MESSAGE_WINDOW_INITIAL});
+        pendingScrollAdjustRef.current = 0;
+    }, [deferredCurrentThreadId, messageWindowState.threadId]);
+    const visibleStart = Math.max(0, messages.length - messageWindow);
+    const visibleMessages = visibleStart > 0 ? messages.slice(visibleStart) : messages;
+    React.useLayoutEffect(() => {
+        if (pendingScrollAdjustRef.current === 0) return;
+        const el = containerRef.current;
+        if (el) el.scrollTop += el.scrollHeight - pendingScrollAdjustRef.current;
+        pendingScrollAdjustRef.current = 0;
+    }, [messageWindow]);
+    const showEarlierMessages = () => {
+        pendingScrollAdjustRef.current = containerRef.current?.scrollHeight ?? 0;
+        React.startTransition(() => {
+            setMessageWindowState({
+                threadId: deferredCurrentThreadId,
+                size: messageWindow + PLAYGROUND_MESSAGE_WINDOW_STEP,
+            });
+        });
+    };
     const previousThreadIdRef = React.useRef<string | null>(null);
 
     React.useLayoutEffect(() => {
@@ -1235,7 +1617,7 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
 
     const activeWorkbench = activeWorkbenchId ? workbenches.find(wb => wb.id === activeWorkbenchId) : undefined;
     const isSubagent = parentThreadId !== "";
-    const subagentStatus = activeThread?.subagentStatus || (loading ? "running" : "completed");
+    const subagentStatus = currentDetail?.subagentStatus || (loading ? "running" : "completed");
     const subagentActive = isSubagent && (playgroundTaskIsActive(subagentStatus) || loading);
 
     const activePrompt: PlaygroundPendingApproval | null = pendingApproval?.active
@@ -1354,6 +1736,12 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
                                         <><Icon name="heroExclamationTriangle" size={32}/><h3>Unable to connect</h3><p>{connection.error}</p></>
                                     ) : <span>Loading chat workspace...</span>}
                                 </div>
+                            ) : currentThreadId !== "" && loading ? (
+                                <div className="playground-empty-state">
+                                    <UcxSpinner size={32}/>
+                                    <h3>Opening thread</h3>
+                                    <p>Loading the conversation.</p>
+                                </div>
                             ) : (
                                 <div className="playground-empty-state">
                                     <Icon name={activeWorkbench ? "heroFolderOpen" : "heroChatBubbleLeftRight"} size={32}/>
@@ -1369,7 +1757,29 @@ function PlaygroundConversation({connected, disabledReason = "", disabledReasonI
                         ) : (() => {
                             const nodes: React.ReactNode[] = [];
                             let compIdx = 0;
-                            for (const message of messages) {
+                            const firstVisibleIndex = visibleMessages[0]?.messageIndex ?? 0;
+                            while (compIdx < compactions.length && compactions[compIdx].cutMessageIndex <= firstVisibleIndex) {
+                                compIdx++;
+                            }
+                            if (visibleStart > 0) {
+                                nodes.push(<button
+                                    key="show-earlier-messages"
+                                    type="button"
+                                    onClick={showEarlierMessages}
+                                    style={{
+                                        alignSelf: "center",
+                                        margin: "4px auto 12px",
+                                        border: "1px solid var(--playground-border, var(--borderColor))",
+                                        borderRadius: 999,
+                                        background: "var(--playground-panel, var(--backgroundCard))",
+                                        color: "var(--textSecondary)",
+                                        padding: "6px 12px",
+                                        fontSize: 12,
+                                        cursor: "pointer",
+                                    }}
+                                >Show earlier messages ({visibleStart})</button>);
+                            }
+                            for (const message of visibleMessages) {
                                 if (!message.hidden) {
                                     while (compIdx < compactions.length && compactions[compIdx].cutMessageIndex <= message.messageIndex) {
                                         nodes.push(<PlaygroundCompactionDivider key={`compaction-${compIdx}-${compactions[compIdx].cutMessageIndex}`} record={compactions[compIdx]}/>);
@@ -1460,6 +1870,7 @@ function PlaygroundWorkspace(): React.ReactNode {
         setSidebarWidth(nextWidth);
         try { window.localStorage.setItem(PLAYGROUND_SIDEBAR_WIDTH_KEY, String(nextWidth)); } catch {}
     }, []);
+    const requestSidebarOpen = React.useCallback(() => setShowThreads(true), []);
 
     React.useEffect(() => {
         const onResize = () => setShowThreads(false);
@@ -1524,7 +1935,7 @@ function PlaygroundWorkspace(): React.ReactNode {
             width={sidebarWidth}
             onResizeWidth={handleResizeSidebar}
             showThreads={showThreads}
-            onRequestSidebarOpen={() => setShowThreads(true)}
+            onRequestSidebarOpen={requestSidebarOpen}
             onNewThread={newThread}
             onNewThreadInWorkbench={newThreadInWorkbench}
         />
@@ -1536,7 +1947,7 @@ function PlaygroundWorkspace(): React.ReactNode {
 }
 
 export default function Playground(): React.ReactNode {
-    const [searchParams, setSearchParams] = useSearchParams();
+    const [searchParams] = useSearchParams();
     const urlThreadId = searchParams.get("threadId") ?? "";
     const urlModel = searchParams.get("model") ?? "";
     const projectId = useProjectId();
@@ -1554,14 +1965,12 @@ export default function Playground(): React.ReactNode {
     usePage("Chat", SidebarTabId.INFERENCE);
 
     const syncUrlThreadId = React.useCallback((threadId: string) => {
-        setSearchParams(prev => {
-            if ((prev.get("threadId") ?? "") === threadId) return prev;
-            const next = new URLSearchParams(prev);
-            if (threadId === "") next.delete("threadId");
-            else next.set("threadId", threadId);
-            return next;
-        }, {replace: true});
-    }, [setSearchParams]);
+        const url = new URL(window.location.href);
+        if ((url.searchParams.get("threadId") ?? "") === threadId) return;
+        if (threadId === "") url.searchParams.delete("threadId");
+        else url.searchParams.set("threadId", threadId);
+        window.history.replaceState(window.history.state, "", url.toString());
+    }, []);
     const syncUrlThreadIdRef = React.useRef(syncUrlThreadId);
     syncUrlThreadIdRef.current = syncUrlThreadId;
 

@@ -12,10 +12,13 @@ import {
     PlaygroundPendingApproval,
     PlaygroundTask,
     PlaygroundThreadDetail,
+    PlaygroundThreadGroup,
     PlaygroundThreadSummary,
     PlaygroundWorkbench,
     PlaygroundWorkspaceStatus,
 } from "./PlaygroundProtocol";
+
+const PLAYGROUND_THREAD_PAGE_SIZE = 100;
 
 export interface PlaygroundConnectionState {
     connected: boolean;
@@ -43,6 +46,8 @@ export interface PlaygroundStoreState {
     catalog: PlaygroundCatalog | null;
     workbenches: PlaygroundWorkbench[];
     threads: PlaygroundThreadSummary[];
+    threadGroups: PlaygroundThreadGroup[];
+    loadingThreadGroups: string[];
     loadingThreadIds: string[];
     activeThreadId: string;
     draftWorkbenchId: string;
@@ -148,8 +153,8 @@ export function emptyPendingApproval(overrides: Partial<PlaygroundPendingApprova
 }
 
 export function selectActiveWorkbenchId(s: PlaygroundStoreState): string {
-    return s.activeThread?.workbenchId
-        || s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+    return s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+        || s.activeThread?.workbenchId
         || s.draftWorkbenchId
         || "";
 }
@@ -210,6 +215,8 @@ function initialStoreState(activeThreadId: string, selectedModelId: string): Pla
         catalog: null,
         workbenches: [],
         threads: [],
+        threadGroups: [],
+        loadingThreadGroups: [],
         loadingThreadIds: [],
         activeThreadId,
         draftWorkbenchId: "",
@@ -234,6 +241,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
     let pendingThreadCreation = false;
     let onUrlThreadChange: ((threadId: string) => void) | null = null;
     const threadCache = new Map<string, PlaygroundThreadDetail>();
+    const prefetching = new Set<string>();
     const drafts = new Map<string, string>();
     const listeners = new Set<() => void>();
 
@@ -321,7 +329,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         const resolved = cached?.modelId ? resolveSelectedModel(state.catalog, state.selectedModelId, cached.modelId) : null;
         setState({
             activeThreadId: threadId,
-            activeThread: cached,
+            activeThread: cached ?? state.activeThread,
             draftWorkbenchId: cached?.workbenchId ?? state.draftWorkbenchId,
             selectedModelId: resolved ? resolved.modelId : state.selectedModelId,
             selectedReasoningEffort: resolved ? resolved.effort : state.selectedReasoningEffort,
@@ -330,6 +338,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
     };
 
     const openThread = (threadId: string) => {
+        prefetching.delete(threadId);
         setActiveThreadLocal(threadId);
         const active = state.activeThread;
         const rootId = active && active.id === threadId ? (active.parentThreadId || active.id) : threadId;
@@ -338,6 +347,12 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             const knownRev = active && active.id === threadId ? active.revision : 0;
             client.openThread(threadId, knownRev);
         }
+    };
+
+    const prefetchThread = (threadId: string) => {
+        if (!client || threadId === "" || threadCache.has(threadId) || prefetching.has(threadId)) return;
+        prefetching.add(threadId);
+        client.openThread(threadId, 0, true);
     };
 
     return {
@@ -368,6 +383,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
         },
         setActiveThreadLocal,
         openThread,
+        prefetchThread,
         resetForProjectChange() {
             clearReconnectTimer();
             hubEpoch = "";
@@ -375,6 +391,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             customizationReqSeq++;
             pendingThreadCreation = false;
             threadCache.clear();
+            prefetching.clear();
             drafts.clear();
             setState({
                 ...initialStoreState("", state.selectedModelId),
@@ -387,6 +404,31 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             return drafts.get(threadId || "__new__") ?? "";
         },
         setDraft,
+        loadMoreThreads(workbenchId: string) {
+            const group = state.threadGroups.find(g => g.workbenchId === workbenchId);
+            const activeClient = client;
+            if (!group || group.next === "" || !activeClient || state.loadingThreadGroups.includes(workbenchId)) return;
+
+            setState({loadingThreadGroups: [...state.loadingThreadGroups, workbenchId]});
+            void activeClient.rpcThreadSummariesPage(workbenchId, group.next, PLAYGROUND_THREAD_PAGE_SIZE)
+                .then(page => {
+                    const threads = page.threads.reduce((all, thread) => upsertByUpdatedAt(all, thread), state.threads);
+                    const threadGroups = state.threadGroups.map(current => current.workbenchId === workbenchId
+                        ? {...current, threadCount: page.total, next: page.next}
+                        : current);
+                    state = {
+                        ...state,
+                        threads,
+                        threadGroups,
+                        loadingThreadGroups: state.loadingThreadGroups.filter(id => id !== workbenchId),
+                    };
+                    syncGlobalThreadStore(threads);
+                    emit();
+                })
+                .catch(() => {
+                    setState({loadingThreadGroups: state.loadingThreadGroups.filter(id => id !== workbenchId)});
+                });
+        },
         async refreshCustomization(workbenchId?: string): Promise<PlaygroundCustomizationOverview | null> {
             const activeClient = client;
             if (!activeClient || !state.connection.ready) return null;
@@ -424,6 +466,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 },
                 onConnected() {
                     clearReconnectTimer();
+                    prefetching.clear();
                     setConnectionPatch({connected: true, ready: true, showReconnecting: false, error: ""});
                 },
                 onDisconnected() {
@@ -452,7 +495,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                                 threadCache.set(activeThread.id, activeThread);
                             }
                         }
-                        setState({catalog, loadingThreadIds: ack.loadingThreadIds, activeThread});
+                        setState({catalog, loadingThreadIds: ack.loadingThreadIds, loadingThreadGroups: [], activeThread});
                         return;
                     }
                     const workbenches = sortByUpdatedAt(ack.workbenches);
@@ -479,6 +522,8 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                         catalog,
                         workbenches,
                         threads,
+                        threadGroups: ack.threadGroups,
+                        loadingThreadGroups: [],
                         loadingThreadIds: ack.loadingThreadIds,
                         activeThreadId,
                         activeThread,
@@ -492,7 +537,9 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 },
                 onThreadOpened(detail) {
                     threadCache.set(detail.id, detail);
-                    const createdThread = pendingThreadCreation;
+                    const wasPrefetch = prefetching.delete(detail.id);
+                    const createdThread = pendingThreadCreation && !wasPrefetch;
+                    if (state.activeThreadId !== detail.id && !createdThread) return;
                     pendingThreadCreation = false;
                     const {modelId, effort} = resolveSelectedModel(state.catalog, state.selectedModelId, createdThread ? undefined : detail.modelId);
                     const rootId = detail.parentThreadId || detail.id;
@@ -514,6 +561,24 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                 onThreadSummary(summary) {
                     const prev = state.threads.find(t => t.id === summary.id);
                     const sorted = upsertByUpdatedAt(state.threads, summary);
+                    let threadGroups = state.threadGroups.map(group => ({...group}));
+                    const groupFor = (workbenchId: string) => {
+                        let group = threadGroups.find(g => g.workbenchId === workbenchId);
+                        if (!group) {
+                            group = {workbenchId, threadCount: 0, next: ""};
+                            threadGroups.push(group);
+                        }
+                        return group;
+                    };
+                    const prevWorkbenchId = prev?.workbenchId ?? "";
+                    const nextWorkbenchId = summary.workbenchId ?? "";
+                    if (!prev) {
+                        groupFor(nextWorkbenchId).threadCount += 1;
+                    } else if (prevWorkbenchId !== nextWorkbenchId) {
+                        const previousGroup = threadGroups.find(g => g.workbenchId === prevWorkbenchId);
+                        if (previousGroup) previousGroup.threadCount = Math.max(0, previousGroup.threadCount - 1);
+                        groupFor(nextWorkbenchId).threadCount += 1;
+                    }
                     updateCachedThread(summary.id, d => ({
                         ...d,
                         title: summary.title,
@@ -527,16 +592,22 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     if (updatedNewer && summary.id !== state.activeThreadId && !unreadThreadIds.includes(summary.id)) {
                         unreadThreadIds = [...unreadThreadIds, summary.id];
                     }
-                    state = {...state, threads: sorted, unreadThreadIds};
+                    state = {...state, threads: sorted, threadGroups, unreadThreadIds};
                     syncGlobalThreadStore(sorted);
                     emit();
                 },
                 onThreadRemoved(threadId) {
+                    prefetching.delete(threadId);
                     threadCache.delete(threadId);
                     drafts.delete(threadId);
+                    const removed = state.threads.find(t => t.id === threadId);
                     const nextThreads = state.threads.filter(t => t.id !== threadId);
                     const nextLoading = state.loadingThreadIds.filter(id => id !== threadId);
                     const wasActive = state.activeThreadId === threadId || state.activeThread?.parentThreadId === threadId;
+                    const threadGroups = state.threadGroups.map(group => {
+                        if (!removed || group.workbenchId !== (removed.workbenchId ?? "")) return group;
+                        return {...group, threadCount: Math.max(0, group.threadCount - 1)};
+                    });
                     let tasksByThread = state.tasksByThread;
                     if (threadId in tasksByThread) {
                         const {[threadId]: _, ...rest} = tasksByThread;
@@ -545,6 +616,7 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     state = {
                         ...state,
                         threads: nextThreads,
+                        threadGroups,
                         loadingThreadIds: nextLoading,
                         tasksByThread,
                         activeThreadId: wasActive ? "" : state.activeThreadId,
@@ -684,11 +756,18 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
                     });
                 },
                 onWorkbenchUpsert(workbench) {
-                    setState({workbenches: upsertByUpdatedAt(state.workbenches, workbench)});
+                    const threadGroups = state.threadGroups.some(group => group.workbenchId === workbench.id)
+                        ? state.threadGroups
+                        : [...state.threadGroups, {workbenchId: workbench.id, threadCount: 0, next: ""}];
+                    setState({
+                        workbenches: upsertByUpdatedAt(state.workbenches, workbench),
+                        threadGroups,
+                    });
                 },
                 onWorkbenchRemoved(workbenchId) {
                     setState({
                         workbenches: state.workbenches.filter(w => w.id !== workbenchId),
+                        threadGroups: state.threadGroups.filter(group => group.workbenchId !== workbenchId),
                         draftWorkbenchId: state.draftWorkbenchId === workbenchId ? "" : state.draftWorkbenchId,
                     });
                 },

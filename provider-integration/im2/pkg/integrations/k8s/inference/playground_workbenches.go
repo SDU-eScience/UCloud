@@ -12,6 +12,7 @@ import (
 	cfg "ucloud.dk/pkg/config"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/shared"
+	"ucloud.dk/shared/pkg/log"
 	"ucloud.dk/shared/pkg/util"
 )
 
@@ -168,6 +169,7 @@ func (app *InferencePlaygroundApp) migrateThreadsToWorkbenchesLocked() {
 		app.applyWorkbenchToThreadLocked(thread)
 		thread.Dirty = true
 	}
+	app.signalFlush()
 	if len(dirtyWorkbenches) > 0 {
 		app.sortWorkbenchesLocked()
 		owner := app.Owner
@@ -394,32 +396,39 @@ func (app *InferencePlaygroundApp) playgroundDeleteWorkbenchRpc(workbenchId stri
 	wb := app.Workbenches[idx]
 	owner := app.Owner
 
-	var removedIds []string
-	var removedPaths []string
+	type removedThread struct {
+		id   string
+		path string
+		dir  string
+	}
+	var removed []removedThread
 	var cancels []context.CancelFunc
 	for i := range app.Threads {
 		if app.Threads[i].WorkbenchId != wb.Id {
 			continue
 		}
-		tid := app.Threads[i].Id
-		removedIds = append(removedIds, tid)
+		item := removedThread{id: app.Threads[i].Id}
 		if app.Threads[i].StoragePath != "" {
-			removedPaths = append(removedPaths, app.Threads[i].StoragePath)
+			item.path = app.Threads[i].StoragePath
+			item.dir = filepath.Join(filepath.Dir(app.Threads[i].StoragePath), item.id)
 		}
-		if cancel, exists := app.chatCancels[tid]; exists {
+		removed = append(removed, item)
+		if cancel, exists := app.chatCancels[item.id]; exists {
 			cancels = append(cancels, cancel)
-			delete(app.chatCancels, tid)
+			delete(app.chatCancels, item.id)
 		}
 	}
 	app.Threads = slices.DeleteFunc(app.Threads, func(t playgroundChatThread) bool {
 		return t.WorkbenchId == wb.Id
 	})
+	app.rebuildThreadLookupLocked()
 	app.Workbenches = append(app.Workbenches[:idx], app.Workbenches[idx+1:]...)
+	store := app.threadIndex
 
-	for _, tid := range removedIds {
-		app.LoadingThreadIds = slices.DeleteFunc(app.LoadingThreadIds, func(id string) bool { return id == tid })
-		app.playgroundCleanupSubagentsForParentLocked(tid)
-		app.hubBroadcastThreadRemovedLocked(tid)
+	for _, item := range removed {
+		app.LoadingThreadIds = slices.DeleteFunc(app.LoadingThreadIds, func(id string) bool { return id == item.id })
+		app.playgroundCleanupSubagentsForParentLocked(item.id)
+		app.hubBroadcastThreadRemovedLocked(item.id)
 	}
 	app.hubBroadcastWorkbenchRemovedLocked(wb.Id)
 	if wb.JobId != "" {
@@ -431,21 +440,48 @@ func (app *InferencePlaygroundApp) playgroundDeleteWorkbenchRpc(workbenchId stri
 		cancel()
 	}
 
-	for _, p := range removedPaths {
-		_ = filesystem.DoDeleteFile(p)
+	root := ""
+	if store != nil {
+		root = store.root
+	} else if basePath, _, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project); err == nil {
+		root = playgroundChatsRoot(basePath)
 	}
-	if basePath, _, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project); err == nil {
-		root := playgroundChatsRoot(basePath)
-		for _, tid := range removedIds {
-			if !playgroundSafeId(tid) {
-				continue
-			}
-			for _, p := range playgroundThreadPaths(root) {
-				if strings.HasSuffix(filepath.Base(p), "-"+tid+".json") {
-					_ = filesystem.DoDeleteFile(p)
+	if store != nil {
+		store.MarkDirty(owner.CreatedBy, owner.Project)
+	} else if root != "" {
+		_ = filesystem.DoDeleteFile(filepath.Join(root, playgroundThreadIndexFileName))
+	}
+
+	var removedIds []string
+	if root != "" {
+		for _, item := range removed {
+			deleted := true
+			if item.path != "" {
+				validatedPath, valid := playgroundPathWithinRoot(root, item.path)
+				if !valid {
+					log.Warn("Invalid inference thread path for deletion: %s", item.path)
+					deleted = false
+				} else if deleteErr := filesystem.DoDeleteFile(validatedPath); deleteErr != nil {
+					log.Warn("Could not delete inference thread file %s: %v", item.path, deleteErr)
+					deleted = false
 				}
 			}
+			if item.dir != "" {
+				if validatedPath, valid := playgroundPathWithinRoot(root, item.dir); valid {
+					_ = filesystem.DoDeleteFile(validatedPath)
+				}
+			}
+			if deleted {
+				removedIds = append(removedIds, item.id)
+			}
 		}
+	} else {
+		for _, item := range removed {
+			removedIds = append(removedIds, item.id)
+		}
+	}
+	if store != nil {
+		store.RemoveThreads(owner.CreatedBy, owner.Project, removedIds)
 	}
 	return inferencePlaygroundWorkbenchDeleteStorage(owner.CreatedBy, owner.Project, wb)
 }

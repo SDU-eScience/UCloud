@@ -13,7 +13,7 @@ import (
 )
 
 func ReadFile(path string, maxBytes int64) ([]byte, *util.HttpError) {
-	file, ok := OpenFile(path, unix.O_RDONLY, 0)
+	file, ok := OpenFile(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if !ok {
 		return nil, util.UserHttpError("Could not find file")
 	}
@@ -21,6 +21,9 @@ func ReadFile(path string, maxBytes int64) ([]byte, *util.HttpError) {
 
 	info, err := file.Stat()
 	if err != nil || info.IsDir() {
+		return nil, util.UserHttpError("Could not read file")
+	}
+	if !info.Mode().IsRegular() {
 		return nil, util.UserHttpError("Could not read file")
 	}
 	if maxBytes > 0 && info.Size() > maxBytes {
@@ -35,7 +38,7 @@ func ReadFile(path string, maxBytes int64) ([]byte, *util.HttpError) {
 }
 
 func ListDirNames(path string) ([]string, *util.HttpError) {
-	dir, ok := OpenFile(path, unix.O_RDONLY, 0)
+	dir, ok := OpenFile(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if !ok {
 		return nil, util.UserHttpError("Could not find directory")
 	}
@@ -54,7 +57,7 @@ func ListDirNames(path string) ([]string, *util.HttpError) {
 }
 
 func Stat(path string) (os.FileInfo, *util.HttpError) {
-	file, ok := OpenFile(path, unix.O_RDONLY, 0)
+	file, ok := OpenFile(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if !ok {
 		return nil, util.UserHttpError("Could not find file")
 	}

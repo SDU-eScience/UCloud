@@ -1,7 +1,7 @@
 import {BinaryReader, BinaryWriter} from "@/Utilities/BinaryCodec";
 import {InferenceCapability, InferenceModelOption} from "./api";
 
-const PLAYGROUND_WIRE_VERSION = 8;
+const PLAYGROUND_WIRE_VERSION = 9;
 const PLAYGROUND_WIRE_HEADER_BYTES = 9;
 const PING_INTERVAL_MS = 25_000;
 const PONG_TIMEOUT_MS = 10_000;
@@ -33,6 +33,7 @@ const enum PlaygroundOp {
     RpcAttachmentDelete = 0x32,
     RpcAttachmentConvert = 0x33,
     RpcWorkspaceSuggestFolder = 0x34,
+    RpcThreadSummariesPage = 0x35,
     RpcWorkbenchSave = 0x36,
     RpcWorkbenchDelete = 0x37,
     RpcWorkbenchGetInitScript = 0x38,
@@ -131,6 +132,19 @@ export interface PlaygroundThreadSummary {
     runState: string;
     loading: boolean;
     hasPendingApproval: boolean;
+}
+
+export interface PlaygroundThreadGroup {
+    workbenchId: string;
+    threadCount: number;
+    next: string;
+}
+
+export interface PlaygroundThreadPage {
+    workbenchId: string;
+    threads: PlaygroundThreadSummary[];
+    next: string;
+    total: number;
 }
 
 export type PlaygroundMessagePartKind =
@@ -342,6 +356,7 @@ export interface PlaygroundHelloAck {
     catalog: PlaygroundCatalog | null;
     workbenches: PlaygroundWorkbench[];
     threadSummaries: PlaygroundThreadSummary[];
+    threadGroups: PlaygroundThreadGroup[];
     activeThread: PlaygroundThreadDetail | null;
     loadingThreadIds: string[];
 }
@@ -649,6 +664,11 @@ export function createPlaygroundClient(
                 catalog: raw?.catalog ?? null,
                 workbenches: Array.isArray(raw?.workbenches) ? raw.workbenches : [],
                 threadSummaries: Array.isArray(raw?.threadSummaries) ? raw.threadSummaries : [],
+                threadGroups: Array.isArray(raw?.threadGroups) ? raw.threadGroups.map((group: any) => ({
+                    workbenchId: String(group?.workbenchId ?? ""),
+                    threadCount: Number(group?.threadCount ?? 0),
+                    next: String(group?.next ?? ""),
+                })) : [],
                 activeThread: raw?.activeThread ? normalizeThreadDetail(raw.activeThread) : null,
                 loadingThreadIds: Array.isArray(raw?.loadingThreadIds) ? raw.loadingThreadIds : [],
             };
@@ -847,8 +867,8 @@ export function createPlaygroundClient(
             }
             connect();
         },
-        openThread(threadId: string, knownRev: number) {
-            sendJson(PlaygroundOp.ThreadOpen, {threadId, knownRev});
+        openThread(threadId: string, knownRev: number, prefetch = false) {
+            sendJson(PlaygroundOp.ThreadOpen, {threadId, knownRev, prefetch});
         },
         createThread(workbenchId: string) {
             sendJson(PlaygroundOp.ThreadCreate, {workbenchId});
@@ -918,6 +938,14 @@ export function createPlaygroundClient(
         },
         rpcSuggestWorkspaceFolder(threadId: string, suggestedName: string): Promise<string> {
             return callJsonRpc<{path?: string}>(PlaygroundOp.RpcWorkspaceSuggestFolder, {threadId, suggestedName}).then(d => d.path ?? "");
+        },
+        rpcThreadSummariesPage(workbenchId: string, next: string, itemsPerPage: number): Promise<PlaygroundThreadPage> {
+            return callJsonRpc<PlaygroundThreadPage>(PlaygroundOp.RpcThreadSummariesPage, {workbenchId, next, itemsPerPage}).then(page => ({
+                workbenchId: String(page?.workbenchId ?? workbenchId),
+                threads: Array.isArray(page?.threads) ? page.threads : [],
+                next: String(page?.next ?? ""),
+                total: Number(page?.total ?? 0),
+            }));
         },
         rpcSaveWorkbench(payload: PlaygroundWorkbenchSavePayload): Promise<PlaygroundWorkbench> {
             return callJsonRpc<PlaygroundWorkbench>(PlaygroundOp.RpcWorkbenchSave, payload);

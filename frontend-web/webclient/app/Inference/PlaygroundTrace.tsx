@@ -12,9 +12,16 @@ import {usePlaygroundStore} from "./PlaygroundStore";
 import {WorkspaceInterfacePart} from "./WorkspaceSwitcher";
 
 const TraceRowClass = injectStyle("inference-trace-row", k => `
-    ${k} { border-radius: 6px; }
-    ${k}:hover { background: var(--playground-hover, var(--dialogToolbar)); }
-    ${k}:focus-visible { outline: 2px solid var(--primaryMain); outline-offset: 1px; }
+    ${k} {
+        border-radius: 6px;
+    }
+    ${k}:hover {
+        background: var(--playground-hover, var(--dialogToolbar));
+    }
+    ${k}:focus-visible {
+        outline: 2px solid var(--primaryMain);
+        outline-offset: 1px;
+    }
 `);
 
 const TraceSummaryClusterClass = injectStyle("inference-trace-summary-cluster", k => `
@@ -42,27 +49,83 @@ const TraceSummaryClusterClass = injectStyle("inference-trace-summary-cluster", 
         margin-left: -6px;
         transition: margin-left 170ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease;
     }
-    ${k} .trace-summary-chip:first-child { margin-left: 0; z-index: 4; }
-    ${k} .trace-summary-chip[data-depth="1"] { z-index: 3; opacity: 0.82; }
-    ${k} .trace-summary-chip[data-depth="2"] { z-index: 2; opacity: 0.66; }
-    ${k} .trace-summary-chip[data-depth="3"] { z-index: 1; opacity: 0.5; }
-    ${k} .trace-summary-more { font-size: 9px; font-weight: 600; color: var(--textSecondary); opacity: 1; }
-    ${TraceRowClass}:hover ${k} .trace-summary-chip { margin-left: -1px; opacity: 1; color: var(--textPrimary); }
+    ${k} .trace-summary-chip:first-child {
+        margin-left: 0;
+        z-index: 4;
+    }
+    ${k} .trace-summary-chip[data-depth="1"] {
+        z-index: 3;
+        opacity: 0.82;
+    }
+    ${k} .trace-summary-chip[data-depth="2"] {
+        z-index: 2;
+        opacity: 0.66;
+    }
+    ${k} .trace-summary-chip[data-depth="3"] {
+        z-index: 1;
+        opacity: 0.5;
+    }
+    ${k} .trace-summary-more {
+        font-size: 9px;
+        font-weight: 600;
+        color: var(--textSecondary);
+        opacity: 1;
+    }
+    ${TraceRowClass}:hover ${k} .trace-summary-chip {
+        margin-left: -1px;
+        opacity: 1;
+        color: var(--textPrimary);
+    }
 `);
 
 const TraceSummaryNumberClass = injectStyle("inference-trace-summary-number", k => `
-    ${k} { display: inline-block; position: relative; line-height: inherit; clip-path: inset(0); font-variant-numeric: tabular-nums; }
+    ${k} {
+        display: inline-block;
+        position: relative;
+        line-height: inherit;
+        clip-path: inset(0);
+        font-variant-numeric: tabular-nums;
+    }
     ${k} .trace-summary-number-old {
-        position: absolute; left: 0; top: 0; line-height: inherit; white-space: nowrap;
+        position: absolute;
+        left: 0;
+        top: 0;
+        line-height: inherit;
+        white-space: nowrap;
         animation: inference-trace-number-out 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
     ${k} .trace-summary-number-new {
-        display: inline-block; line-height: inherit; white-space: nowrap;
+        display: inline-block;
+        line-height: inherit;
+        white-space: nowrap;
         animation: inference-trace-number-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
-    @keyframes inference-trace-number-out { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-110%); opacity: 0; } }
-    @keyframes inference-trace-number-in { from { transform: translateY(110%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-    @media (prefers-reduced-motion: reduce) { ${k} .trace-summary-number-old, ${k} .trace-summary-number-new { animation: none; } }
+    @keyframes inference-trace-number-out {
+        from {
+            transform: translateY(0);
+            opacity: 1;
+        }
+        to {
+            transform: translateY(-110%);
+            opacity: 0;
+        }
+    }
+    @keyframes inference-trace-number-in {
+        from {
+            transform: translateY(110%);
+            opacity: 0;
+        }
+        to {
+            transform: translateY(0);
+            opacity: 1;
+        }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        ${k} .trace-summary-number-old,
+        ${k} .trace-summary-number-new {
+            animation: none;
+        }
+    }
 `);
 
 type ToolMeta = {

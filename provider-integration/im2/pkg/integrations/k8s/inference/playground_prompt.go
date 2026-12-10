@@ -391,15 +391,122 @@ func playgroundPromptEnvironmentSections(opts playgroundPromptEnvironment) []str
 	return []string{available, internet, status, job, scriptSection}
 }
 
+func (app *InferencePlaygroundApp) rebuildThreadLookupLocked() {
+	app.ThreadLookup = make(map[string]int, len(app.Threads))
+	for i := range app.Threads {
+		app.ThreadLookup[app.Threads[i].Id] = i
+	}
+	app.ThreadOrder = app.ThreadOrder[:0]
+	for i := range app.Threads {
+		app.ThreadOrder = append(app.ThreadOrder, app.Threads[i].Id)
+	}
+	sort.SliceStable(app.ThreadOrder, func(i, j int) bool {
+		a := &app.Threads[app.ThreadLookup[app.ThreadOrder[i]]]
+		b := &app.Threads[app.ThreadLookup[app.ThreadOrder[j]]]
+		return playgroundThreadPageLess(*a, *b)
+	})
+}
+
+func (app *InferencePlaygroundApp) threadIndexByIdLocked(threadId string) (int, bool) {
+	if app.ThreadLookup == nil {
+		app.rebuildThreadLookupLocked()
+	}
+	index, ok := app.ThreadLookup[threadId]
+	return index, ok
+}
+
+func (app *InferencePlaygroundApp) threadOrderInsertLocked(threadId string) {
+	if app.ThreadLookup == nil {
+		app.rebuildThreadLookupLocked()
+	}
+	targetIndex, ok := app.ThreadLookup[threadId]
+	if !ok {
+		return
+	}
+	target := &app.Threads[targetIndex]
+
+	for i, current := range app.ThreadOrder {
+		if current == threadId {
+			copy(app.ThreadOrder[i:], app.ThreadOrder[i+1:])
+			app.ThreadOrder = app.ThreadOrder[:len(app.ThreadOrder)-1]
+			break
+		}
+	}
+
+	position := sort.Search(len(app.ThreadOrder), func(i int) bool {
+		otherIndex, exists := app.ThreadLookup[app.ThreadOrder[i]]
+		if !exists {
+			return true
+		}
+		return !playgroundThreadPageLess(app.Threads[otherIndex], *target)
+	})
+	app.ThreadOrder = append(app.ThreadOrder, "")
+	copy(app.ThreadOrder[position+1:], app.ThreadOrder[position:])
+	app.ThreadOrder[position] = threadId
+}
+
+func (app *InferencePlaygroundApp) removeThreadAtLocked(index int) {
+	app.Threads = append(app.Threads[:index], app.Threads[index+1:]...)
+	app.rebuildThreadLookupLocked()
+}
+
+func (app *InferencePlaygroundApp) ensureThreadLoaded(threadId string) bool {
+	threadId = strings.TrimSpace(threadId)
+	if threadId == "" {
+		return false
+	}
+
+	app.mu.Lock()
+	index, ok := app.threadIndexByIdLocked(threadId)
+	if !ok {
+		app.mu.Unlock()
+		return false
+	}
+	if app.Threads[index].Loaded {
+		app.mu.Unlock()
+		return true
+	}
+	app.mu.Unlock()
+
+	loaded, found := inferencePlaygroundThreadLoadById(app.Owner.CreatedBy, app.Owner.Project, threadId)
+	if !found {
+		app.mu.Lock()
+		if current, exists := app.threadIndexByIdLocked(threadId); exists && !app.Threads[current].Loaded {
+			app.removeThreadAtLocked(current)
+		}
+		app.mu.Unlock()
+		if app.threadIndex != nil {
+			app.threadIndex.ForgetThreads(app.Owner.CreatedBy, app.Owner.Project, []string{threadId})
+		}
+		return false
+	}
+	if loaded.RunState == playgroundRunStateRunning || loaded.RunState == playgroundRunStateAwaitingApproval {
+		loaded.RunState = playgroundRunStateInterrupted
+		loaded.PendingApproval = playgroundPendingApproval{}
+	}
+	loaded.Loaded = true
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if current, exists := app.threadIndexByIdLocked(threadId); exists {
+		if app.Threads[current].Loaded {
+			return true
+		}
+		app.applyWorkbenchToThreadLocked(&loaded)
+		app.Threads[current] = loaded
+		app.threadOrderInsertLocked(threadId)
+		return true
+	}
+	return false
+}
+
 func (app *InferencePlaygroundApp) threadByIdLocked(threadId string) (*playgroundChatThread, bool) {
 	threadId = strings.TrimSpace(threadId)
 	if threadId == "" {
 		return nil, false
 	}
-	for i := range app.Threads {
-		if app.Threads[i].Id == threadId {
-			return &app.Threads[i], true
-		}
+	if index, ok := app.threadIndexByIdLocked(threadId); ok {
+		return &app.Threads[index], true
 	}
 	if app.Subagents != nil {
 		if sub, ok := app.Subagents[threadId]; ok && sub != nil {

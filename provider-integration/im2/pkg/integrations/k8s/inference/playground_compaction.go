@@ -673,6 +673,7 @@ func (app *InferencePlaygroundApp) playgroundMaybeCompactBeforeTurn(ctx context.
 	thread.Revision++
 	thread.UpdatedAt = time.Now().UnixMilli()
 	thread.Dirty = true
+	app.threadOrderInsertLocked(threadId)
 	app.hubBroadcastCompactionAddedLocked(threadId, thread.Revision, rec)
 	app.hubBroadcastUsageLocked(threadId, thread.Usage, thread.LastQuery)
 	app.signalFlush()

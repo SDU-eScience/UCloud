@@ -2,6 +2,7 @@ import * as React from "react";
 import {isModalOpen, nextListNavigationIndex} from "@/Applications/KeyboardNavigation";
 import {sendFailureNotification} from "@/Notifications";
 import {ProjectSwitcher} from "@/Project/ProjectSwitcher";
+import {useProjectId} from "@/Project/Api";
 import {UcxSpinner} from "@/UCX/UcxSpinner";
 import {injectStyle} from "@/Unstyled";
 import {formatNumber} from "@/Utilities/NumberFormatting";
@@ -22,8 +23,9 @@ import {
     usePlaygroundKeyboard,
     usePlaygroundShortcutAction,
 } from "./PlaygroundKeyboard";
-import {PlaygroundTask, PlaygroundThreadSummary, PlaygroundWorkbench} from "./PlaygroundProtocol";
+import {PlaygroundClient, PlaygroundTask, PlaygroundThreadSummary, PlaygroundWorkbench} from "./PlaygroundProtocol";
 import {
+    emptyWorkspaceStatus,
     selectActiveWorkbenchId,
     selectActiveWorkspace,
     selectIsConnected,
@@ -38,6 +40,39 @@ export const PLAYGROUND_SIDEBAR_WIDTH_KEY = "ucloud.inference.sidebarWidth";
 export const PLAYGROUND_SIDEBAR_DEFAULT_WIDTH = 280;
 export const PLAYGROUND_SIDEBAR_MIN_WIDTH = 220;
 export const PLAYGROUND_SIDEBAR_MAX_WIDTH = 480;
+
+const PLAYGROUND_OPEN_GROUPS_KEY = "ucloud.inference.openGroups.v1";
+const PLAYGROUND_OPEN_GROUPS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function playgroundOpenGroupsStorageKey(projectId: string | undefined): string {
+    return `${PLAYGROUND_OPEN_GROUPS_KEY}.${projectId ?? "personal"}`;
+}
+
+function readSavedOpenGroups(key: string): Set<string> | null {
+    try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as {savedAt?: unknown; groups?: unknown};
+        if (typeof parsed.savedAt !== "number" || !Array.isArray(parsed.groups)) return null;
+        if (Date.now() - parsed.savedAt > PLAYGROUND_OPEN_GROUPS_TTL_MS) {
+            window.localStorage.removeItem(key);
+            return null;
+        }
+        return new Set(parsed.groups.filter((group): group is string => typeof group === "string"));
+    } catch {
+        return null;
+    }
+}
+
+function writeSavedOpenGroups(key: string, groups: Set<string>): void {
+    try {
+        window.localStorage.setItem(key, JSON.stringify({
+            savedAt: Date.now(),
+            groups: [...groups],
+        }));
+    } catch {
+    }
+}
 
 export function readSavedSidebarWidth(): number {
     try {
@@ -69,55 +104,217 @@ function playgroundTaskStatusLabel(status: string): string {
 }
 
 const ThreadListClass = injectStyle("inference-thread-list", k => `
-    ${k} { display: flex; flex-direction: column; gap: 12px; position: relative; outline: none; flex: 1; }
-    ${k} .inference-workbench-group { display: flex; flex-direction: column; gap: 3px; }
-    ${k} .inference-workbench-heading { display: flex; align-items: center; gap: 2px; height: 28px; padding: 0 4px; border-radius: 6px; color: var(--textSecondary); }
-    ${k} .inference-workbench-heading:hover { background: var(--ws-hover, var(--rowHover)); }
-    ${k}[data-list-focused="true"] .inference-workbench-heading[data-cursor="true"] { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
-    ${k} .inference-workbench-group[data-active="true"] .inference-workbench-heading { color: var(--textPrimary); }
+    ${k} {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        position: relative;
+        outline: none;
+        flex: 1;
+    }
+    ${k} .inference-workbench-group {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+    }
+    ${k} .inference-workbench-heading {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        height: 28px;
+        padding: 0 4px;
+        border-radius: 6px;
+        color: var(--textSecondary);
+    }
+    ${k} .inference-workbench-heading:hover {
+        background: var(--ws-hover, var(--rowHover));
+    }
+    ${k}[data-list-focused="true"] .inference-workbench-heading[data-cursor="true"] {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+    ${k} .inference-workbench-group[data-active="true"] .inference-workbench-heading {
+        color: var(--textPrimary);
+    }
     ${k} .inference-workbench-leading,
     ${k} .inference-workbench-add {
-        width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent;
-        display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: none;
     }
-    ${k} .inference-workbench-leading { color: inherit; opacity: 0.85; }
-    ${k} .inference-workbench-add { color: var(--textSecondary); opacity: 0.65; }
+    ${k} .inference-workbench-leading {
+        color: inherit;
+        opacity: 0.85;
+    }
+    ${k} .inference-workbench-add {
+        color: var(--textSecondary);
+        opacity: 0.65;
+    }
     ${k} .inference-workbench-leading:hover,
-    ${k} .inference-workbench-add:hover { background: var(--ws-active, var(--borderColorHover)); color: var(--textPrimary); opacity: 1; }
-    ${k} .inference-workbench-heading:hover .inference-workbench-add { opacity: 1; }
-    ${k} .inference-workbench-leading .icon-hover { display: none; }
-    ${k} .inference-workbench-heading:hover .inference-workbench-leading .icon-default { display: none; }
-    ${k} .inference-workbench-heading:hover .inference-workbench-leading .icon-hover { display: inline-flex; }
-    ${k} .inference-workbench-title-btn {
-        flex: 1; min-width: 0; height: 100%; padding: 0 4px; border: 0; background: transparent; color: inherit;
-        display: flex; align-items: center; justify-content: flex-start; gap: 6px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left;
+    ${k} .inference-workbench-add:hover {
+        background: var(--ws-active, var(--borderColorHover));
+        color: var(--textPrimary);
+        opacity: 1;
     }
-    ${k} .inference-workbench-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
-    ${k} .inference-workbench-empty { padding: 2px 8px 4px 30px; font-size: 12px; color: var(--textSecondary); opacity: 0.72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    ${k} .inference-thread-tabs { display: flex; flex-direction: column; gap: 3px; }
+    ${k} .inference-workbench-heading:hover .inference-workbench-add {
+        opacity: 1;
+    }
+    ${k} .inference-workbench-leading .icon-hover {
+        display: none;
+    }
+    ${k} .inference-workbench-heading:hover .inference-workbench-leading .icon-default {
+        display: none;
+    }
+    ${k} .inference-workbench-heading:hover .inference-workbench-leading .icon-hover {
+        display: inline-flex;
+    }
+    ${k} .inference-workbench-title-btn {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        padding: 0 4px;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: left;
+    }
+    ${k} .inference-workbench-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    ${k} .inference-workbench-empty {
+        padding: 2px 8px 4px 30px;
+        font-size: 12px;
+        color: var(--textSecondary);
+        opacity: 0.72;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    ${k} .inference-thread-show-more {
+        height: 30px;
+        margin: 0;
+        padding: 0 6px 0 30px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textSecondary);
+        font: inherit;
+        font-style: italic;
+        text-align: left;
+        cursor: pointer;
+    }
+    ${k} .inference-thread-show-more:hover {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+    ${k} .inference-thread-show-more:disabled {
+        cursor: default;
+        opacity: 0.65;
+    }
+    ${k}[data-list-focused="true"] .inference-thread-show-more[data-cursor="true"] {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+    ${k} .inference-thread-tabs {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+    }
     ${k} .inference-thread-row {
-        display: flex; align-items: center; gap: 2px; width: 100%; height: 30px; border: 0; border-radius: 6px;
-        background: transparent; color: var(--textSecondary); box-sizing: border-box; transition: background-color 120ms ease, color 120ms ease;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        width: 100%;
+        height: 30px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--textSecondary);
+        box-sizing: border-box;
     }
     ${k} .inference-thread-row > button:first-child {
-        height: 100%; display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; border: 0;
-        padding: 0 6px 0 4px; text-align: left; cursor: pointer; background: transparent; color: inherit;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        padding: 0 6px 0 4px;
+        text-align: left;
+        cursor: pointer;
+        background: transparent;
+        color: inherit;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
-    ${k} .inference-thread-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    ${k} .inference-thread-row-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
     ${k} .inference-thread-row-menu {
-        width: 26px; height: 26px; border: 0; border-radius: 999px; background: transparent; color: inherit;
-        cursor: pointer; display: inline-flex; align-items: center; justify-content: center; margin-right: 2px; flex: none;
+        width: 26px;
+        height: 26px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-right: 2px;
+        flex: none;
     }
-    ${k} .inference-thread-row:hover { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
-    ${k} .inference-thread-row[data-active="true"] { background: var(--ws-active, var(--rowActive)); color: var(--textPrimary); }
-    ${k}[data-list-focused="true"] .inference-thread-row[data-cursor="true"]:not([data-active="true"]) { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
+    ${k} .inference-thread-row:hover {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
+    ${k} .inference-thread-row[data-active="true"] {
+        background: var(--ws-active, var(--rowActive));
+        color: var(--textPrimary);
+    }
+    ${k}[data-list-focused="true"] .inference-thread-row[data-cursor="true"]:not([data-active="true"]) {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
     ${k} .workbench-time-warning {
-        flex: none; display: inline-flex; align-items: center; gap: 4px;
-        font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
-        color: var(--warningMain); white-space: nowrap;
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: var(--warningMain);
+        white-space: nowrap;
     }
-    html.dark ${k} .workbench-time-warning { color: #fbbf24; }
+    html.dark ${k} .workbench-time-warning {
+        color: #fbbf24;
+    }
 `);
 
 function ThreadRowGutter({thread, loading, unread}: {thread: PlaygroundThreadSummary; loading: boolean; unread: boolean}): React.ReactNode {
@@ -136,10 +333,241 @@ function ThreadRowGutter({thread, loading, unread}: {thread: PlaygroundThreadSum
 
 type NavItem =
     | {kind: "group"; navKey: string; workbenchId: string; collapsed: boolean; threadCount: number}
-    | {kind: "thread"; navKey: string; workbenchId: string; thread: PlaygroundThreadSummary};
+    | {kind: "thread"; navKey: string; workbenchId: string; thread: PlaygroundThreadSummary}
+    | {kind: "showMore"; navKey: string; workbenchId: string};
 
 function groupKey(workbenchId: string): string {
     return workbenchId === "" ? "__chat-only" : workbenchId;
+}
+
+type PlaygroundThreadGroup = {
+    workbenchId: string;
+    workbench: PlaygroundWorkbench | undefined;
+    threads: PlaygroundThreadSummary[];
+    updatedAt: number;
+    threadCount: number;
+    next: string;
+};
+
+const EMPTY_LIVE_WORKSPACE = emptyWorkspaceStatus("", "");
+
+const ThreadRow = React.memo(function ThreadRow({
+    thread,
+    cursor,
+    loading,
+    unread,
+    onOpenThread,
+    onOpenThreadMenu,
+    onSetCursor,
+}: {
+    thread: PlaygroundThreadSummary;
+    cursor: boolean;
+    loading: boolean;
+    unread: boolean;
+    onOpenThread: (threadId: string) => void;
+    onOpenThreadMenu: (thread: PlaygroundThreadSummary, left: number, top: number) => void;
+    onSetCursor: (key: string) => void;
+}): React.ReactNode {
+    const active = usePlaygroundSelector(s => (s.activeThread?.parentThreadId || s.activeThreadId) === thread.id);
+    const navKey = `thread:${thread.id}`;
+    const openMenu = (left: number, top: number) => onOpenThreadMenu(thread, left, top);
+    return <div
+        className="inference-thread-row"
+        data-active={active}
+        data-nav-key={navKey}
+        data-cursor={cursor ? "true" : undefined}
+        onMouseDown={() => onSetCursor(navKey)}
+        onContextMenu={ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onSetCursor(navKey);
+            openMenu(ev.clientX, ev.clientY);
+        }}
+    >
+        <button
+            type="button"
+            onClick={() => onOpenThread(thread.id)}
+        >
+            <ThreadRowGutter thread={thread} loading={loading} unread={unread}/>
+            <span className="inference-thread-row-title">{thread.title || "New thread"}</span>
+        </button>
+        {active ? (
+            <button
+                type="button"
+                className="inference-thread-row-menu"
+                aria-label="Thread operations"
+                onClick={ev => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const rect = ev.currentTarget.getBoundingClientRect();
+                    openMenu(rect.left, rect.bottom);
+                }}
+            >
+                <Icon name="ellipsis" size={12}/>
+            </button>
+        ) : null}
+    </div>;
+});
+
+const ThreadGroupRow = React.memo(function ThreadGroupRow({
+    group,
+    collapsed,
+    groupCursor,
+    showMoreCursor,
+    threadCursorKey,
+    nowMs,
+    loadingGroup,
+    loadingThreadIds,
+    unreadThreadIds,
+    onToggle,
+    onNewThread,
+    onOpenThread,
+    onOpenThreadMenu,
+    onSetCursor,
+    onLoadMore,
+}: {
+    group: PlaygroundThreadGroup;
+    collapsed: boolean;
+    groupCursor: boolean;
+    showMoreCursor: boolean;
+    threadCursorKey: string | null;
+    nowMs: number;
+    loadingGroup: boolean;
+    loadingThreadIds: string[];
+    unreadThreadIds: string[];
+    onToggle: (workbenchId: string) => void;
+    onNewThread?: (workbenchId: string) => void;
+    onOpenThread: (threadId: string) => void;
+    onOpenThreadMenu: (thread: PlaygroundThreadSummary, left: number, top: number) => void;
+    onSetCursor: (key: string) => void;
+    onLoadMore: (workbenchId: string) => void;
+}): React.ReactNode {
+    const active = usePlaygroundSelector(s => {
+        const groupId = s.activeThread?.workbenchId
+            || s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+            || s.draftWorkbenchId
+            || "";
+        return groupKey(groupId) === groupKey(group.workbenchId);
+    });
+    const liveWorkspace = usePlaygroundSelector(s => {
+        const activeWorkspace = selectActiveWorkspace(s);
+        return activeWorkspace.workbenchId === group.workbenchId ? activeWorkspace : null;
+    });
+    const title = group.workbench?.name || (group.workbenchId === "" ? "Chats" : "Workbench");
+    const newThreadLabel = group.workbenchId === "" ? "New chat" : `New thread in ${title}`;
+    const remainingSecs = workbenchRemainingSeconds(group.workbench, liveWorkspace ?? EMPTY_LIVE_WORKSPACE, nowMs);
+    const showTimeWarning = remainingSecs > 0 && remainingSecs < 3600;
+    const groupNavKey = `group:${groupKey(group.workbenchId)}`;
+    const showMoreNavKey = `showMore:${groupKey(group.workbenchId)}`;
+
+    return <div className="inference-workbench-group" data-active={active}>
+        <div
+            className="inference-workbench-heading"
+            title={group.workbench?.folderPath ?? ""}
+            data-nav-key={groupNavKey}
+            data-cursor={groupCursor ? "true" : undefined}
+            onMouseDown={() => onSetCursor(groupNavKey)}
+        >
+            <button
+                type="button"
+                className="inference-workbench-leading"
+                aria-expanded={!collapsed}
+                onClick={() => onToggle(group.workbenchId)}
+                title={collapsed ? `Expand ${title}` : `Collapse ${title}`}
+            >
+                {collapsed ? <Icon name="heroChevronRight" size={12}/> : <>
+                    <span className="icon-default"><Icon name={group.workbenchId === "" ? "heroChatBubbleLeftRight" : "heroFolderOpen"} size={13}/></span>
+                    <span className="icon-hover"><Icon name="heroChevronDown" size={12}/></span>
+                </>}
+            </button>
+            <button
+                type="button"
+                className="inference-workbench-title-btn"
+                aria-expanded={!collapsed}
+                onClick={() => onToggle(group.workbenchId)}
+                title={title}
+            >
+                <span className="inference-workbench-title">{title}</span>
+                {showTimeWarning ? <span className="workbench-time-warning" title="Less than an hour remaining">
+                    <Icon name="heroExclamationTriangle" size={11}/>
+                    {formatRemainingTime(remainingSecs)}
+                </span> : null}
+            </button>
+            {group.workbenchId !== "" ? <WorkspaceSwitcher
+                workbench={group.workbench}
+                isActive={active}
+                badge={active ? <PlaygroundShortcutHint action="workbenchSettings" overlay/> : undefined}
+            /> : null}
+            {onNewThread ? <button
+                type="button"
+                className="inference-workbench-add"
+                aria-label={newThreadLabel}
+                title={newThreadLabel}
+                onClick={ev => { ev.preventDefault(); ev.stopPropagation(); onNewThread(group.workbenchId); }}
+            >
+                <Icon name="heroPlus" size={12}/>
+            </button> : null}
+        </div>
+        {collapsed ? null : group.threads.length === 0 && group.next === "" ? (
+            <div className="inference-workbench-empty">{group.workbenchId === "" ? "No chats yet" : "No threads yet"}</div>
+        ) : (
+            <div className="inference-thread-tabs">
+                {group.threads.map(thread => <ThreadRow
+                    key={thread.id}
+                    thread={thread}
+                    cursor={threadCursorKey === `thread:${thread.id}`}
+                    loading={loadingThreadIds.includes(thread.id)}
+                    unread={unreadThreadIds.includes(thread.id)}
+                    onOpenThread={onOpenThread}
+                    onOpenThreadMenu={onOpenThreadMenu}
+                    onSetCursor={onSetCursor}
+                />)}
+                {group.next !== "" ? <button
+                    type="button"
+                    className="inference-thread-show-more"
+                    data-nav-key={showMoreNavKey}
+                    data-cursor={showMoreCursor ? "true" : undefined}
+                    disabled={loadingGroup}
+                    onMouseDown={() => onSetCursor(showMoreNavKey)}
+                    onClick={() => onLoadMore(group.workbenchId)}
+                >
+                    {loadingGroup
+                        ? "Loading..."
+                        : `Show more (${formatNumber(Math.max(0, group.threadCount - group.threads.length))})`}
+                </button> : null}
+            </div>
+        )}
+    </div>;
+});
+
+function ActiveGroupAutoExpander({
+    openGroupsState,
+    openGroupsKey,
+    defaultExpandedGroups,
+    saveGroups,
+}: {
+    openGroupsState: {key: string; groups: Set<string> | null};
+    openGroupsKey: string;
+    defaultExpandedGroups: Set<string>;
+    saveGroups: (key: string, groups: Set<string>) => void;
+}): React.ReactNode {
+    const activeGroupKey = usePlaygroundSelector(s => {
+        const groupId = s.activeThread?.workbenchId
+            || s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+            || s.draftWorkbenchId
+            || "";
+        return groupKey(groupId);
+    });
+    const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
+    React.useEffect(() => {
+        if (openGroupsState.key !== openGroupsKey || openGroupsState.groups !== null) return;
+        if (!activeGroupKey || !currentThreadId) return;
+        if (defaultExpandedGroups.has(activeGroupKey)) return;
+        const next = new Set(defaultExpandedGroups);
+        next.add(activeGroupKey);
+        saveGroups(openGroupsKey, next);
+    }, [activeGroupKey, currentThreadId, openGroupsKey, defaultExpandedGroups, openGroupsState, saveGroups]);
+    return null;
 }
 
 function ThreadListNode({
@@ -153,14 +581,33 @@ function ThreadListNode({
     const client = store.getClient();
     const keyboard = usePlaygroundKeyboard();
     const threads = usePlaygroundSelector(s => s.threads);
+    const threadGroups = usePlaygroundSelector(s => s.threadGroups);
+    const loadingThreadGroups = usePlaygroundSelector(s => s.loadingThreadGroups);
     const workbenches = usePlaygroundSelector(s => s.workbenches);
     const loadingThreadIds = usePlaygroundSelector(s => s.loadingThreadIds);
     const unreadThreadIds = usePlaygroundSelector(s => s.unreadThreadIds);
-    const currentThreadId = usePlaygroundSelector(s => s.activeThread?.parentThreadId || s.activeThreadId);
-    const workspace = usePlaygroundSelector(selectActiveWorkspace);
+    const canStepThread = usePlaygroundSelector(s => {
+        const groupId = s.activeThread?.workbenchId
+            || s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+            || s.draftWorkbenchId
+            || "";
+        return s.threads.filter(t => (t.workbenchId ?? "") === groupId).length > 1;
+    });
+    const hasActiveWorkbenchGroup = usePlaygroundSelector(s => {
+        const groupId = s.activeThread?.workbenchId
+            || s.threads.find(t => t.id === s.activeThreadId)?.workbenchId
+            || s.draftWorkbenchId
+            || "";
+        return groupId !== "";
+    });
 
     const [operations, setOperations] = React.useState<Operation<PlaygroundThreadSummary>[]>([]);
-    const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(() => new Set());
+    const projectId = useProjectId();
+    const openGroupsKey = React.useMemo(() => playgroundOpenGroupsStorageKey(projectId), [projectId]);
+    const [openGroupsState, setOpenGroupsState] = React.useState<{key: string; groups: Set<string> | null}>(() => ({
+        key: openGroupsKey,
+        groups: readSavedOpenGroups(openGroupsKey),
+    }));
     const [nowMs, setNowMs] = React.useState(() => Date.now());
     const [cursorKey, setCursorKey] = React.useState<string | null>(null);
     const listRef = React.useRef<HTMLDivElement | null>(null);
@@ -173,6 +620,14 @@ function ThreadListNode({
         const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
         return () => window.clearInterval(timer);
     }, [hasRunningWorkbench]);
+
+    React.useEffect(() => {
+        if (openGroupsState.key === openGroupsKey) return;
+        setOpenGroupsState({
+            key: openGroupsKey,
+            groups: readSavedOpenGroups(openGroupsKey),
+        });
+    }, [openGroupsKey, openGroupsState.key]);
 
     const renameThread = React.useCallback(async (thread: PlaygroundThreadSummary) => {
         try {
@@ -209,14 +664,19 @@ function ThreadListNode({
 
     const orderedGroups = React.useMemo(() => {
         const workbenchById = new Map(workbenches.map(wb => [wb.id, wb]));
-        const grouped = new Map<string, {threads: PlaygroundThreadSummary[]; updatedAt: number}>();
-        grouped.set("", {threads: [], updatedAt: 0});
-        for (const wb of workbenches) grouped.set(wb.id, {threads: [], updatedAt: wb.updatedAt});
+        const groupStateById = new Map(threadGroups.map(group => [group.workbenchId, group]));
+        const grouped = new Map<string, {threads: PlaygroundThreadSummary[]; updatedAt: number; threadCount: number; next: string}>();
+        grouped.set("", {threads: [], updatedAt: 0, threadCount: groupStateById.get("")?.threadCount ?? 0, next: groupStateById.get("")?.next ?? ""});
+        for (const wb of workbenches) {
+            const group = groupStateById.get(wb.id);
+            grouped.set(wb.id, {threads: [], updatedAt: wb.updatedAt, threadCount: group?.threadCount ?? 0, next: group?.next ?? ""});
+        }
         for (const thread of threads) {
             const id = thread.workbenchId ?? "";
             let group = grouped.get(id);
             if (!group) {
-                group = {threads: [], updatedAt: 0};
+                const state = groupStateById.get(id);
+                group = {threads: [], updatedAt: 0, threadCount: state?.threadCount ?? 0, next: state?.next ?? ""};
                 grouped.set(id, group);
             }
             group.threads.push(thread);
@@ -228,56 +688,72 @@ function ThreadListNode({
                 workbenchId,
                 workbench: workbenchId === "" ? undefined : workbenchById.get(workbenchId),
                 threads: group.threads,
+                updatedAt: group.updatedAt,
+                threadCount: group.threadCount,
+                next: group.next,
             }));
         const chatGroup = groups.find(g => g.workbenchId === "")!;
         return [chatGroup, ...groups.filter(g => g.workbenchId !== "")];
-    }, [threads, workbenches]);
+    }, [threads, threadGroups, workbenches]);
 
-    const currentGroup = threads.find(t => t.id === currentThreadId)?.workbenchId ?? workspace.workbenchId;
-    const activeGroupKey = groupKey(currentGroup);
+    const defaultExpandedGroups = React.useMemo(() => {
+        const sorted = [...orderedGroups].sort((a, b) => {
+            if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+            return groupKey(a.workbenchId).localeCompare(groupKey(b.workbenchId));
+        });
+        return new Set(sorted.slice(0, 2).map(group => groupKey(group.workbenchId)));
+    }, [orderedGroups]);
+    const visibleExpandedGroups = openGroupsState.key === openGroupsKey && openGroupsState.groups !== null
+        ? openGroupsState.groups
+        : defaultExpandedGroups;
 
-    const setGroupCollapsed = (workbenchId: string, nextCollapsed?: boolean) => {
+    const saveGroups = React.useCallback((key: string, groups: Set<string>) => {
+        setOpenGroupsState({key, groups});
+        writeSavedOpenGroups(key, groups);
+    }, []);
+
+    const setGroupCollapsed = React.useCallback((workbenchId: string, nextCollapsed?: boolean) => {
         const key = groupKey(workbenchId);
-        setCollapsedGroups(prev => {
-            const has = prev.has(key);
-            const target = nextCollapsed === undefined ? !has : nextCollapsed;
-            if (has === target) return prev;
-            const next = new Set(prev);
-            if (target) next.add(key);
-            else next.delete(key);
-            return next;
-        });
-    };
-
-    React.useEffect(() => {
-        setCollapsedGroups(prev => {
-            if (!prev.has(activeGroupKey)) return prev;
-            const next = new Set(prev);
-            next.delete(activeGroupKey);
-            return next;
-        });
-    }, [activeGroupKey]);
+        const isOpen = visibleExpandedGroups.has(key);
+        const targetOpen = nextCollapsed === undefined ? !isOpen : !nextCollapsed;
+        if (isOpen === targetOpen) return;
+        const next = new Set(visibleExpandedGroups);
+        if (targetOpen) next.add(key);
+        else next.delete(key);
+        saveGroups(openGroupsKey, next);
+    }, [openGroupsKey, saveGroups, visibleExpandedGroups]);
 
     const navItems = React.useMemo<NavItem[]>(() => {
         const items: NavItem[] = [];
         for (const group of orderedGroups) {
             const key = groupKey(group.workbenchId);
-            const collapsed = collapsedGroups.has(key);
-            items.push({kind: "group", navKey: `group:${key}`, workbenchId: group.workbenchId, collapsed, threadCount: group.threads.length});
+            const collapsed = !visibleExpandedGroups.has(key);
+            items.push({kind: "group", navKey: `group:${key}`, workbenchId: group.workbenchId, collapsed, threadCount: group.threadCount});
             if (!collapsed) {
                 for (const thread of group.threads) {
                     items.push({kind: "thread", navKey: `thread:${thread.id}`, workbenchId: group.workbenchId, thread});
                 }
+                if (group.next !== "") {
+                    items.push({kind: "showMore", navKey: `showMore:${key}`, workbenchId: group.workbenchId});
+                }
             }
         }
         return items;
-    }, [collapsedGroups, orderedGroups]);
+    }, [visibleExpandedGroups, orderedGroups]);
 
-    const activeCursorKey = (cursorKey && navItems.some(i => i.navKey === cursorKey))
-        ? cursorKey
-        : (currentThreadId && navItems.some(i => i.navKey === `thread:${currentThreadId}`))
-            ? `thread:${currentThreadId}`
-            : (navItems[0]?.navKey ?? null);
+    const activeCursorKey = (() => {
+        if (cursorKey && navItems.some(i => i.navKey === cursorKey)) return cursorKey;
+        if (cursorKey?.startsWith("showMore:")) {
+            const key = cursorKey.slice("showMore:".length);
+            const group = orderedGroups.find(g => groupKey(g.workbenchId) === key);
+            const lastThread = group?.threads[group.threads.length - 1];
+            const lastThreadKey = lastThread ? `thread:${lastThread.id}` : null;
+            if (lastThreadKey && navItems.some(i => i.navKey === lastThreadKey)) return lastThreadKey;
+            const groupNavKey = `group:${key}`;
+            if (navItems.some(i => i.navKey === groupNavKey)) return groupNavKey;
+        }
+        return navItems[0]?.navKey ?? null;
+    })();
 
     const findNavEl = (navKey: string) => listRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(navKey)}"]`) ?? null;
     const clickWorkbenchTrigger = (navKey: string) => findNavEl(navKey)?.querySelector<HTMLButtonElement>('[data-workbench-switcher-trigger="true"]')?.click();
@@ -285,32 +761,53 @@ function ThreadListNode({
         window.requestAnimationFrame(() => findNavEl(navKey)?.scrollIntoView({block: "nearest"}));
     }, []);
 
-    const activeGroupThreads = React.useMemo(
-        () => orderedGroups.find(g => groupKey(g.workbenchId) === activeGroupKey)?.threads ?? [],
-        [activeGroupKey, orderedGroups],
-    );
+    const activeGroupKeyNow = () => {
+        const current = store.getState();
+        const groupId = current.activeThread?.workbenchId
+            || current.threads.find(t => t.id === current.activeThreadId)?.workbenchId
+            || current.draftWorkbenchId
+            || "";
+        return groupKey(groupId);
+    };
+
+    const activeGroupThreadsNow = () => {
+        const key = activeGroupKeyNow();
+        return orderedGroups.find(g => groupKey(g.workbenchId) === key)?.threads ?? [];
+    };
 
     const stepThread = (delta: -1 | 1) => {
-        if (activeGroupThreads.length < 2) return;
-        const idx = activeGroupThreads.findIndex(t => t.id === currentThreadId);
-        const nextIdx = idx < 0 ? 0 : (idx + delta + activeGroupThreads.length) % activeGroupThreads.length;
-        const target = activeGroupThreads[nextIdx];
+        const groupThreads = activeGroupThreadsNow();
+        if (groupThreads.length < 2) return;
+        const current = store.getState();
+        const currentThreadId = current.activeThread?.parentThreadId || current.activeThreadId;
+        const idx = groupThreads.findIndex(t => t.id === currentThreadId);
+        const nextIdx = idx < 0 ? 0 : (idx + delta + groupThreads.length) % groupThreads.length;
+        const target = groupThreads[nextIdx];
         if (!target) return;
         setCursorKey(`thread:${target.id}`);
         store.openThread(target.id);
+        for (let offset = 1; offset <= 2; offset++) {
+            const next = groupThreads[(nextIdx + offset) % groupThreads.length];
+            if (next && next.id !== target.id) store.prefetchThread(next.id);
+        }
+        const prev = groupThreads[(nextIdx - 1 + groupThreads.length) % groupThreads.length];
+        if (prev && prev.id !== target.id) store.prefetchThread(prev.id);
     };
 
-    usePlaygroundShortcutAction("prevThread", () => stepThread(-1), activeGroupThreads.length > 1);
-    usePlaygroundShortcutAction("nextThread", () => stepThread(1), activeGroupThreads.length > 1);
+    usePlaygroundShortcutAction("prevThread", () => stepThread(-1), canStepThread);
+    usePlaygroundShortcutAction("nextThread", () => stepThread(1), canStepThread);
 
     usePlaygroundShortcutAction("workbenchSettings", () => {
-        if (currentGroup === "") return;
+        const activeKey = activeGroupKeyNow();
+        if (activeKey === groupKey("")) return;
         onRequestSidebarOpen?.();
-        window.requestAnimationFrame(() => clickWorkbenchTrigger(`group:${activeGroupKey}`));
-    }, currentGroup !== "");
+        window.requestAnimationFrame(() => clickWorkbenchTrigger(`group:${activeKey}`));
+    }, hasActiveWorkbenchGroup);
 
     usePlaygroundShortcutAction("focusSidebar", () => {
         onRequestSidebarOpen?.();
+        const current = store.getState();
+        const currentThreadId = current.activeThread?.parentThreadId || current.activeThreadId;
         const targetKey = (currentThreadId && navItems.some(i => i.navKey === `thread:${currentThreadId}`))
             ? `thread:${currentThreadId}`
             : (activeCursorKey ?? navItems[0]?.navKey ?? null);
@@ -320,6 +817,21 @@ function ThreadListNode({
         }
         window.requestAnimationFrame(() => listRef.current?.focus({preventScroll: true}));
     });
+
+    const openThread = React.useCallback((threadId: string) => {
+        setCursorKey(`thread:${threadId}`);
+        store.openThread(threadId);
+        window.requestAnimationFrame(() => keyboard.focusZone("composer"));
+    }, [store, keyboard]);
+
+    const openThreadMenu = React.useCallback((thread: PlaygroundThreadSummary, left: number, top: number) => {
+        setOperations(threadOperations(thread));
+        queueMicrotask(() => openOperationsRef.current(left, top));
+    }, [threadOperations]);
+
+    const loadMoreThreads = React.useCallback((workbenchId: string) => {
+        store.loadMoreThreads(workbenchId);
+    }, [store]);
 
     const handleListKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
         if (playgroundIsEditableElement(ev.target)) return;
@@ -350,6 +862,19 @@ function ThreadListNode({
         if (nextIdx !== null) { stop(); moveTo(nextIdx); return; }
         if (ev.key === "w") { stop(); keyboard.triggerAction("newWorkbench"); return; }
         if (!currentItem) return;
+
+        if (currentItem.kind === "showMore") {
+            if (ev.key === "ArrowLeft" || ev.key === "h") {
+                stop();
+                const groupNavKey = `group:${groupKey(currentItem.workbenchId)}`;
+                setCursorKey(groupNavKey);
+                scrollNavKeyIntoView(groupNavKey);
+            } else if (ev.key === "Enter" || ev.key === " ") {
+                stop();
+                loadMoreThreads(currentItem.workbenchId);
+            }
+            return;
+        }
 
         if (currentItem.kind === "thread") {
             if (ev.key === "ArrowLeft" || ev.key === "h") {
@@ -398,114 +923,35 @@ function ThreadListNode({
             data-list-focused={keyboard.activeZone === "sidebar" ? "true" : undefined}
             onKeyDown={handleListKeyDown}
         >
+            <ActiveGroupAutoExpander
+                openGroupsState={openGroupsState}
+                openGroupsKey={openGroupsKey}
+                defaultExpandedGroups={defaultExpandedGroups}
+                saveGroups={saveGroups}
+            />
             {orderedGroups.map(group => {
                 const key = groupKey(group.workbenchId);
-                const collapsed = collapsedGroups.has(key);
-                const active = key === activeGroupKey;
-                const title = group.workbench?.name || (group.workbenchId === "" ? "Chats" : "Workbench");
-                const newThreadLabel = group.workbenchId === "" ? "New chat" : `New thread in ${title}`;
-                const remainingSecs = workbenchRemainingSeconds(group.workbench, workspace, nowMs);
-                const showTimeWarning = remainingSecs > 0 && remainingSecs < 3600;
-
-                return <div key={key} className="inference-workbench-group" data-active={active}>
-                    <div
-                        className="inference-workbench-heading"
-                        title={group.workbench?.folderPath ?? ""}
-                        data-nav-key={`group:${key}`}
-                        data-cursor={activeCursorKey === `group:${key}` ? "true" : undefined}
-                        onMouseDown={() => setCursorKey(`group:${key}`)}
-                    >
-                        <button
-                            type="button"
-                            className="inference-workbench-leading"
-                            aria-expanded={!collapsed}
-                            onClick={() => setGroupCollapsed(group.workbenchId)}
-                            title={collapsed ? `Expand ${title}` : `Collapse ${title}`}
-                        >
-                            {collapsed ? <Icon name="heroChevronRight" size={12}/> : <>
-                                <span className="icon-default"><Icon name={group.workbenchId === "" ? "heroChatBubbleLeftRight" : "heroFolderOpen"} size={13}/></span>
-                                <span className="icon-hover"><Icon name="heroChevronDown" size={12}/></span>
-                            </>}
-                        </button>
-                        <button
-                            type="button"
-                            className="inference-workbench-title-btn"
-                            aria-expanded={!collapsed}
-                            onClick={() => setGroupCollapsed(group.workbenchId)}
-                            title={title}
-                        >
-                            <span className="inference-workbench-title">{title}</span>
-                            {showTimeWarning ? <span className="workbench-time-warning" title="Less than an hour remaining">
-                                <Icon name="heroExclamationTriangle" size={11}/>
-                                {formatRemainingTime(remainingSecs)}
-                            </span> : null}
-                        </button>
-                        {group.workbenchId !== "" ? <WorkspaceSwitcher
-                            threadId={currentThreadId}
-                            workbench={group.workbench}
-                            isActive={active}
-                            badge={active ? <PlaygroundShortcutHint action="workbenchSettings" overlay/> : undefined}
-                        /> : null}
-                        {onNewThreadInWorkbench ? <button
-                            type="button"
-                            className="inference-workbench-add"
-                            aria-label={newThreadLabel}
-                            title={newThreadLabel}
-                            onClick={ev => { ev.preventDefault(); ev.stopPropagation(); onNewThreadInWorkbench(group.workbenchId); }}
-                        >
-                            <Icon name="heroPlus" size={12}/>
-                        </button> : null}
-                    </div>
-                    {collapsed ? null : group.threads.length === 0 ? (
-                        <div className="inference-workbench-empty">{group.workbenchId === "" ? "No chats yet" : "No threads yet"}</div>
-                    ) : (
-                        <div className="inference-thread-tabs">
-                            {group.threads.map(thread => {
-                                const threadActive = thread.id === currentThreadId;
-                                const openMenu = (left: number, top: number) => {
-                                    setOperations(threadOperations(thread));
-                                    queueMicrotask(() => openOperationsRef.current(left, top));
-                                };
-                                return <div
-                                    key={thread.id}
-                                    className="inference-thread-row"
-                                    data-active={threadActive}
-                                    data-nav-key={`thread:${thread.id}`}
-                                    data-cursor={activeCursorKey === `thread:${thread.id}` ? "true" : undefined}
-                                    onMouseDown={() => setCursorKey(`thread:${thread.id}`)}
-                                    onContextMenu={ev => { ev.preventDefault(); ev.stopPropagation(); setCursorKey(`thread:${thread.id}`); openMenu(ev.clientX, ev.clientY); }}
-                                >
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setCursorKey(`thread:${thread.id}`);
-                                            store.openThread(thread.id);
-                                            window.requestAnimationFrame(() => keyboard.focusZone("composer"));
-                                        }}
-                                    >
-                                        <ThreadRowGutter thread={thread} loading={loadingThreadIds.includes(thread.id)} unread={unreadThreadIds.includes(thread.id)}/>
-                                        <span className="inference-thread-row-title">{thread.title || "New thread"}</span>
-                                    </button>
-                                    {threadActive ? (
-                                        <button
-                                            type="button"
-                                            className="inference-thread-row-menu"
-                                            aria-label="Thread operations"
-                                            onClick={ev => {
-                                                ev.preventDefault();
-                                                ev.stopPropagation();
-                                                const rect = ev.currentTarget.getBoundingClientRect();
-                                                openMenu(rect.left, rect.bottom);
-                                            }}
-                                        >
-                                            <Icon name="ellipsis" size={12}/>
-                                        </button>
-                                    ) : null}
-                                </div>;
-                            })}
-                        </div>
-                    )}
-                </div>;
+                const threadCursorKey = group.threads.some(t => `thread:${t.id}` === activeCursorKey)
+                    ? activeCursorKey
+                    : null;
+                return <ThreadGroupRow
+                    key={key}
+                    group={group}
+                    collapsed={!visibleExpandedGroups.has(key)}
+                    groupCursor={activeCursorKey === `group:${key}`}
+                    showMoreCursor={activeCursorKey === `showMore:${key}`}
+                    threadCursorKey={threadCursorKey}
+                    nowMs={nowMs}
+                    loadingGroup={loadingThreadGroups.includes(group.workbenchId)}
+                    loadingThreadIds={loadingThreadIds}
+                    unreadThreadIds={unreadThreadIds}
+                    onToggle={setGroupCollapsed}
+                    onNewThread={onNewThreadInWorkbench}
+                    onOpenThread={openThread}
+                    onOpenThreadMenu={openThreadMenu}
+                    onSetCursor={setCursorKey}
+                    onLoadMore={loadMoreThreads}
+                />;
             })}
             <Operations
                 entityNameSingular="thread"
@@ -819,7 +1265,48 @@ function ContextWindowIndicator(): React.ReactNode {
     </div>;
 }
 
-export function PlaygroundThreadSidebar({
+function NewThreadSidebarButton({connected, client, onClick}: {
+    connected: boolean;
+    client: PlaygroundClient | null;
+    onClick: () => void;
+}): React.ReactNode {
+    const activeWorkbenchName = usePlaygroundSelector(s => {
+        const activeWorkbenchId = selectActiveWorkbenchId(s);
+        return activeWorkbenchId ? (s.workbenches.find(w => w.id === activeWorkbenchId)?.name ?? "") : "";
+    });
+    const tooltip = activeWorkbenchName ? `New thread in ${activeWorkbenchName}` : "New chat";
+    return <TooltipV2 tooltip={tooltip} disabled={!connected || !client}>
+        <button
+            type="button"
+            className="playground-sidebar-header-btn"
+            aria-label={tooltip}
+            disabled={!connected || !client}
+            style={{position: "relative"}}
+            onClick={onClick}
+        >
+            <Icon name="heroPencilSquare" size={15}/>
+            <PlaygroundShortcutHint action="newThread" overlay/>
+        </button>
+    </TooltipV2>;
+}
+
+function ThreadSidebarFooter(): React.ReactNode {
+    const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
+    const rootThreadId = usePlaygroundSelector(s => s.activeThread?.parentThreadId || s.activeThreadId);
+    const hasContextWindow = usePlaygroundSelector(s => {
+        const lq = s.activeThread?.lastQuery;
+        const tokens = (lq?.input ?? 0) + (lq?.cachedInput ?? 0) + (lq?.output ?? 0);
+        const cw = s.catalog?.models.find(m => m.name === s.selectedModelId)?.contextWindow ?? 0;
+        return tokens > 0 || cw > 0;
+    });
+    if (!hasContextWindow && rootThreadId === "") return null;
+    return <div className="playground-sidebar-footer-inner">
+        <TasksOverviewButton rootThreadId={rootThreadId} activeThreadId={currentThreadId}/>
+        <ContextWindowIndicator/>
+    </div>;
+}
+
+function PlaygroundThreadSidebarInner({
     width,
     onResizeWidth,
     showThreads,
@@ -838,20 +1325,7 @@ export function PlaygroundThreadSidebar({
     const client = store.getClient();
     const keyboard = usePlaygroundKeyboard();
     const connected = usePlaygroundSelector(selectIsConnected);
-    const currentThreadId = usePlaygroundSelector(s => s.activeThreadId);
-    const rootThreadId = usePlaygroundSelector(s => s.activeThread?.parentThreadId || s.activeThreadId);
     const connection = usePlaygroundSelector(s => s.connection);
-    const activeWorkbenchId = usePlaygroundSelector(selectActiveWorkbenchId);
-    const activeWorkbenchName = usePlaygroundSelector(s =>
-        activeWorkbenchId ? (s.workbenches.find(w => w.id === activeWorkbenchId)?.name ?? "") : "",
-    );
-    const hasContextWindow = usePlaygroundSelector(s => {
-        const lq = s.activeThread?.lastQuery;
-        const tokens = (lq?.input ?? 0) + (lq?.cachedInput ?? 0) + (lq?.output ?? 0);
-        const cw = s.catalog?.models.find(m => m.name === s.selectedModelId)?.contextWindow ?? 0;
-        return tokens > 0 || cw > 0;
-    });
-    const newThreadTooltip = activeWorkbenchName ? `New thread in ${activeWorkbenchName}` : "New chat";
     const projectSwitcherWrapRef = React.useRef<HTMLDivElement | null>(null);
     const newWorkbenchOpenRef = React.useRef<(() => void) | null>(null);
 
@@ -863,7 +1337,6 @@ export function PlaygroundThreadSidebar({
         newWorkbenchOpenRef.current?.();
     }, connected && Boolean(client));
 
-    const hasFooter = hasContextWindow || rootThreadId !== "";
     const controlsTooltip = `Keyboard shortcuts (${playgroundShortcutCompact("showControls")})`;
 
     const header = <div className="playground-sidebar-header-row">
@@ -872,19 +1345,7 @@ export function PlaygroundThreadSidebar({
             <PlaygroundShortcutHint action="switchProject" overlay/>
         </div>
         <div className="playground-sidebar-header-actions">
-            <TooltipV2 tooltip={newThreadTooltip} disabled={!connected || !client}>
-                <button
-                    type="button"
-                    className="playground-sidebar-header-btn"
-                    aria-label={newThreadTooltip}
-                    disabled={!connected || !client}
-                    style={{position: "relative"}}
-                    onClick={onNewThread}
-                >
-                    <Icon name="heroPencilSquare" size={15}/>
-                    <PlaygroundShortcutHint action="newThread" overlay/>
-                </button>
-            </TooltipV2>
+            <NewThreadSidebarButton connected={connected} client={client} onClick={onNewThread}/>
             <NewWorkbenchButton
                 disabled={!connected}
                 className="playground-sidebar-header-btn"
@@ -912,16 +1373,11 @@ export function PlaygroundThreadSidebar({
             <div style={{display: "flex", alignItems: "center", gap: 2, width: "100%", paddingLeft: 6}}>
                 <PlaygroundShortcutHint action="focusSidebar"/>
                 <span style={{flex: 1}}/>
-                <IconButton tooltip="Settings" icon="heroCog6Tooth" onClick={() => keyboard.openSettings("instructions")}/>
                 <IconButton tooltip={controlsTooltip} icon="heroQuestionMarkCircle" onClick={() => keyboard.openSettings("controls")}/>
+                <IconButton tooltip="Settings" icon="heroCog6Tooth" onClick={() => keyboard.openSettings("instructions")}/>
             </div>
         }
-        footer={hasFooter ? (
-            <div className="playground-sidebar-footer-inner">
-                <TasksOverviewButton rootThreadId={rootThreadId} activeThreadId={currentThreadId}/>
-                <ContextWindowIndicator/>
-            </div>
-        ) : undefined}
+        footer={<ThreadSidebarFooter/>}
     >
         {connection.ready ? (
             <ThreadListNode onNewThreadInWorkbench={onNewThreadInWorkbench} onRequestSidebarOpen={onRequestSidebarOpen}/>
@@ -934,3 +1390,5 @@ export function PlaygroundThreadSidebar({
         )}
     </ResizableSidebar>;
 }
+
+export const PlaygroundThreadSidebar = React.memo(PlaygroundThreadSidebarInner);

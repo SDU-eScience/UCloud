@@ -324,7 +324,9 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         box-sizing: border-box;
         transition: border-color 120ms ease, box-shadow 120ms ease;
     }
-    ${k}[data-pane-active="true"] { border-color: var(--primaryMain); }
+    ${k}[data-pane-active="true"] {
+        border-color: var(--primaryMain);
+    }
     ${k} .dock-header {
         display: flex;
         align-items: center;
@@ -342,7 +344,8 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         min-width: 0;
         flex: 1;
     }
-    ${k} .dock-title, ${k} .dock-folder-chip-label {
+    ${k} .dock-title,
+    ${k} .dock-folder-chip-label {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -383,7 +386,10 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         cursor: pointer;
         transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
     }
-    ${k} .dock-tab:hover { background: var(--ws-hover, var(--rowHover)); color: var(--textPrimary); }
+    ${k} .dock-tab:hover {
+        background: var(--ws-hover, var(--rowHover));
+        color: var(--textPrimary);
+    }
     ${k} .dock-tab[data-active="true"] {
         background: var(--ws-active, var(--rowActive));
         border-color: var(--playground-border, var(--borderColor));
@@ -400,8 +406,20 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         overscroll-behavior: contain;
         box-sizing: border-box;
     }
-    ${k} .dock-prompt-text { font-size: 13.5px; line-height: 1.45; color: var(--textPrimary); margin: 0; overflow-wrap: anywhere; }
-    ${k} .dock-subtext { font-size: 12px; line-height: 1.45; color: var(--textSecondary); margin: 0; overflow-wrap: anywhere; }
+    ${k} .dock-prompt-text {
+        font-size: 13.5px;
+        line-height: 1.45;
+        color: var(--textPrimary);
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+    ${k} .dock-subtext {
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--textSecondary);
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
     ${k} .dock-code-pill {
         display: inline-flex;
         align-items: center;
@@ -426,7 +444,10 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         border-radius: 6px;
         background: var(--backgroundDefault);
     }
-    ${k} .dock-folder-chip-label { flex: 1; font-size: 13px; }
+    ${k} .dock-folder-chip-label {
+        flex: 1;
+        font-size: 13px;
+    }
     ${k} .dock-diff {
         margin: 0;
         padding: 10px 12px;
@@ -441,12 +462,31 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         white-space: pre-wrap;
         word-break: break-word;
     }
-    ${k} .dock-diff-line { padding: 0 4px; border-radius: 2px; color: var(--textPrimary); }
-    ${k} .dock-diff-line[data-kind="add"] { background: rgba(34, 197, 94, 0.14); color: var(--successMain); }
-    ${k} .dock-diff-line[data-kind="remove"] { background: rgba(239, 68, 68, 0.14); color: var(--errorMain); }
-    ${k} .dock-options { display: flex; flex-direction: column; gap: 3px; }
-    ${k} .dock-confirm-list { display: flex; flex-direction: column; gap: 4px; }
-    ${k} .dock-option, ${k} .dock-confirm-row {
+    ${k} .dock-diff-line {
+        padding: 0 4px;
+        border-radius: 2px;
+        color: var(--textPrimary);
+    }
+    ${k} .dock-diff-line[data-kind="add"] {
+        background: rgba(34, 197, 94, 0.14);
+        color: var(--successMain);
+    }
+    ${k} .dock-diff-line[data-kind="remove"] {
+        background: rgba(239, 68, 68, 0.14);
+        color: var(--errorMain);
+    }
+    ${k} .dock-options {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+    }
+    ${k} .dock-confirm-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+    ${k} .dock-option,
+    ${k} .dock-confirm-row {
         width: 100%;
         padding: 8px 10px;
         border: 0;
@@ -462,10 +502,15 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         box-sizing: border-box;
         transition: background-color 100ms ease;
     }
-    ${k} .dock-option:hover, ${k} .dock-option[data-cursor="true"], ${k} .dock-confirm-row:hover {
+    ${k} .dock-option:hover,
+    ${k} .dock-option[data-cursor="true"],
+    ${k} .dock-confirm-row:hover {
         background: var(--ws-hover, var(--rowHover));
     }
-    ${k} .dock-option:disabled { opacity: 0.5; cursor: not-allowed; }
+    ${k} .dock-option:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
     ${k} .dock-option-index {
         flex: none;
         min-width: 18px;
@@ -480,11 +525,39 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         padding: 0 4px;
         box-sizing: border-box;
     }
-    ${k} .dock-option-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    ${k} .dock-option-label { font-size: 13px; font-weight: 500; color: var(--textPrimary); line-height: 1.35; overflow-wrap: anywhere; }
-    ${k} .dock-option-desc, ${k} .dock-confirm-question { font-size: 12px; color: var(--textSecondary); line-height: 1.35; overflow-wrap: anywhere; }
-    ${k} .dock-confirm-answer { font-size: 13px; font-weight: 500; color: var(--textPrimary); line-height: 1.35; overflow-wrap: anywhere; }
-    ${k} .dock-confirm-unanswered { font-size: 12.5px; color: var(--textSecondary); font-style: italic; }
+    ${k} .dock-option-body {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+    ${k} .dock-option-label {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--textPrimary);
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+    }
+    ${k} .dock-option-desc,
+    ${k} .dock-confirm-question {
+        font-size: 12px;
+        color: var(--textSecondary);
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+    }
+    ${k} .dock-confirm-answer {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--textPrimary);
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+    }
+    ${k} .dock-confirm-unanswered {
+        font-size: 12.5px;
+        color: var(--textSecondary);
+        font-style: italic;
+    }
     ${k} .dock-option-mark {
         flex: none;
         width: 18px;
@@ -507,8 +580,16 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         background: transparent;
         color: var(--primaryContrast, white);
     }
-    ${k} .dock-checkbox[data-checked="true"] { border-color: var(--primaryMain); background: var(--primaryMain); }
-    ${k} .dock-custom-input-wrap { padding: 4px 10px 6px 38px; display: flex; align-items: center; gap: 8px; }
+    ${k} .dock-checkbox[data-checked="true"] {
+        border-color: var(--primaryMain);
+        background: var(--primaryMain);
+    }
+    ${k} .dock-custom-input-wrap {
+        padding: 4px 10px 6px 38px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
     ${k} .dock-footer {
         display: flex;
         align-items: center;
@@ -519,10 +600,33 @@ export const PlaygroundPromptDockClass = injectStyle("playground-prompt-dock", k
         flex: none;
         flex-wrap: wrap;
     }
-    ${k} .dock-hints { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--textSecondary); }
-    ${k} .dock-hint-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-    ${k} .dock-hint-item .${ShortcutClass} { font-family: var(--sansSerif); mix-blend-mode: normal; font-size: 10px; height: 16px; padding: 0 4px; }
-    ${k} .dock-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    ${k} .dock-hints {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 11px;
+        color: var(--textSecondary);
+    }
+    ${k} .dock-hint-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+    }
+    ${k} .dock-hint-item .${ShortcutClass} {
+        font-family: var(--sansSerif);
+        mix-blend-mode: normal;
+        font-size: 10px;
+        height: 16px;
+        padding: 0 4px;
+    }
+    ${k} .dock-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+    }
 `);
 
 export interface PlaygroundPromptDockProps {

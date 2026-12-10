@@ -605,7 +605,9 @@ export function PlaygroundSettingsModal(): React.ReactNode {
 }
 
 const PlaygroundSettingsModalClass = injectStyle("playground-settings-modal", k => `
-    ${k}, ${k} .editor-subpanel, ${k} .controls-tab-wrap {
+    ${k},
+    ${k} .editor-subpanel,
+    ${k} .controls-tab-wrap {
         display: flex;
         flex-direction: column;
         flex: 1 1 auto;

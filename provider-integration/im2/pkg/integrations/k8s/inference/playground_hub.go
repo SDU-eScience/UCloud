@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ import (
 )
 
 const (
-	playgroundWireVersion     = 8
+	playgroundWireVersion     = 9
 	playgroundWireHeaderBytes = 9
 	playgroundWireMaxPayload  = 16 * 1024 * 1024
 
@@ -50,6 +51,7 @@ const (
 	playgroundOpRpcAttachmentDelete             uint8 = 0x32
 	playgroundOpRpcAttachmentConvert            uint8 = 0x33
 	playgroundOpRpcWorkspaceSuggestFolder       uint8 = 0x34
+	playgroundOpRpcThreadSummariesPage          uint8 = 0x35
 	playgroundOpRpcWorkbenchSave                uint8 = 0x36
 	playgroundOpRpcWorkbenchDelete              uint8 = 0x37
 	playgroundOpRpcWorkbenchGetInitScript       uint8 = 0x38
@@ -258,6 +260,19 @@ type playgroundWireThreadSummary struct {
 	HasPendingApproval bool   `json:"hasPendingApproval"`
 }
 
+type playgroundWireThreadGroup struct {
+	WorkbenchId string `json:"workbenchId"`
+	ThreadCount int    `json:"threadCount"`
+	Next        string `json:"next"`
+}
+
+type playgroundWireThreadPage struct {
+	WorkbenchId string                        `json:"workbenchId"`
+	Threads     []playgroundWireThreadSummary `json:"threads"`
+	Next        string                        `json:"next"`
+	Total       int                           `json:"total"`
+}
+
 type playgroundWireThreadDetail struct {
 	Id                 string                        `json:"id"`
 	Title              string                        `json:"title"`
@@ -299,6 +314,7 @@ type playgroundWireHelloAck struct {
 	Catalog          *playgroundWireCatalog        `json:"catalog"`
 	Workbenches      []playgroundWireWorkbench     `json:"workbenches"`
 	ThreadSummaries  []playgroundWireThreadSummary `json:"threadSummaries"`
+	ThreadGroups     []playgroundWireThreadGroup   `json:"threadGroups"`
 	ActiveThread     *playgroundWireThreadDetail   `json:"activeThread"`
 	LoadingThreadIds []string                      `json:"loadingThreadIds"`
 }
@@ -549,6 +565,107 @@ func (app *InferencePlaygroundApp) hubThreadSummaryLocked(t *playgroundChatThrea
 	}
 }
 
+func (app *InferencePlaygroundApp) hubInitialThreadPagesLocked(pageSize int) ([]playgroundWireThreadGroup, []playgroundWireThreadSummary) {
+	if pageSize <= 0 {
+		pageSize = playgroundThreadInitialPage
+	}
+
+	type groupState struct {
+		workbenchId string
+		threadCount int
+		latest      int64
+		page        []*playgroundChatThread
+	}
+	groups := map[string]*groupState{}
+	var order []string
+	for _, id := range app.ThreadOrder {
+		thread, ok := app.threadByIdLocked(id)
+		if !ok {
+			continue
+		}
+		group, ok := groups[thread.WorkbenchId]
+		if !ok {
+			group = &groupState{workbenchId: thread.WorkbenchId, latest: thread.UpdatedAt}
+			groups[thread.WorkbenchId] = group
+			order = append(order, thread.WorkbenchId)
+		}
+		group.threadCount++
+		if len(group.page) < pageSize {
+			group.page = append(group.page, thread)
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a := groups[order[i]]
+		b := groups[order[j]]
+		if a.latest != b.latest {
+			return a.latest > b.latest
+		}
+		return a.workbenchId < b.workbenchId
+	})
+
+	groupResult := make([]playgroundWireThreadGroup, 0, len(order))
+	summaries := make([]playgroundWireThreadSummary, 0, len(order)*pageSize)
+	for _, workbenchId := range order {
+		group := groups[workbenchId]
+		next := ""
+		if group.threadCount > len(group.page) && len(group.page) > 0 {
+			last := group.page[len(group.page)-1]
+			next = playgroundThreadPageKey(last.UpdatedAt, last.Id)
+		}
+		groupResult = append(groupResult, playgroundWireThreadGroup{
+			WorkbenchId: group.workbenchId,
+			ThreadCount: group.threadCount,
+			Next:        next,
+		})
+		for _, thread := range group.page {
+			summaries = append(summaries, app.hubThreadSummaryLocked(thread))
+		}
+	}
+	return groupResult, summaries
+}
+
+func (app *InferencePlaygroundApp) hubThreadPageLocked(workbenchId string, next string, itemsPerPage int) playgroundWireThreadPage {
+	limit := playgroundThreadPageLimit(itemsPerPage)
+	cursorUpdatedAt, cursorId, hasCursor := playgroundThreadPageParseKey(next)
+	started := !hasCursor
+
+	summaries := make([]playgroundWireThreadSummary, 0, limit)
+	total := 0
+	nextOut := ""
+	pageDone := false
+	var lastIncluded *playgroundChatThread
+	for _, id := range app.ThreadOrder {
+		thread, ok := app.threadByIdLocked(id)
+		if !ok || thread.WorkbenchId != workbenchId {
+			continue
+		}
+		total++
+		if !started {
+			if thread.UpdatedAt < cursorUpdatedAt || (thread.UpdatedAt == cursorUpdatedAt && thread.Id > cursorId) {
+				started = true
+			} else {
+				continue
+			}
+		}
+		if pageDone {
+			continue
+		}
+		if len(summaries) < limit {
+			summaries = append(summaries, app.hubThreadSummaryLocked(thread))
+			lastIncluded = thread
+			continue
+		}
+		nextOut = playgroundThreadPageKey(lastIncluded.UpdatedAt, lastIncluded.Id)
+		pageDone = true
+	}
+	return playgroundWireThreadPage{
+		WorkbenchId: workbenchId,
+		Threads:     summaries,
+		Next:        nextOut,
+		Total:       total,
+	}
+}
+
 func (app *InferencePlaygroundApp) prepareWirePart(p playgroundChatMessagePart) playgroundWirePart {
 	if p.ImagePath != "" {
 		if playgroundVideoPathValid(p.ImagePath) {
@@ -673,6 +790,7 @@ func playgroundHandleWebSocket(conn *ws.Conn, lookupSession func(token string) (
 	_ = conn.SetReadDeadline(time.Time{})
 
 	app := playgroundHubAcquire(owner)
+	app.ensureThreadLoaded(hello.ActiveThreadId)
 	client := &playgroundWsConn{
 		conn:           conn,
 		send:           make(chan []byte, playgroundWsSendQueueCap),
@@ -776,6 +894,7 @@ func (app *InferencePlaygroundApp) hubBuildHelloAckLocked(client *playgroundWsCo
 				Replayed:         true,
 				Workbenches:      []playgroundWireWorkbench{},
 				ThreadSummaries:  []playgroundWireThreadSummary{},
+				ThreadGroups:     []playgroundWireThreadGroup{},
 				LoadingThreadIds: util.NonNilSlice(slices.Clone(app.LoadingThreadIds)),
 			}
 			return playgroundWireEncodeJSON(playgroundOpHelloAck, app.seq, 0, ack), replay
@@ -791,15 +910,24 @@ func (app *InferencePlaygroundApp) hubBuildHelloAckLocked(client *playgroundWsCo
 	for _, wb := range app.Workbenches {
 		wbs = append(wbs, playgroundWireWorkbenchFrom(wb))
 	}
-	summaries := make([]playgroundWireThreadSummary, 0, len(app.Threads))
-	for i := range app.Threads {
-		summaries = append(summaries, app.hubThreadSummaryLocked(&app.Threads[i]))
-	}
+	threadGroups, summaries := app.hubInitialThreadPagesLocked(playgroundThreadInitialPage)
 	var active *playgroundWireThreadDetail
 	if hello.ActiveThreadId != "" {
-		if t, ok := app.threadByIdLocked(hello.ActiveThreadId); ok && (hello.ActiveThreadRev <= 0 || t.Revision != hello.ActiveThreadRev) {
-			d := app.hubThreadDetailLocked(t)
-			active = &d
+		if t, ok := app.threadByIdLocked(hello.ActiveThreadId); ok {
+			found := false
+			for i := range summaries {
+				if summaries[i].Id == t.Id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				summaries = append(summaries, app.hubThreadSummaryLocked(t))
+			}
+			if !t.Loaded || hello.ActiveThreadRev <= 0 || t.Revision != hello.ActiveThreadRev {
+				d := app.hubThreadDetailLocked(t)
+				active = &d
+			}
 		}
 	}
 	ack := playgroundWireHelloAck{
@@ -809,6 +937,7 @@ func (app *InferencePlaygroundApp) hubBuildHelloAckLocked(client *playgroundWsCo
 		Catalog:          catPtr,
 		Workbenches:      wbs,
 		ThreadSummaries:  summaries,
+		ThreadGroups:     threadGroups,
 		ActiveThread:     active,
 		LoadingThreadIds: util.NonNilSlice(slices.Clone(app.LoadingThreadIds)),
 	}
@@ -1055,19 +1184,31 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		req, err := playgroundWireDecodeJSON[struct {
 			ThreadId string `json:"threadId"`
 			KnownRev int64  `json:"knownRev"`
+			Prefetch bool   `json:"prefetch"`
 		}](frame.Payload)
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
-		client.activeThreadId = req.ThreadId
-		if t, ok := app.threadByIdLocked(req.ThreadId); ok && (req.KnownRev <= 0 || t.Revision != req.KnownRev) {
-			detail := app.hubThreadDetailLocked(t)
+		if !req.Prefetch {
+			client.activeThreadId = req.ThreadId
+		}
+		if t, ok := app.threadByIdLocked(req.ThreadId); ok {
+			if !t.Loaded || req.KnownRev <= 0 || t.Revision != req.KnownRev {
+				detail := app.hubThreadDetailLocked(t)
+				app.mu.Unlock()
+				client.enqueue(playgroundWireEncodeJSON(playgroundOpThreadOpened, 0, 0, detail))
+				return
+			}
 			app.mu.Unlock()
-			client.enqueue(playgroundWireEncodeJSON(playgroundOpThreadOpened, 0, 0, detail))
 			return
 		}
+		if !req.Prefetch {
+			client.activeThreadId = ""
+		}
 		app.mu.Unlock()
+		client.enqueue(playgroundWireEncodeJSON(playgroundOpThreadRemoved, 0, 0, map[string]string{"threadId": req.ThreadId}))
 
 	case playgroundOpThreadCreate:
 		req, _ := playgroundWireDecodeJSON[struct {
@@ -1092,6 +1233,7 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
 		app.renameThreadLocked(req.ThreadId, req.Title)
 		app.mu.Unlock()
@@ -1121,8 +1263,24 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
-		app.sendMessageLocked(req.ThreadId, req.WorkbenchId, req.ModelId, req.ReasoningEffort, req.Prompt, req.ImageRef, req.AudioRef, req.Attachments)
+		if strings.TrimSpace(req.Prompt) == "" && len(req.Attachments) == 0 {
+			app.mu.Unlock()
+			return
+		}
+		threadId := req.ThreadId
+		if threadId == "" {
+			threadId = app.createThreadLocked(req.WorkbenchId)
+			client.activeThreadId = threadId
+			if t, ok := app.threadByIdLocked(threadId); ok {
+				detail := app.hubThreadDetailLocked(t)
+				app.mu.Unlock()
+				client.enqueue(playgroundWireEncodeJSON(playgroundOpThreadOpened, 0, 0, detail))
+				app.mu.Lock()
+			}
+		}
+		app.sendMessageLocked(threadId, req.WorkbenchId, req.ModelId, req.ReasoningEffort, req.Prompt, req.ImageRef, req.AudioRef, req.Attachments)
 		app.mu.Unlock()
 
 	case playgroundOpThreadStop:
@@ -1145,6 +1303,7 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
 		app.regenerateThreadLocked(req.ThreadId, req.ModelId, req.MessageIndex)
 		app.mu.Unlock()
@@ -1162,6 +1321,7 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if req.Format != "" && req.Format != "text" {
 			prompt += " " + req.Format
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
 		app.sendMessageLocked(req.ThreadId, "", "", "", prompt, "", req.FileId, nil)
 		app.mu.Unlock()
@@ -1175,6 +1335,7 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
 		app.handleApprovalResponseLocked(req.ThreadId, req.Kind, req.playgroundApprovalDecision)
 		app.mu.Unlock()
@@ -1187,6 +1348,7 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ThreadId)
 		app.mu.Lock()
 		app.resolveInternetPermissionLocked(req.ThreadId, req.Granted)
 		app.mu.Unlock()
@@ -1201,6 +1363,9 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		}](frame.Payload)
 		if err != nil {
 			return
+		}
+		if req.ThreadId != "" && !req.NewThread {
+			app.ensureThreadLoaded(req.ThreadId)
 		}
 		app.mu.Lock()
 		app.handleWorkspaceAttachLocked(req.ThreadId, req.JobId, req.FolderPath, req.WorkbenchId, req.NewThread)
@@ -1235,6 +1400,7 @@ func (app *InferencePlaygroundApp) hubHandleFrame(client *playgroundWsConn, fram
 		if err != nil {
 			return
 		}
+		app.ensureThreadLoaded(req.ParentThreadId)
 		app.playgroundRefreshThreadProcesses(req.ParentThreadId)
 	}
 }
@@ -1333,6 +1499,21 @@ func (app *InferencePlaygroundApp) hubHandleRpc(client *playgroundWsConn, frame 
 			return
 		}
 		app.hubSendRpcOk(client, reqId, map[string]string{"path": app.playgroundSuggestFolder(req.ThreadId, req.SuggestedName)})
+
+	case playgroundOpRpcThreadSummariesPage:
+		req, err := playgroundWireDecodeJSON[struct {
+			WorkbenchId  string `json:"workbenchId"`
+			Next         string `json:"next"`
+			ItemsPerPage int    `json:"itemsPerPage"`
+		}](frame.Payload)
+		if err != nil {
+			app.hubSendRpcErr(client, reqId, http.StatusBadRequest, "Invalid request")
+			return
+		}
+		app.mu.Lock()
+		page := app.hubThreadPageLocked(req.WorkbenchId, req.Next, req.ItemsPerPage)
+		app.mu.Unlock()
+		app.hubSendRpcOk(client, reqId, page)
 
 	case playgroundOpRpcWorkbenchSave:
 		req, err := playgroundWireDecodeJSON[playgroundWorkbenchSaveRequest](frame.Payload)

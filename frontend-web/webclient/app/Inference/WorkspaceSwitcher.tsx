@@ -159,19 +159,18 @@ export function NewWorkbenchButton({disabled = false, className, badge, openRef}
 }): React.ReactNode {
     const store = usePlaygroundStore();
     const client = store.getClient();
-    const threadId = usePlaygroundSelector(s => s.activeThreadId);
-    const workspace = usePlaygroundSelector(selectActiveWorkspace);
 
     const open = React.useCallback(() => {
         if (disabled || !client) return;
+        const state = store.getState();
         store.beginWorkbenchFlow({
             mode: "new",
-            threadId,
-            providerId: workspace.providerId,
-            folderPath: workspace.folderPath,
+            threadId: state.activeThreadId,
+            providerId: selectActiveWorkspace(state).providerId,
+            folderPath: selectActiveWorkspace(state).folderPath,
             workbenchId: "",
         });
-    }, [client, disabled, store, threadId, workspace.folderPath, workspace.providerId]);
+    }, [client, disabled, store]);
 
     React.useEffect(() => {
         if (!openRef) return;
@@ -196,13 +195,13 @@ export function NewWorkbenchButton({disabled = false, className, badge, openRef}
     </TooltipV2>;
 }
 
-export function WorkspaceSwitcher({
-    threadId,
+const EMPTY_LIVE_WORKSPACE = emptyWorkspaceStatus("", "");
+
+function WorkspaceSwitcherInner({
     workbench,
     isActive = false,
     badge,
 }: {
-    threadId: string;
     workbench?: PlaygroundWorkbench;
     isActive?: boolean;
     badge?: React.ReactNode;
@@ -210,23 +209,27 @@ export function WorkspaceSwitcher({
     const dispatch = useDispatch();
     const store = usePlaygroundStore();
     const client = store.getClient();
-    const liveWorkspace = usePlaygroundSelector(selectActiveWorkspace);
+    const liveWorkspace = usePlaygroundSelector(s => {
+        if (!isActive) return null;
+        const active = selectActiveWorkspace(s);
+        return active.workbenchId === (workbench?.id ?? "") ? active : null;
+    });
     const workbenches = usePlaygroundSelector(s => s.workbenches);
     const connected = usePlaygroundSelector(selectIsConnected);
     const connectionStatus = usePlaygroundSelector(selectConnectionStatus);
 
-    const liveWorkbench = workbenches.find(item => item.id === liveWorkspace.workbenchId);
-    const liveMatchesGroup = liveWorkspace.workbenchId === (workbench?.id ?? "");
+    const liveWorkbench = liveWorkspace ? workbenches.find(item => item.id === liveWorkspace.workbenchId) : undefined;
+    const liveMatchesGroup = liveWorkspace !== null;
     const scopedWorkbench = (isActive && liveMatchesGroup ? liveWorkbench : undefined) ?? workbench;
     const useLiveWorkspace = isActive && liveMatchesGroup;
-    const workspace: PlaygroundWorkspaceStatus = useLiveWorkspace ? liveWorkspace : {
-        ...emptyWorkspaceStatus(scopedWorkbench?.providerId ?? liveWorkspace.providerId, scopedWorkbench?.id ?? ""),
+    const workspace: PlaygroundWorkspaceStatus = useLiveWorkspace && liveWorkspace ? liveWorkspace : {
+        ...emptyWorkspaceStatus(scopedWorkbench?.providerId ?? "", scopedWorkbench?.id ?? ""),
         attached: Boolean(scopedWorkbench?.jobId && (scopedWorkbench.jobState === "RUNNING" || scopedWorkbench.jobState === "IN_QUEUE")),
         workbenchName: scopedWorkbench?.name ?? "",
         jobId: scopedWorkbench?.jobId ?? "",
         appName: scopedWorkbench?.appName ?? "",
         state: scopedWorkbench?.jobState ?? "",
-        timeRemainingSeconds: workbenchRemainingSeconds(scopedWorkbench, liveWorkspace, Date.now()),
+        timeRemainingSeconds: workbenchRemainingSeconds(scopedWorkbench, liveWorkspace ?? EMPTY_LIVE_WORKSPACE, Date.now()),
         folderPath: scopedWorkbench?.folderPath ?? "",
     };
 
@@ -341,6 +344,7 @@ export function WorkspaceSwitcher({
     }, [open]);
 
     const handleExposePort = async () => {
+        const threadId = store.getState().activeThreadId;
         if (!client || !threadId || busyAction) return;
         const parsedPort = parseInt(exposePort.trim(), 10);
         if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
@@ -367,7 +371,7 @@ export function WorkspaceSwitcher({
         if (!workspace.jobId || busyAction) return;
         setBusyAction("extend");
         try {
-            await extendWorkbenchJob(workspace.jobId, hours, client, threadId);
+            await extendWorkbenchJob(workspace.jobId, hours, client, store.getState().activeThreadId);
         } catch (err) {
             sendFailureNotification(errorMessageOrDefault(err, "Could not extend job time."));
         } finally {
@@ -381,7 +385,7 @@ export function WorkspaceSwitcher({
         try {
             await callAPI(JobsApi.terminate(bulkRequestOf({id: workspace.jobId})));
             setOpen(false);
-            client?.refreshWorkspace(threadId);
+            client?.refreshWorkspace(store.getState().activeThreadId);
         } catch (err) {
             sendFailureNotification(errorMessageOrDefault(err, "Could not stop job."));
         } finally {
@@ -477,7 +481,7 @@ export function WorkspaceSwitcher({
                                     setOpen(false);
                                     store.beginWorkbenchFlow({
                                         mode: "edit",
-                                        threadId,
+                                        threadId: store.getState().activeThreadId,
                                         providerId: scopedWorkbench?.providerId || workspace.providerId,
                                         folderPath: scopedWorkbench?.folderPath || workspace.folderPath,
                                         workbenchId: scopedWorkbench?.id ?? "",
@@ -629,6 +633,8 @@ export function WorkspaceSwitcher({
         ) : null}
     </SwitcherRoot>;
 }
+
+export const WorkspaceSwitcher = React.memo(WorkspaceSwitcherInner);
 
 export function WorkspaceInterfacePart({jobId, name, port, path}: {
     jobId: string;

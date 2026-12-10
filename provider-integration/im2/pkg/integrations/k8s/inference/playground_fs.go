@@ -1,14 +1,17 @@
 package inference
 
 import (
+	"bufio"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
@@ -18,7 +21,6 @@ import (
 const (
 	playgroundChatsSubPath            = "Inference/Chats"
 	playgroundWorkbenchesSubPath      = "Inference/Chats/Workbenches"
-	playgroundThreadLoadLimit         = 30
 	playgroundThreadMaxJSONSize       = 8 * 1024 * 1024
 	playgroundWorkbenchMaxJSONSize    = 1024 * 1024
 	playgroundWorkbenchMaxInitScript  = 512 * 1024
@@ -201,20 +203,21 @@ type playgroundWorkbench struct {
 
 type playgroundPersistedThread struct {
 	Version         int                           `json:"version"`
+	IndexMetadata   bool                          `json:"indexMetadata,omitempty"`
 	Id              string                        `json:"id"`
 	Title           string                        `json:"title"`
 	CreatedAt       string                        `json:"createdAt"`
 	UpdatedAt       string                        `json:"updatedAt"`
 	Revision        int64                         `json:"revision,omitempty"`
-	Usage           InferencePlaygroundTokenUsage `json:"usage"`
-	LastQuery       InferencePlaygroundTokenUsage `json:"lastQuery"`
-	Messages        []playgroundPersistedMessage  `json:"messages"`
-	InternetAccess  string                        `json:"internetAccess,omitempty"`
+	WorkbenchId     string                        `json:"workbenchId,omitempty"`
 	Workspace       *playgroundWorkspaceRef       `json:"workspace,omitempty"`
 	WorkspaceFolder string                        `json:"workspaceFolder,omitempty"`
-	WorkbenchId     string                        `json:"workbenchId,omitempty"`
-	MachineOptions  []playgroundMachineOption     `json:"machineOptions,omitempty"`
 	RunState        string                        `json:"runState,omitempty"`
+	Messages        []playgroundPersistedMessage  `json:"messages"`
+	Usage           InferencePlaygroundTokenUsage `json:"usage"`
+	LastQuery       InferencePlaygroundTokenUsage `json:"lastQuery"`
+	InternetAccess  string                        `json:"internetAccess,omitempty"`
+	MachineOptions  []playgroundMachineOption     `json:"machineOptions,omitempty"`
 	PendingApproval *playgroundPendingApproval    `json:"pendingApproval,omitempty"`
 	Compactions     []playgroundCompactionRecord  `json:"compactions,omitempty"`
 	ModelContext    json.RawMessage               `json:"modelContext,omitempty"`
@@ -328,9 +331,14 @@ func playgroundWriteJSONAtomic(path string, value any, maxBytes int) *util.HttpE
 }
 
 func playgroundSortedChildren(dir string, descending bool) []string {
+	names, _ := playgroundSortedChildrenComplete(dir, descending)
+	return names
+}
+
+func playgroundSortedChildrenComplete(dir string, descending bool) ([]string, bool) {
 	names, err := filesystem.ListDirNames(dir)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	names = slices.DeleteFunc(names, func(name string) bool {
 		return name == "." || name == ".."
@@ -339,12 +347,20 @@ func playgroundSortedChildren(dir string, descending bool) []string {
 	if descending {
 		slices.Reverse(names)
 	}
-	return names
+	return names, true
 }
 
 func playgroundIsDir(path string) bool {
 	info, err := filesystem.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func playgroundIsDirComplete(path string) (bool, bool) {
+	info, err := filesystem.Stat(path)
+	if err != nil {
+		return false, false
+	}
+	return info.IsDir(), true
 }
 
 func playgroundIsDigits(value string, expectedLen int) bool {
@@ -408,46 +424,80 @@ func playgroundSubagentPath(root string, parent playgroundChatThread, subId stri
 	return filepath.Join(playgroundSubagentsDir(root, parent), subId+".json")
 }
 
-func playgroundThreadPaths(root string) []string {
+func playgroundThreadPaths(root string, limit int) ([]string, bool) {
 	var paths []string
-	for _, year := range playgroundSortedChildren(root, true) {
+	complete := true
+	years, ok := playgroundSortedChildrenComplete(root, true)
+	if !ok {
+		return nil, false
+	}
+	for _, year := range years {
 		if !playgroundIsDigits(year, 4) {
 			continue
 		}
 		yearPath := filepath.Join(root, year)
-		if !playgroundIsDir(yearPath) {
+		isDir, ok := playgroundIsDirComplete(yearPath)
+		if !ok {
+			complete = false
 			continue
 		}
-		for _, month := range playgroundSortedChildren(yearPath, true) {
+		if !isDir {
+			continue
+		}
+		months, ok := playgroundSortedChildrenComplete(yearPath, true)
+		if !ok {
+			complete = false
+			continue
+		}
+		for _, month := range months {
 			if !playgroundIsDigits(month, 2) {
 				continue
 			}
 			monthPath := filepath.Join(yearPath, month)
-			if !playgroundIsDir(monthPath) {
+			isDir, ok := playgroundIsDirComplete(monthPath)
+			if !ok {
+				complete = false
 				continue
 			}
-			for _, day := range playgroundSortedChildren(monthPath, true) {
+			if !isDir {
+				continue
+			}
+			days, ok := playgroundSortedChildrenComplete(monthPath, true)
+			if !ok {
+				complete = false
+				continue
+			}
+			for _, day := range days {
 				if !playgroundIsDigits(day, 2) {
 					continue
 				}
 				dayPath := filepath.Join(monthPath, day)
-				if !playgroundIsDir(dayPath) {
+				isDir, ok := playgroundIsDirComplete(dayPath)
+				if !ok {
+					complete = false
 					continue
 				}
-				for _, file := range playgroundSortedChildren(dayPath, true) {
+				if !isDir {
+					continue
+				}
+				files, ok := playgroundSortedChildrenComplete(dayPath, true)
+				if !ok {
+					complete = false
+					continue
+				}
+				for _, file := range files {
 					if !strings.HasSuffix(file, ".json") || strings.HasPrefix(file, ".") {
 						continue
 					}
-					fullPath := filepath.Join(dayPath, file)
-					if playgroundIsDir(fullPath) {
-						continue
+					paths = append(paths, filepath.Join(dayPath, file))
+					if limit > 0 && len(paths) >= limit {
+						return paths, false
 					}
-					paths = append(paths, fullPath)
 				}
 			}
 		}
 	}
-	return paths
+	return paths, complete
 }
 
 func playgroundThreadRead(path string) (playgroundChatThread, bool) {
@@ -465,6 +515,111 @@ func playgroundThreadRead(path string) (playgroundChatThread, bool) {
 	}
 	thread.StoragePath = path
 	return thread, true
+}
+
+func playgroundThreadReadMetadata(path string) (playgroundChatThread, os.FileInfo, bool) {
+	file, ok := filesystem.OpenFile(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	if !ok {
+		return playgroundChatThread{}, nil, false
+	}
+	defer util.SilentClose(file)
+	info, statErr := file.Stat()
+	if statErr != nil {
+		return playgroundChatThread{}, nil, false
+	}
+	if !info.Mode().IsRegular() || info.Size() > playgroundThreadMaxJSONSize {
+		return playgroundChatThread{}, info, false
+	}
+
+	decoder := json.NewDecoder(bufio.NewReader(file))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return playgroundChatThread{}, info, false
+	}
+
+	var persisted playgroundPersistedThread
+	hasMessages := false
+	for decoder.More() {
+		keyToken, tokenErr := decoder.Token()
+		if tokenErr != nil {
+			return playgroundChatThread{}, info, false
+		}
+		key, isString := keyToken.(string)
+		if !isString {
+			return playgroundChatThread{}, info, false
+		}
+		if key == "messages" {
+			valueToken, valueErr := decoder.Token()
+			if valueErr != nil || valueToken != json.Delim('[') {
+				return playgroundChatThread{}, info, false
+			}
+			hasMessages = decoder.More()
+			break
+		}
+
+		var decodeErr error
+		switch key {
+		case "version":
+			decodeErr = decoder.Decode(&persisted.Version)
+		case "indexMetadata":
+			decodeErr = decoder.Decode(&persisted.IndexMetadata)
+		case "id":
+			decodeErr = decoder.Decode(&persisted.Id)
+		case "title":
+			decodeErr = decoder.Decode(&persisted.Title)
+		case "createdAt":
+			decodeErr = decoder.Decode(&persisted.CreatedAt)
+		case "updatedAt":
+			decodeErr = decoder.Decode(&persisted.UpdatedAt)
+		case "revision":
+			decodeErr = decoder.Decode(&persisted.Revision)
+		case "workbenchId":
+			decodeErr = decoder.Decode(&persisted.WorkbenchId)
+		case "workspace":
+			decodeErr = decoder.Decode(&persisted.Workspace)
+		case "workspaceFolder":
+			decodeErr = decoder.Decode(&persisted.WorkspaceFolder)
+		case "runState":
+			decodeErr = decoder.Decode(&persisted.RunState)
+		default:
+			var discard json.RawMessage
+			decodeErr = decoder.Decode(&discard)
+		}
+		if decodeErr != nil {
+			return playgroundChatThread{}, info, false
+		}
+	}
+
+	if !persisted.IndexMetadata || !hasMessages {
+		return playgroundChatThread{}, info, false
+	}
+	thread, valid := playgroundThreadFromPersisted(persisted)
+	if !valid {
+		return playgroundChatThread{}, info, false
+	}
+	thread.StoragePath = path
+	return thread, info, true
+}
+
+func playgroundThreadApplyIndexMetadata(thread *playgroundChatThread, entry playgroundThreadIndexEntry, path string) {
+	thread.Title = entry.Title
+	thread.CreatedAt = entry.CreatedAt
+	thread.UpdatedAt = entry.UpdatedAt
+	thread.Revision = entry.Revision
+	thread.RunState = entry.RunState
+	thread.WorkbenchId = entry.WorkbenchId
+	thread.WorkspaceFolder = entry.WorkspaceFolder
+	thread.WorkspaceJobId = entry.WorkspaceJobId
+	thread.Workspace = nil
+	if entry.WorkspaceJobId != "" || entry.WorkspaceProviderId != "" || entry.WorkspaceWorkDir != "" || entry.WorkspaceFolderPath != "" {
+		thread.Workspace = &playgroundWorkspaceRef{
+			JobId:      entry.WorkspaceJobId,
+			ProviderId: entry.WorkspaceProviderId,
+			WorkDir:    entry.WorkspaceWorkDir,
+			FolderPath: entry.WorkspaceFolderPath,
+		}
+	}
+	thread.StoragePath = path
 }
 
 func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedThread {
@@ -507,6 +662,7 @@ func playgroundThreadPersisted(thread playgroundChatThread) playgroundPersistedT
 	}
 	return playgroundPersistedThread{
 		Version:         1,
+		IndexMetadata:   true,
 		Id:              thread.Id,
 		Title:           thread.Title,
 		CreatedAt:       playgroundFormatTime(thread.CreatedAt),
@@ -663,100 +819,73 @@ func playgroundPersistedLastQueryFallback(usage InferencePlaygroundTokenUsage, m
 	return InferencePlaygroundTokenUsage{Output: output, Reported: 1}
 }
 
-func InferencePlaygroundThreadSummaries(owner string, project util.Option[string]) []orcapi.InferencePlaygroundThread {
-	threads := inferencePlaygroundThreadsLoad(owner, project)
-	result := make([]orcapi.InferencePlaygroundThread, 0, len(threads))
-	for _, thread := range threads {
-		workspaceJobId := ""
-		if thread.Workspace != nil {
-			workspaceJobId = thread.Workspace.JobId
+func InferencePlaygroundThreadSummaries(owner string, project util.Option[string], workbenchId util.Option[string], itemsPerPage int, next string) ([]orcapi.InferencePlaygroundThread, util.Option[string], int) {
+	store, err := playgroundThreadIndexStoreFor(owner, project)
+	if err != nil {
+		return nil, util.OptNone[string](), 0
+	}
+	var filter *string
+	if workbenchId.Present {
+		value := workbenchId.Value
+		filter = &value
+	}
+	entries, nextOut, total := store.Page(owner, project, filter, next, itemsPerPage)
+	result := make([]orcapi.InferencePlaygroundThread, 0, len(entries))
+	for _, entry := range entries {
+		runState := entry.RunState
+		if runState == playgroundRunStateRunning || runState == playgroundRunStateAwaitingApproval {
+			runState = playgroundRunStateInterrupted
 		}
 		result = append(result, orcapi.InferencePlaygroundThread{
-			Id:             thread.Id,
-			Title:          thread.Title,
-			UpdatedAt:      thread.UpdatedAt,
-			RunState:       thread.RunState,
-			WorkspaceJobId: workspaceJobId,
+			Id:             entry.Id,
+			Title:          entry.Title,
+			UpdatedAt:      entry.UpdatedAt,
+			RunState:       runState,
+			WorkspaceJobId: entry.WorkspaceJobId,
 		})
 	}
-	return result
-}
-
-func inferencePlaygroundThreadsLoad(owner string, project util.Option[string]) []playgroundChatThread {
-	basePath, _, err := filesystem.InitializeMemberFiles(owner, project)
-	if err != nil {
-		return nil
-	}
-	root := playgroundChatsRoot(basePath)
-	if err := filesystem.DoCreateFolder(root); err != nil {
-		return nil
-	}
-
-	paths := playgroundThreadPaths(root)
-	scanLimit := playgroundThreadLoadLimit * 4
-	if len(paths) > scanLimit {
-		paths = paths[:scanLimit]
-	}
-	threadsById := map[string]playgroundChatThread{}
-	for _, p := range paths {
-		thread, ok := playgroundThreadRead(p)
-		if !ok || len(thread.Messages) == 0 {
-			continue
-		}
-		if current, seen := threadsById[thread.Id]; seen && current.UpdatedAt >= thread.UpdatedAt {
-			continue
-		}
-		threadsById[thread.Id] = thread
-	}
-	threads := make([]playgroundChatThread, 0, len(threadsById))
-	for _, thread := range threadsById {
-		threads = append(threads, thread)
-	}
-	sort.SliceStable(threads, func(i, j int) bool {
-		return threads[i].UpdatedAt > threads[j].UpdatedAt
-	})
-	if len(threads) > playgroundThreadLoadLimit {
-		threads = threads[:playgroundThreadLoadLimit]
-	}
-	return threads
+	return result, util.OptStringIfNotEmpty(nextOut), total
 }
 
 func inferencePlaygroundThreadLoadById(owner string, project util.Option[string], threadId string) (playgroundChatThread, bool) {
 	if !playgroundSafeId(threadId) {
 		return playgroundChatThread{}, false
 	}
-	basePath, _, err := filesystem.InitializeMemberFiles(owner, project)
+	store, err := playgroundThreadIndexStoreFor(owner, project)
 	if err != nil {
 		return playgroundChatThread{}, false
 	}
-	root := playgroundChatsRoot(basePath)
-	suffix := "-" + threadId + ".json"
-	var best playgroundChatThread
-	found := false
-	for _, p := range playgroundThreadPaths(root) {
-		if !strings.HasSuffix(filepath.Base(p), suffix) {
-			continue
-		}
-		thread, ok := playgroundThreadRead(p)
-		if !ok || thread.Id != threadId {
-			continue
-		}
-		if !found || thread.UpdatedAt > best.UpdatedAt {
-			best = thread
-			found = true
-		}
+	entry, ok := store.Lookup(owner, project, threadId)
+	if !ok {
+		return playgroundChatThread{}, false
 	}
-	return best, found
+	path, pathOk := playgroundThreadIndexResolvePath(store.root, entry.StoragePath, entry.Id)
+	if !pathOk {
+		return playgroundChatThread{}, false
+	}
+	info, statErr := filesystem.Stat(path)
+	if statErr != nil {
+		return playgroundChatThread{}, false
+	}
+	thread, readOk := playgroundThreadRead(path)
+	if !readOk || thread.Id != entry.Id {
+		return playgroundChatThread{}, false
+	}
+	playgroundThreadApplyIndexMetadata(&thread, entry, path)
+	if info.Size() != entry.FileSize || info.ModTime().UnixNano() != entry.FileModTime {
+		store.RepairFileInfo(owner, project, entry.Id, info.Size(), info.ModTime().UnixNano())
+	}
+	return thread, true
 }
 
-func inferencePlaygroundThreadsFlush(owner string, project util.Option[string], threads []playgroundChatThread, deletedPaths []string) (map[string]string, *util.HttpError) {
+func inferencePlaygroundThreadsFlush(owner string, project util.Option[string], threads []playgroundChatThread, deletedPaths []string) (map[string]string, []string, *util.HttpError) {
 	basePath, _, err := playgroundMemberDriveWritable(owner, project)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	root := playgroundChatsRoot(basePath)
 	if createErr := filesystem.DoCreateFolder(root); createErr != nil {
-		return nil, createErr
+		return nil, nil, createErr
 	}
 
 	writtenPaths := map[string]string{}
@@ -769,21 +898,35 @@ func inferencePlaygroundThreadsFlush(owner string, project util.Option[string], 
 		if targetPath == "" {
 			targetPath = playgroundThreadPath(root, thread.CreatedAt, thread.Id)
 		}
-		if writeErr := playgroundWriteThreadJSON(targetPath, thread); writeErr != nil {
+		validatedPath, valid := playgroundThreadPathWithinRoot(root, targetPath, thread.Id)
+		if !valid {
+			if firstErr == nil {
+				firstErr = util.ServerHttpError("Invalid thread storage path")
+			}
+			continue
+		}
+		if writeErr := playgroundWriteThreadJSON(validatedPath, thread); writeErr != nil {
 			if firstErr == nil {
 				firstErr = writeErr
 			}
 			continue
 		}
-		writtenPaths[thread.Id] = targetPath
+		writtenPaths[thread.Id] = validatedPath
 	}
 
+	var deleted []string
 	for _, delPath := range deletedPaths {
-		if delPath != "" {
-			_ = filesystem.DoDeleteFile(delPath)
+		if validatedPath, valid := playgroundPathWithinRoot(root, delPath); valid {
+			if deleteErr := filesystem.DoDeleteFile(validatedPath); deleteErr != nil {
+				if firstErr == nil {
+					firstErr = deleteErr
+				}
+				continue
+			}
+			deleted = append(deleted, validatedPath)
 		}
 	}
-	return writtenPaths, firstErr
+	return writtenPaths, deleted, firstErr
 }
 
 func inferencePlaygroundThreadWriteSingle(owner string, project util.Option[string], thread playgroundChatThread) (string, *util.HttpError) {
@@ -809,10 +952,14 @@ func inferencePlaygroundThreadWriteSingle(owner string, project util.Option[stri
 			targetPath = playgroundThreadPath(root, thread.CreatedAt, thread.Id)
 		}
 	}
-	if writeErr := playgroundWriteThreadJSON(targetPath, thread); writeErr != nil {
+	validatedPath, valid := playgroundPathWithinRoot(root, targetPath)
+	if !valid {
+		return "", util.UserHttpError("Invalid thread storage path")
+	}
+	if writeErr := playgroundWriteThreadJSON(validatedPath, thread); writeErr != nil {
 		return "", writeErr
 	}
-	return targetPath, nil
+	return validatedPath, nil
 }
 
 func inferencePlaygroundSubagentsLoad(owner string, project util.Option[string], parent playgroundChatThread) []playgroundChatThread {
@@ -867,10 +1014,14 @@ func inferencePlaygroundSubagentWriteSingle(owner string, project util.Option[st
 	if targetPath == "" {
 		targetPath = filepath.Join(dir, sub.Id+".json")
 	}
-	if writeErr := playgroundWriteThreadJSON(targetPath, sub); writeErr != nil {
+	validatedPath, valid := playgroundPathWithinRoot(playgroundChatsRoot(basePath), targetPath)
+	if !valid {
+		return "", util.UserHttpError("Invalid subagent storage path")
+	}
+	if writeErr := playgroundWriteThreadJSON(validatedPath, sub); writeErr != nil {
 		return "", writeErr
 	}
-	return targetPath, nil
+	return validatedPath, nil
 }
 
 func playgroundWorkbenchPersisted(wb playgroundWorkbench) playgroundPersistedWorkbench {
@@ -1013,10 +1164,14 @@ func inferencePlaygroundWorkbenchWrite(owner string, project util.Option[string]
 	if targetPath == "" {
 		targetPath = filepath.Join(root, wb.Id+".json")
 	}
-	if writeErr := playgroundWriteJSONAtomic(targetPath, playgroundWorkbenchPersisted(wb), playgroundWorkbenchMaxJSONSize); writeErr != nil {
+	validatedPath, valid := playgroundPathWithinRoot(root, targetPath)
+	if !valid {
+		return "", util.UserHttpError("Invalid workbench storage path")
+	}
+	if writeErr := playgroundWriteJSONAtomic(validatedPath, playgroundWorkbenchPersisted(wb), playgroundWorkbenchMaxJSONSize); writeErr != nil {
 		return "", writeErr
 	}
-	return targetPath, nil
+	return validatedPath, nil
 }
 
 func inferencePlaygroundWorkbenchWriteInitScript(owner string, project util.Option[string], workbenchId string, content string) (string, *util.HttpError) {
@@ -1089,6 +1244,8 @@ func inferencePlaygroundWorkbenchDeleteStorage(owner string, project util.Option
 	if targetPath == "" {
 		targetPath = filepath.Join(root, wb.Id+".json")
 	}
-	_ = filesystem.DoDeleteFile(targetPath)
+	if validatedPath, valid := playgroundPathWithinRoot(root, targetPath); valid {
+		_ = filesystem.DoDeleteFile(validatedPath)
+	}
 	return nil
 }

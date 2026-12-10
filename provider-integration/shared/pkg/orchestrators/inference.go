@@ -26,11 +26,16 @@ type InferencePlaygroundThread struct {
 }
 
 type InferenceListPlaygroundThreadsRequest struct {
-	ProviderId util.Option[string] `json:"providerId"`
+	ProviderId   util.Option[string] `json:"providerId"`
+	WorkbenchId  util.Option[string] `json:"workbenchId,omitempty"`
+	ItemsPerPage int                 `json:"itemsPerPage,omitempty"`
+	Next         util.Option[string] `json:"next,omitempty"`
 }
 
 type InferenceListPlaygroundThreadsResponse struct {
-	Threads []InferencePlaygroundThread `json:"threads"`
+	Threads      []InferencePlaygroundThread `json:"threads"`
+	Next         util.Option[string]         `json:"next,omitempty"`
+	ItemsInTotal int                         `json:"itemsInTotal,omitempty"`
 }
 
 type InferenceCapability string
@@ -225,7 +230,10 @@ type InferenceOpenPlaygroundProviderResponse struct {
 }
 
 type InferenceListPlaygroundThreadsProviderRequest struct {
-	Owner ResourceOwner `json:"owner"`
+	Owner        ResourceOwner       `json:"owner"`
+	WorkbenchId  util.Option[string] `json:"workbenchId,omitempty"`
+	ItemsPerPage int                 `json:"itemsPerPage,omitempty"`
+	Next         util.Option[string] `json:"next,omitempty"`
 }
 
 var InferenceOpenPlaygroundProvider = rpc.Call[InferenceOpenPlaygroundProviderRequest, InferenceOpenPlaygroundProviderResponse]{
