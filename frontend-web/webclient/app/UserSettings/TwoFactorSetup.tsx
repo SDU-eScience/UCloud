@@ -10,7 +10,6 @@ import {SettingsSection} from "@/ui-components/SettingsComponents";
 import googlePlay from "@/Assets/Images/google-play-badge.png";
 import appStore from "@/Assets/Images/app-store-badge.png";
 import {sendFailureNotification} from "@/Notifications";
-import {setStatusLoading} from "@/Navigation/Redux";
 
 interface TwoFactorSetupProps {
     loading: boolean;

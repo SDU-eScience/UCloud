@@ -1,46 +1,40 @@
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
 import {PRODUCT_NAME} from "../../../site.config.json";
-import {createSlice, PayloadAction} from "@reduxjs/toolkit";
-import {useDispatch} from "react-redux";
 import {useEffect} from "react";
-import {initStatus} from "@/DefaultObjects";
+import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 
 export function usePage(title: string, tab: SidebarTabId): void {
-    const dispatch = useDispatch();
     useEffect(() => {
-        dispatch(updatePageTitle(title));
-        dispatch(setActivePage(tab));
+        statusStore.updatePageTitle(title);
+        statusStore.setActivePage(tab);
         return () => {
-            dispatch(updatePageTitle(""));
-            dispatch(setActivePage(SidebarTabId.NONE));
+            statusStore.updatePageTitle("");
+            statusStore.setActivePage(SidebarTabId.NONE);
         };
     }, [title]);
 }
 
 export function useLoading(loading: boolean): void {
-    const dispatch = useDispatch();
     useEffect(() => {
-        dispatch(setStatusLoading(loading));
+        statusStore.setStatusLoading(loading);
     }, [loading]);
 }
 
-export const statusSlice = createSlice({
-    name: "status",
-    initialState: initStatus(),
-    reducers: {
-        updatePageTitle(state, action: PayloadAction<string>) {
-            document.title = `${PRODUCT_NAME} | ${action.payload}`;
-            state.title = action.payload;
-        },
-        setStatusLoading(state, action: PayloadAction<boolean>) {
-            state.loading = action.payload;
-        },
-        setActivePage(state, action: PayloadAction<SidebarTabId>) {
-            state.tab = action.payload;
-        }
-    },
-})
+export const statusStore = new class extends ExternalStoreBase {
+    loading: boolean = false;
+    tab: SidebarTabId = SidebarTabId.NONE;
 
-export const {updatePageTitle, setStatusLoading, setActivePage} = statusSlice.actions;
+    updatePageTitle(title: string) {
+        document.title = `${PRODUCT_NAME} | ${title}`;
+    }
 
-export const statusReducer = statusSlice.reducer;
+    setStatusLoading(loading: boolean) {
+        this.loading = loading;
+        this.emitChange();
+    }
+
+    setActivePage(tab: SidebarTabId) {
+        this.tab = tab;
+        this.emitChange();
+    }
+}

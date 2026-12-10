@@ -1,11 +1,10 @@
 import {Client} from "@/Authentication/HttpClientInstance";
-import {setStatusLoading, usePage} from "@/Navigation/Redux";
+import {statusStore, usePage} from "@/Navigation/Redux";
 import {usePromiseKeeper} from "@/PromiseKeeper";
 import * as React from "react";
 import {Button, Input, Label, MainContainer} from "@/ui-components";
 import {defaultErrorHandler} from "@/UtilityFunctions";
 import {UserCreationState} from ".";
-import {useDispatch} from "react-redux";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
 import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
 
@@ -54,7 +53,6 @@ const reducer = (state: UserCreationState, action: UserCreationActionType): User
 
 function UserCreation(): React.ReactNode {
     const [state, dispatch] = React.useReducer(reducer, initialState, () => initialState);
-    const reduxDispatch = useDispatch();
     const [submitted, setSubmitted] = React.useState(false);
     const promiseKeeper = usePromiseKeeper();
 
@@ -194,7 +192,7 @@ function UserCreation(): React.ReactNode {
 
         if (!hasUsernameError && !hasPasswordError && !hasEmailError && !hasFirstnamesError && !hasLastnameError) {
             try {
-                reduxDispatch(setStatusLoading(true));
+                statusStore.setStatusLoading(true);
                 setSubmitted(true);
                 await promiseKeeper.makeCancelable(
                     Client.post("/auth/users/register", [{username, password, email, firstnames, lastname}], "")
@@ -208,7 +206,7 @@ function UserCreation(): React.ReactNode {
                     payload: {usernameError: true, passwordError: false, emailError: false, firstnamesError: false, lastnameError: false}
                 });
             } finally {
-                reduxDispatch(setStatusLoading(false));
+                statusStore.setStatusLoading(false);
                 setSubmitted(false);
             }
         }

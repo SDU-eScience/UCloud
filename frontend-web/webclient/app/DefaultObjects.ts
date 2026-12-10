@@ -10,18 +10,11 @@ import {BrandingResponse} from "./UCloud/BrandingApi";
 import {initBranding} from "./Applications/Branding/AutomaticBranding";
 import {SidebarTabId} from "./ui-components/SidebarComponents";
 
-export interface StatusReduxObject {
-    title: string;
-    loading: boolean;
-    tab: SidebarTabId;
-}
-
 /**
  * Global state created via useGlobal() similar to ReduxObject
  */
 export interface LegacyReduxObject {
     hookStore: HookStore;
-    status: StatusReduxObject;
     project: ProjectRedux.State;
     terminal: TerminalState;
     branding: BrandingResponse
@@ -34,14 +27,6 @@ declare global {
         LegacyReduxObject;
 }
 
-export function initStatus(): StatusReduxObject {
-    return ({
-        title: "",
-        loading: false,
-        tab: SidebarTabId.NONE,
-    });
-}
-
 export function initDashboard(): DashboardStateProps {
     return {
         loading: false,
@@ -51,7 +36,6 @@ export function initDashboard(): DashboardStateProps {
 export function initObject(): ReduxObject {
     return {
         hookStore: {},
-        status: initStatus(),
         project: ProjectRedux.initialState,
         terminal: initTerminalState(),
         branding: initBranding(),

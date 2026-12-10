@@ -3,13 +3,13 @@ import {useRefresh} from "@/Utilities/ReduxUtilities";
 import Flex from "@/ui-components/Flex";
 import Icon from "@/ui-components/Icon";
 import * as React from "react";
-import {useSelector} from "react-redux";
 import {KeyboardEventHandler, useCallback, useRef, useState} from "react";
 import {injectStyle} from "@/Unstyled";
 import {Input} from "@/ui-components";
 import {noopCall} from "@/Authentication/DataHook";
 import {DropdownClass} from "@/ui-components/Dropdown";
 import {TruncateClass} from "@/ui-components/Truncate";
+import {statusStore} from "./Redux";
 
 export function UtilityBar(props: {
     onSearch?: (query: string) => void;
@@ -146,7 +146,7 @@ const refreshIconClass = injectStyle("refresh-icon", k => `
 
 function RefreshIcon(): React.ReactNode {
     const refresh = useRefresh();
-    const loading = useSelector((it: ReduxObject) => it.status.loading);
+    const loading = React.useSyncExternalStore(s => statusStore.subscribe(s), () => statusStore.loading);
     return <RefreshButton loading={loading} refresh={refresh} />;
 }
 

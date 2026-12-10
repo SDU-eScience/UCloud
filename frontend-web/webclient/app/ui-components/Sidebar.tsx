@@ -80,6 +80,7 @@ import {useBackendFeatures} from "@/Features/backend";
 import {setAppFavorites} from "@/Applications/Redux/Reducer";
 import {useInferenceThreads} from "@/Inference/ThreadStore";
 import { avatarStore, useUserAvatar } from "@/UserSettings/Redux";
+import { statusStore } from "@/Navigation/Redux";
 
 const SecondarySidebarClass = injectStyle("secondary-sidebar", k => `
     ${k} {
@@ -500,7 +501,8 @@ export function Sidebar(): React.ReactNode {
     const [selectedPage, setSelectedPage] = React.useState(SidebarTabId.NONE);
     const [hoveredPage, setHoveredPage] = React.useState(SidebarTabId.NONE);
 
-    const tab = useSelector((it: ReduxObject) => it.status.tab);
+
+    const tab = React.useSyncExternalStore(s => statusStore.subscribe(s), () => statusStore.tab);
     const branding = useSelector((it: ReduxObject) => it.branding);
 
     React.useEffect(() => {

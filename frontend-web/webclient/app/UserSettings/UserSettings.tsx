@@ -1,7 +1,7 @@
 import {Client} from "@/Authentication/HttpClientInstance";
-import {setStatusLoading, usePage} from "@/Navigation/Redux";
+import {statusStore, usePage} from "@/Navigation/Redux";
 import * as React from "react";
-import {useDispatch, useSelector} from "react-redux";
+import {useDispatch} from "react-redux";
 import {ChangePassword} from "@/UserSettings/ChangePassword";
 import {Sessions} from "@/UserSettings/Sessions";
 import {TwoFactorSetup} from "./TwoFactorSetup";
@@ -21,11 +21,11 @@ function UserSettings(): React.ReactNode {
 
     usePage("User Settings", SidebarTabId.NONE);
 
-    const headerLoading = useSelector(({status}: ReduxObject) => status.loading);
+    const headerLoading = React.useSyncExternalStore(s => statusStore.subscribe(s), () => statusStore.loading);
     const dispatch = useDispatch();
 
     const setHeaderLoading = React.useCallback((loading: boolean) => {
-        dispatch(setStatusLoading(loading));
+        statusStore.setStatusLoading(loading);
     }, [dispatch]);
 
     const [, forceRender] = React.useReducer(x => x + 1, 0);

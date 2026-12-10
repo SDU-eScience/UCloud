@@ -2,7 +2,6 @@ import {useEffect} from "react";
 import {combineReducers} from "redux";
 
 import {initObject} from "@/DefaultObjects";
-import {statusReducer} from "@/Navigation/Redux";
 import * as ProjectRedux from "@/Project/ReduxState";
 import {terminalReducer} from "@/Terminal/State";
 import {hookStoreReducer} from "@/Utilities/ReduxHooks";
@@ -38,7 +37,6 @@ function confStore(
 
 
 export const store = confStore(initObject(), {
-    status: statusReducer,
     hookStore: hookStoreReducer,
     sidebar: sidebarReducer,
     terminal: terminalReducer,
