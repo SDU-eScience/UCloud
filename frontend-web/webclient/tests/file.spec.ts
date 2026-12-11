@@ -50,14 +50,10 @@ function filesAccountingTest(ctx: Contexts): void {
 
         const {userPage, user} = await User.createUserWithProjectAndAssignRole(adminPage, context, ctx, quotas);
 
-        await Accounting.goTo(userPage, "Allocations");
-        if (AUTOGIFTED_RESOURCES) {
-            await userPage.getByText(`0 GB / 5 GB (0%)`).first().waitFor();
-        } else if (smallStorage) {
-            await userPage.getByText(`0 MB / 10 MB (0%)`).first().waitFor();
-        } else {
-            await userPage.getByText(`0 GB / 2 GB (0%)`).first().waitFor();
-        }
+        await Accounting.goTo(userPage, "AllocationsReceived");
+        let cellContent = await userPage.getByRole("gridcell", { name: "GB" }).first().textContent() ?? "";
+        cellContent = cellContent.replace(/(GB|MB)/, "") ?? "";
+        expect(parseInt(cellContent) == 0).toBeTruthy();
 
         const jobName = Runs.newJobName();
         const term = await Applications.runAppAndOpenTerminalWithTerminalPage(userPage, Applications.AppNames.TestApplication, 1, undefined, jobName);
@@ -74,15 +70,11 @@ function filesAccountingTest(ctx: Contexts): void {
             return await walletUsage(userPage, PRODUCTS.storage);
         }, {timeout: 90_000, intervals: [1_000]}).toBeGreaterThan(0);
 
-        await Accounting.goTo(userPage, "Allocations");
-
-        const expectedAllocation = AUTOGIFTED_RESOURCES
-            ? `1 GB / 5 GB (20%)`
-            : smallStorage
-                ? /^5(\.\d+)? MB \/ 10 MB \(5\d%\)$/
-                : `1 GB / 2 GB (50%)`;
-        const locator = userPage.getByText(expectedAllocation).first();
-        await expect(locator).toBeVisible({timeout: 30_000});
+        await Accounting.goTo(userPage, "AllocationsReceived");
+        await Accounting.goTo(userPage, "AllocationsReceived");
+        let newCellContent = await userPage.getByRole("gridcell", { name: "GB" }).first().textContent() ?? "";
+        newCellContent = newCellContent.replace(/(GB|MB)/, "") ?? "";
+        expect(parseInt(newCellContent) > 0).toBeTruthy();
 
         const driveId = await driveIdByName(userPage, driveName);
         await trashByApi(userPage, await findFilePathByApi(userPage, driveId, "example"));

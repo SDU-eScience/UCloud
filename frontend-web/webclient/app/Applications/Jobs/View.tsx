@@ -1,23 +1,17 @@
 import * as React from "react";
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
-import {useLocation, useParams} from "react-router-dom";
+import {useParams} from "react-router-dom";
 import {MainContainer} from "@/ui-components/MainContainer";
 import {callAPI, useCloudAPI, useCloudCommand} from "@/Authentication/DataHook";
 import {isJobStateTerminal, JobState, stateToTitle} from "./index";
 import * as Heading from "@/ui-components/Heading";
 import {usePage} from "@/Navigation/Redux";
-import {displayErrorMessageOrDefault, shortUUID, timestampUnixMs, useEffectSkipMount} from "@/UtilityFunctions";
-import {SafeLogo} from "@/Applications/AppToolLogo";
-import {Box, Button, Card, ExternalLink, Flex, Icon, Link, Truncate} from "@/ui-components";
-import TitledCard from "@/ui-components/HighlightedCard";
-import {buildQueryString, getQueryParamOrElse} from "@/Utilities/URIUtilities";
-import {device, deviceBreakpoint} from "@/ui-components/Hide";
-import {CSSTransition} from "react-transition-group";
+import {copyToClipboard, displayErrorMessageOrDefault, shortUUID, timestampUnixMs, useEffectSkipMount} from "@/UtilityFunctions";
+import {Box, Button, Card, ExternalLink, Flex, Icon, Input, Link, Truncate} from "@/ui-components";
+import {buildQueryString} from "@/Utilities/URIUtilities";
+import {deviceBreakpoint} from "@/ui-components/Hide";
 import {Client, WSFactory} from "@/Authentication/HttpClientInstance";
 import {dateToString, dateToTimeOfDayString} from "@/Utilities/DateUtilities";
-import {MarginProps} from "styled-system";
-import {useProject} from "@/Project/cache";
-import {ConfirmationButton} from "@/ui-components/ConfirmationAction";
 import {pageV2Of} from "@/UtilityFunctions";
 import {bulkRequestOf} from "@/UtilityFunctions";
 import {
@@ -35,18 +29,14 @@ import {
 } from "@/UCloud/JobsApi";
 import {BulkResponse, PageV2, compute} from "@/UCloud";
 import {ResolvedSupport} from "@/UCloud/ResourceApi";
-import AppParameterValueNS = compute.AppParameterValueNS;
 import PublicLinkApi, {PublicLink} from "@/UCloud/PublicLinkApi";
 import {SillyParser} from "@/Utilities/SillyParser";
-import Warning from "@/ui-components/Warning";
-import Table, {TableCell, TableHeader, TableHeaderCell, TableRow} from "@/ui-components/Table";
-import {getProviderTitle, ProviderTitle} from "@/Providers/ProviderTitle";
-import {classConcat, injectStyle, makeKeyframe, unbox} from "@/Unstyled";
+import {getProviderTitle} from "@/Providers/ProviderTitle";
+import {injectStyle} from "@/Unstyled";
 import {ButtonClass} from "@/ui-components/Button";
 import FileBrowse from "@/Files/FileBrowse";
-import {LogOutput} from "@/UtilityComponents";
+import {addStandardDialog, LogOutput} from "@/UtilityComponents";
 import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
-import CodeSnippet from "@/ui-components/CodeSnippet";
 import {useScrollToBottom} from "@/ui-components/ScrollToBottom";
 import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
 import {appendToXterm, useXTerm} from "./XTermLib";
@@ -55,9 +45,26 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {VirtualMachineStatus} from "@/Applications/Jobs/VirtualMachines";
+import {isVmNetworkValue, JobHeader, useResourcesById, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
+import {JobFolders} from "./VirtualMachineFolders";
+import {useJobVizProperties} from "./JobViz/StreamProcessor";
+import ReactModal from "react-modal";
+import { CardClass } from "@/ui-components/Card";
+import {largeModalStyle} from "@/Utilities/ModalUtilities";
+import PrivateNetworkApi, {PrivateNetwork} from "@/UCloud/PrivateNetworkApi";
+import NetworkIPApi, {NetworkIP} from "@/UCloud/NetworkIPApi";
+import {retrieveNetworkReservations} from "../PrivateNetwork/Reservations";
+import {IconButton} from "@/ui-components/IconButton";
+import {ResourceBrowseHeaderControls} from "@/ui-components/ResourceBrowser";
+import {RefreshButton} from "@/Navigation/UtilityBar";
+import {IconName} from "@/ui-components/Icon";
+import {PublicLinkBrowse} from "../PublicLinks/PublicLinkBrowse";
+import {PrivateNetworkBrowse} from "../PrivateNetwork/PrivateNetworkBrowse";
+import {NetworkIPBrowse} from "../NetworkIP/NetworkIPBrowse";
+import Warning from "@/ui-components/Warning";
+import {TooltipV2} from "@/ui-components/Tooltip";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -100,153 +107,6 @@ export const jobCache = new class extends ExternalStoreBase {
         return this.cache;
     }
 }();
-
-const enterAnimation = makeKeyframe("enter-animation", `
-  from {
-    transform: scale3d(1, 1, 1);
-  }
-  50% {
-    transform: scale3d(1.05, 1.05, 1.05);
-  }
-  to {
-    transform: scale3d(1, 1, 1);
-  }
-`);
-
-const busyAnim = makeKeyframe("busy-anim", `
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-`);
-
-const zoomInAnim = makeKeyframe("zoom-in-anim", `
-  from {
-    opacity: 0;
-    transform: scale3d(0.3, 0.3, 0.3);
-  }
-  50% {
-    opacity: 1;
-  }
-`);
-
-const Container = injectStyle("job-container", k => `
-    ${k} {
-        --logoScale: 1;
-        --logoSize: 128px;
-        margin: 32px;
-        max-width: 2200px;
-    }
-
-
-    ${device("xs")} {
-        ${k} {
-            margin-left: 0;
-            margin-right: 0;
-        }
-    }
-
-    ${k} {
-        display: flex;
-        flex-direction: column;
-        position: relative;
-    }
-
-  ${k} > .logo-wrapper {
-    position: absolute;
-    left: 0;
-    top: 0;
-    animation: 800ms ${zoomInAnim};
-  }
-
-  ${k} > .logo-wrapper.active {
-    transition: scale 1000ms cubic-bezier(0.57, 0.10, 0.28, 0.84);
-  }
-
-  ${k} > .logo-wrapper.active > .logo-scale {
-    transition: transform 300ms cubic-bezier(0.57, 0.10, 0.28, 0.84);
-    transform: scale(var(--logoScale));
-    transform-origin: top left;
-  }
-
-  ${k} .fake-logo {
-    /* NOTE(Dan): the fake logo takes the same amount of space as the actual logo,
-    this basically fixes our document flow */
-    display: block;
-    width: var(--logoSize);
-    height: var(--logoSize);
-    content: '';
-  }
-
-  ${k} .data.data-enter-done {
-    opacity: 1;
-    transform: none;
-  }
-
-  ${k} .data.data-enter-active {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-    transition: transform 1000ms cubic-bezier(0.57, 0.10, 0.28, 0.84);
-  }
-
-  ${k} .data.data-exit {
-    opacity: 1;
-  }
-
-  ${k} .data.data-exit-active {
-    display: none;
-  }
-
-  ${k} .data {
-    width: 100%; /* fix info card width */
-    opacity: 0;
-    transform: translate3d(0, 50vh, 0);
-  }
-
-  ${k} .header-text {
-    margin-left: 32px;
-    width: calc(100% - var(--logoSize) - 32px);
-    height: var(--logoSize);
-    display: flex;
-    flex-direction: column;
-  }
-
-  ${deviceBreakpoint({maxWidth: "1000px"})} {
-    ${k} .fake-logo {
-      width: 100%; /* force the header to wrap */
-    }
-
-    ${k} .logo-wrapper {
-      left: calc(50% - var(--logoSize) / 2);
-    }
-
-    ${k} .header {
-      text-align: center;
-    }
-
-    ${k} .header-text {
-      margin-left: 0;
-      margin-top: 0;
-      width: 100%;
-    }
-  }
-
-  ${k}.IN_QUEUE .logo {
-    animation: 2s ${enterAnimation} infinite;
-  }
-
-  ${k}.RUNNING {
-    --logoSize: 96px;
-  }
-
-  ${k} .top-buttons {
-    display: flex;
-    gap: 8px;
-    height: 23px;
-  }
-`);
 
 // NOTE(Dan): WS calls don't currently have their types generated
 interface JobsFollowResponse {
@@ -308,9 +168,6 @@ export function View(props: {id?: string; embedded?: boolean;}): React.ReactNode
 function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     const id = props.id;
 
-    // Note: This might not match the real app name
-    const location = useLocation();
-    const appNameHint = getQueryParamOrElse(location.search, "app", "");
     const [jobFetcher, fetchJob] = useCloudAPI<Job | undefined>({noop: true}, undefined);
     const job = jobFetcher.data;
     const [interfaceTargets, setInterfaceTargets] = useState<InterfaceTarget[]>([]);
@@ -321,14 +178,12 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
         usePage(`Job ${shortUUID(id)}`, SidebarTabId.COMPUTE);
     }
 
-    const [dataAnimationAllowed, setDataAnimationAllowed] = useState<boolean>(false);
     const [status, setStatus] = useState<JobStatus | null>(null);
     const jobUpdateState = useRef<JobUpdates>({updateQueue: [], logQueue: [], statusQueue: [], subscriptions: []});
     const didUnmount = useDidUnmount();
 
     useEffect(() => {
         setStatus(null);
-        setDataAnimationAllowed(false);
         setInterfaceTargets([]);
         setJobUpdates([]);
         jobUpdateState.current = {updateQueue: [], logQueue: [], statusQueue: [], subscriptions: []};
@@ -394,24 +249,12 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     }, [status]);
 
     useEffect(() => {
-        let t1: number | undefined;
-        if (job) {
-            t1 = window.setTimeout(() => {
-                setDataAnimationAllowed(true);
-            }, 400);
-        }
-
-        return () => {
-            if (t1 != undefined) clearTimeout(t1);
-        };
-    }, [job, props.embedded]);
-
-    useEffect(() => {
         /* NOTE(jonas): Attempt to fix not transitioning to the initial state */
         if (job?.status != null) setStatus(s => s ?? job.status);
     }, [job]);
 
     useEffect(() => {
+        // This seems like irrelevant code?
         // Used to fetch creditsCharged when job finishes.
         if (isJobStateTerminal(status?.state ?? "RUNNING") && job?.status.state !== status?.state) {
             fetchJob(JobsApi.retrieve({
@@ -510,10 +353,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
 
     useJobUpdates(job, jobUpdateListener);
 
-    // Note(Jonas): CSSTransition otherwise relies on removed "React.findDomNode"
-    const transitionRefOne = useRef(null);
-    const transitionRefTwo = useRef(null);
-    const transitionRefThree = useRef(null);
+    const stream = useMemo(() => new JobViz.StreamProcessor(), [id]);
 
     if (jobFetcher.error !== undefined) {
         return <MainContainer main={<Heading.h2>An error occurred</Heading.h2>} />;
@@ -533,92 +373,30 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     }
 
     const main = (
-        <div className={classConcat(Container, status?.state ?? "state-loading")}>
-            <div className={"logo-wrapper active"}>
-                <div className="logo-scale">
-                    <div className="logo">
-                        <SafeLogo name={job?.specification?.application?.name ?? appNameHint}
-                            type={"APPLICATION"}
-                            groupId={job?.status.resolvedApplication?.metadata.groupId ?? job?.status.resolvedApplication?.metadata.group?.metadata.id}
-                            size={"var(--logoSize)"} />
-                    </div>
-                </div>
-            </div>
-            {!job || !status ? null : (
-                <CSSTransition
-                    nodeRef={transitionRefOne}
-                    in={(status?.state === "IN_QUEUE" || status?.state === "SUSPENDED") && !isVirtualMachine && dataAnimationAllowed}
-                    timeout={{
-                        enter: 1000,
-                        exit: 0,
-                    }}
-                    classNames={"data"}
-                    unmountOnExit
-                >
-                    <div ref={transitionRefOne} className={"data"}>
-                        <Flex flexDirection={"row"} flexWrap={"wrap"} className={"header"}>
-                            <div className={"fake-logo"} />
-                            <div className={"header-text"}>
-                                <InQueueText job={job} state={status.state ?? "IN_QUEUE"} />
-                            </div>
-                        </Flex>
+        <div className={VmLayout}>
+            {!job || !status ? null : <JobHeader job={job} effectiveState={status.state} status={status} stateTitle={stateToTitle(status.state)}>
+                <RunningButtonGroup status={status} job={job} interfaceLinks={interfaceTargets} defaultInterfaceName={targetRequests.defaultName} />
+                <CancelButton job={job} state={status.state} />
+                <RunAgainButton job={job} state={status.state} />
+            </JobHeader>}
+            <div className={VmContentGrid}>
+                {!job || !status ? null : (<>
+                    {status.state === "IN_QUEUE" ? (
+                        <QueueContent job={job} jobUpdateState={jobUpdateState} />
+                    ): null}
 
-                        <div className={Content}>
-                            <Box width={"100%"} maxWidth={"1572px"} margin={"0 auto"}>
-                                <TitledCard>
-                                    <ProviderUpdates key={job.id} job={job} state={jobUpdateState} addOverflow={true} />
-                                </TitledCard>
-                            </Box>
-                        </div>
-                    </div>
-                </CSSTransition>
-            )}
-
-            {!job || !status ? null : (
-                <CSSTransition
-                    nodeRef={transitionRefTwo}
-                    in={(status?.state === "RUNNING" || (isVirtualMachine && !isJobStateTerminal(status.state))) && dataAnimationAllowed}
-                    timeout={{enter: 1000, exit: 0}}
-                    classNames={"data"}
-                    unmountOnExit
-                >
-                    <div ref={transitionRefTwo} className={"data"}>
-                        <Flex flexDirection={"row"} flexWrap={"wrap"} className={"header"}>
-                            <div className={"fake-logo"} />
-                            <div className={"header-text"}>
-                                <RunningText job={job} interfaceLinks={interfaceTargets} defaultInterfaceName={targetRequests.defaultName} />
-                            </div>
-                        </Flex>
-
+                    {status.state === "RUNNING" ?
                         <RunningContent
                             job={job}
                             state={jobUpdateState}
                             status={status}
-                        />
-                    </div>
-                </CSSTransition>
-            )}
-
-            {!job || !status ? null : (
-                <CSSTransition
-                    nodeRef={transitionRefThree}
-                    in={isJobStateTerminal(status.state) && dataAnimationAllowed}
-                    timeout={{enter: 1000, exit: 0}}
-                    classNames={"data"}
-                    unmountOnExit
-                >
-                    <div ref={transitionRefThree} className={"data"}>
-                        <Flex flexDirection={"row"} flexWrap={"wrap"} className={"header"}>
-                            <div className={"fake-logo"} />
-                            <div className={"header-text"}>
-                                <CompletedText job={job} state={status.state} />
-                            </div>
-                        </Flex>
-
+                            stream={stream}
+                    /> : null}
+                    {isJobStateTerminal(status.state) ?
                         <CompletedContent job={job} state={jobUpdateState} />
-                    </div>
-                </CSSTransition>
-            )}
+                        : null}
+                </>)}
+            </div>
             {status && isJobStateTerminal(status.state) && job ? <OutputFiles key={job.id} job={job} /> : null}
         </div>
     );
@@ -627,54 +405,24 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
     return <MainContainer main={main} />;
 }
 
+function QueueContent({job, jobUpdateState}: {job: Job; jobUpdateState: React.RefObject<JobUpdates>}) {
+    return <TabbedCard>
+        <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
+            <ProviderUpdates key={job.id} job={job} state={jobUpdateState} addOverflow={true} />
+        </TabbedCardTab>
+    </TabbedCard>
+}
+
 const CompletedContent: React.FunctionComponent<{
     job: Job;
     state: React.RefObject<JobUpdates>;
 }> = ({job, state}) => {
-    const project = useProject();
-    const workspaceTitle = Client.hasActiveProject ? project.fetch().id === job?.owner?.project ? project.fetch().specification.title :
-        "My workspace" : "My workspace";
-
-    return <div className={Content}>
-        <TabbedCard style={{flexBasis: "300px"}}>
-            <TabbedCardTab icon={"heroServerStack"} name={"Job info"}>
-                <Flex flexDirection={"column"} height={"calc(100% - 57px)"}>
-                    {!job.specification.name ? null : <Box><b>Name:</b> {job.specification.name}</Box>}
-                    <Box><b>ID:</b> {shortUUID(job.id)}</Box>
-                    <Box>
-                        <b>Reservation:</b>{" "}
-                        <ProviderTitle providerId={job.specification.product.provider} />
-                        {" "}/{" "}
-                        {job.specification.product.id}{" "}
-                        (x{job.specification.replicas})
-                    </Box>
-                    <Box><b>Launched by:</b> {job.owner.createdBy} in {workspaceTitle}</Box>
-                </Flex>
-            </TabbedCardTab>
-        </TabbedCard>
-
-        <TabbedCard style={{flexBasis: "600px"}}>
-            <StandardPanelBody>
-                <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
-                    <ProviderUpdates key={job.id} job={job} state={state} addOverflow={false} />
-                </TabbedCardTab>
-            </StandardPanelBody>
-        </TabbedCard>
-    </div>
+    return <TabbedCard>
+        <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
+            <ProviderUpdates key={job.id} job={job} state={state} addOverflow={false} />
+        </TabbedCardTab>
+    </TabbedCard>
 };
-
-const Content = injectStyle("content", k => `
-    ${k} {
-        margin-top: 32px;
-        display: flex;
-        gap: 16px;
-    }
-
-    ${k} > * {
-        flex-grow: 1;
-        flex-shrink: 0;
-    }
-`);
 
 function PublicLinkEntry({id}: {id: string}): React.ReactNode {
     const [publicLink] = useCloudAPI<PublicLink | null>(PublicLinkApi.retrieve({id}), null);
@@ -689,111 +437,8 @@ function PublicLinkEntry({id}: {id: string}): React.ReactNode {
     }
 
     const httpDomain = domain.startsWith("https://") ? domain : "https://" + domain;
-    return <li><a target={"_blank"} title={domain} href={httpDomain}>{domain}</a></li>;
+    return <a target={"_blank"} title={domain} href={httpDomain}>{domain}</a>;
 }
-
-const InQueueText: React.FunctionComponent<{job: Job, state: JobState}> = ({job, state}) => {
-    const [utilization, setUtilization] = useCloudAPI<compute.JobsRetrieveUtilizationResponse | null>(
-        {noop: true},
-        null
-    );
-
-    useEffect(() => {
-        const support = job.status.resolvedSupport?.support as ComputeSupport;
-        const appType = getAppType(job);
-        if (
-            (appType === "DOCKER" && support.docker.utilization === true) ||
-            (appType === "VIRTUAL_MACHINE" && support.virtualMachine.utilization === true)
-        ) {
-            setUtilization(JobsApi.retrieveUtilization({jobId: job.id}))
-        }
-    }, [job]);
-
-    return <>
-        <Heading.h2>
-            {state === "IN_QUEUE" ?
-                <>
-                    {job.specification.application.name === "unknown" ? <>
-                        {job.specification.name ? <>Starting {job.specification.name}</> : <>Job is starting</>}
-                        {" "}
-                        (ID: {shortUUID(job.id)})
-                    </> :
-                        job.specification.name ?
-                            (<>
-                                Starting {jobApplicationTitle(job)} {job.specification.application.version}
-                                {" "}for <i>{job.specification.name}</i> (ID: {shortUUID(job.id)})
-                            </>) :
-                            (<>
-                                Starting {jobApplicationTitle(job)} {job.specification.application.version}
-                                {" "}(ID: {shortUUID(job.id)})
-                            </>)
-                    }
-                </> :
-                "Your job is temporarily suspended"
-            }
-        </Heading.h2>
-        {state === "SUSPENDED" &&
-            <Heading.h3>
-                {job.specification.application.name === "unknown" ? <>
-                    {job.specification.name ? <>{job.specification.name}</> : <></>}
-                    {" "}(ID: {shortUUID(job.id)})
-                </> : <>
-                    {job.specification.name ?
-                        (<>
-                            {jobApplicationTitle(job)} {job.specification.application.version}
-                            {" "}for <i>{job.specification.name}</i> (ID: {shortUUID(job.id)})
-                        </>) :
-                        (<>
-                            {jobApplicationTitle(job)} {job.specification.application.version}
-                            {" "}(ID: {shortUUID(job.id)})
-                        </>)
-                    }
-                </>
-                }
-            </Heading.h3>
-        }
-        <Busy job={job} state={state} utilization={utilization.data} />
-    </>;
-};
-
-const BusyWrapper = injectStyle("busy-wrapper", k => `
-    ${k} {
-        display: none;
-        flex-direction: column;
-        flex-grow: 1;
-    }
-
-    ${k}.active {
-        animation: 1s ${busyAnim};
-        display: flex;
-    }
-`);
-
-const Busy: React.FunctionComponent<{
-    job: Job;
-    state: JobState;
-    utilization: compute.JobsRetrieveUtilizationResponse | null
-}> = ({job, state}) => {
-    const [isActive, setActive] = useState(false);
-    useEffect(() => {
-        const t = setTimeout(() => {
-            setActive(true);
-        }, 6000);
-
-        return () => {
-            clearTimeout(t);
-        };
-    }, []);
-
-    return <Box className={classConcat(BusyWrapper, isActive ? "active" : undefined)}>
-        {state === "IN_QUEUE" &&
-            <Box>We are currently preparing your job. This step might take a few minutes.</Box>
-        }
-
-        <Box flexGrow={1} />
-        <Box><CancelButton job={job} state={"IN_QUEUE"} /></Box>
-    </Box>;
-};
 
 function jobApplicationTitle(job: Job): string {
     return job.status.resolvedApplication?.metadata?.flavorName ??
@@ -815,29 +460,6 @@ function isSupported(jobBackend: string | undefined, support: ComputeSupport | u
         }
     }
 }
-
-const RunningText: React.FunctionComponent<{
-    job: Job;
-    interfaceLinks: InterfaceTarget[];
-    defaultInterfaceName?: string;
-}> = ({job, interfaceLinks, defaultInterfaceName}) => {
-    return <>
-        <Flex justifyContent={"space-between"} height={"var(--logoSize)"}>
-            <Flex flexDirection={"column"}>
-                <Heading.h2>
-                    {job.specification?.name ?? jobApplicationTitle(job)} is now
-                    running
-                    {" "}
-                    <Box style={{display: "inline"}} color={"textSecondary"}>(ID: {job.id})</Box>
-                </Heading.h2>
-                <Box flexGrow={1} />
-                <div><CancelButton job={job} state={"RUNNING"} /></div>
-            </Flex>
-            <RunningButtonGroup job={job} interfaceLinks={interfaceLinks} defaultInterfaceName={defaultInterfaceName} />
-        </Flex>
-    </>;
-};
-
 
 const InterfaceSelectorTrigger = injectStyle("interface-selector-trigger", k => `
     ${k} {
@@ -871,40 +493,6 @@ const InterfaceSelectorTrigger = injectStyle("interface-selector-trigger", k => 
     }
 `);
 
-const RunningInfoWrapper = injectStyle("running-info-wrapper", k => `
-    ${k} {
-        margin-top: 32px;
-        margin-bottom: 16px;
-        display: flex;
-        gap: 16px;
-        flex-wrap: wrap;
-    }
-
-    ${k} > * {
-        flex-basis: 300px;
-        flex-grow: 1;
-    }
-`);
-
-function AltButtonGroup(props: React.PropsWithChildren<{minButtonWidth: string} & MarginProps>) {
-    return <div
-        style={{
-            ...unbox({marginTop: props.marginTop ?? "8px", marginBottom: props.marginBottom ?? "8px", ...props}),
-            display: "flex",
-            gap: "8px"
-        }}
-    >
-        {props.children}
-    </div>
-}
-
-interface ParsedSshAccess {
-    success: boolean;
-    command: string | null;
-    message: string | null;
-    aauLegacy: boolean;
-}
-
 function parseUpdatesForAccess(updates: JobUpdate[]): ParsedSshAccess | null {
     for (let i = updates.length - 1; i >= 0; i--) {
         const status = updates[i].status;
@@ -913,16 +501,7 @@ function parseUpdatesForAccess(updates: JobUpdate[]): ParsedSshAccess | null {
         // NOTE(Dan): we need to split on the lines to deal with AAU OpenStack provider.
         const messages = status.split("\n");
         for (const message of messages) {
-            const aauPrefix = "SSH Access: ";
-            if (message.startsWith(aauPrefix)) {
-                // Legacy SSH access message from AAU OpenStack provider
-                return {
-                    success: true,
-                    command: message.substring(aauPrefix.length),
-                    message: null,
-                    aauLegacy: true,
-                };
-            } else if (message.startsWith("SSH:")) {
+            if (message.startsWith("SSH:")) {
                 // Standardized SSH access update
                 const parser = new SillyParser(message);
                 parser.consumeToken("SSH:");
@@ -951,7 +530,7 @@ function parseUpdatesForAccess(updates: JobUpdate[]): ParsedSshAccess | null {
                     }
                 }
 
-                return {success, command, message: sshMessage, aauLegacy: false};
+                return {success, command, message: sshMessage};
             }
         }
     }
@@ -1070,11 +649,11 @@ const RunningContent: React.FunctionComponent<{
     job: Job;
     state: React.RefObject<JobUpdates>;
     status: JobStatus;
-}> = ({job, state, status}) => {
+    stream: JobViz.StreamProcessor
+}> = ({job, state, status, stream}) => {
     const [commandLoading, invokeCommand] = useCloudCommand();
     const [expiresAt, setExpiresAt] = useState(status.expiresAt);
     const backendType = getBackend(job);
-    const [suspended, setSuspended] = useState(status.state === "SUSPENDED");
     const messagesRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     useScrollToBottom(scrollRef);
@@ -1099,29 +678,6 @@ const RunningContent: React.FunctionComponent<{
     useEffectSkipMount(() => {
         setExpiresAt(status.expiresAt);
     }, [status.expiresAt]);
-
-
-    const suspendJob = React.useCallback(async () => {
-        try {
-            setSuspended(true);
-            invokeCommand(JobsApi.suspend(bulkRequestOf({id: job.id})));
-        } catch (e) {
-            setSuspended(false);
-            displayErrorMessageOrDefault(e, "Failed to suspend virtual machine.");
-        }
-    }, []);
-
-    const unsuspendJob = React.useCallback(() => {
-        try {
-            setSuspended(false);
-            invokeCommand(JobsApi.unsuspend(bulkRequestOf({id: job.id})));
-        } catch (e) {
-            setSuspended(true);
-            displayErrorMessageOrDefault(e, "Failed to resume virtual machine.");
-        }
-    }, []);
-
-    const stream = useMemo(() => new JobViz.StreamProcessor(), [job.id]);
 
     useEffect(() => {
         const logListener = () => {
@@ -1151,16 +707,13 @@ const RunningContent: React.FunctionComponent<{
         (job.status.resolvedSupport! as ResolvedSupport<never, ComputeSupport>).support : undefined;
     const supportsExtension = isSupported(backendType, support, "timeExtension");
     const supportsLogs = isSupported(backendType, support, "logs");
-    const supportsSuspend = isSupported(backendType, support, "suspension");
-    const supportsPeers = isSupported(backendType, support, "peers");
-
-    useEffect(() => {
-        setSuspended(status.state === "SUSPENDED");
-    }, [status.state]);
 
     const sshAccess: ParsedSshAccess | null = useMemo(() => {
         const res = parseUpdatesForAccess(job.updates);
-        if (res) return res;
+        if (res) {
+            res.url = transformToSSHUrl(res.command);
+            return res;
+        }
         if (localStorage.getItem("fakeSsh")) {
             return {
                 success: true,
@@ -1173,8 +726,16 @@ const RunningContent: React.FunctionComponent<{
         }
     }, [job.id, job.updates.length]);
 
-    const ingresses = job.specification.resources?.filter(it => it.type === "ingress") ?? [];
-    const peers = job.specification.resources?.filter(it => it.type === "peer") ?? [];
+    const resources = job.specification.resources ?? [];
+    const ingresses = useMemo(() => {
+        return resources.filter(it => it.type === "ingress") as compute.AppParameterValueNS.Ingress[];
+    }, [resources]);
+    const privateNetworks = useMemo(() => {
+        return resources.filter(isVmNetworkValue);
+    }, [resources]);
+    const publicIps = useMemo(() => {
+        return resources.filter(it => it.type === "network") as compute.AppParameterValueNS.Network[];
+    }, [resources]);
 
     if (localStorage.getItem("fakeLinks")) {
         ingresses.push({
@@ -1183,144 +744,70 @@ const RunningContent: React.FunctionComponent<{
         });
     }
 
-    if (localStorage.getItem("fakePeers")) {
-        for (let i = 1; i <= 15; i++) {
-            peers.push({
-                hostname: "fake-peer-" + i,
-                jobId: `5${i}00000`,
-                type: "peer"
-            });
-        }
-    }
-
-    const sshUrl = React.useMemo(() => transformToSSHUrl(sshAccess?.command), [sshAccess?.command]);
-
     return <>
-        <div className={RunningInfoWrapper}>
-            <TabbedCard style={{flexBasis: "300px"}}>
-                <StandardPanelBody>
-                    <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
-                        <Flex flexDirection={"column"} height={"calc(100% - 57px)"}>
-                            <Box>
-                                <b>Job submitted at: </b> {dateToString(job.createdAt)}
-                            </Box>
-                            <Box>
-                                <b>Job
-                                    start: </b> {status.startedAt ? dateToString(status.startedAt) : "Not started yet"}
-                            </Box>
-                            {!expiresAt && !localStorage.getItem("useFakeState") ? null :
-                                <>
-                                    <Box>
-                                        <b>Job expiry: </b> {dateToString(expiresAt ?? timestampUnixMs())}
-                                    </Box>
-                                    <Box>
-                                        <b>Time remaining: </b><TimeLeft expiresAt={expiresAt ?? -1} />
-                                    </Box>
-                                </>
-                            }
-                            <Box flexGrow={1} />
-                            <Box mb="12px">
-                                {(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
-                                    Extend allocation (hours):
-                                    <AltButtonGroup minButtonWidth={"50px"} marginBottom={0}>
-                                        <Button onClick={() => extendJob(1)}>+1</Button>
-                                        <Button onClick={() => extendJob(8)}>+8</Button>
-                                        <Button onClick={() => extendJob(24)}>+24</Button>
-                                    </AltButtonGroup>
-                                </>}
-                                {!supportsSuspend ? null :
-                                    suspended ?
-                                        <Button color={"successMain"} fullWidth onClick={unsuspendJob}>
-                                            <Icon name={"heroPower"} mr={"8px"} />
-                                            Power on
-                                        </Button> :
-                                        <ConfirmationButton
-                                            actionText="Power off"
-                                            fullWidth
-                                            mt="8px"
-                                            mb="4px"
-                                            icon={"heroPower"}
-                                            onAction={suspendJob}
-                                        />
-                                }
-                            </Box>
-                        </Flex>
-                    </TabbedCardTab>
-                </StandardPanelBody>
-            </TabbedCard>
+        <TabbedCard
+            rightControls={(!expiresAt || !supportsExtension) && !localStorage.getItem("useFakeState") ? null : <>
+                {/* TODO(Jonas): Change to dropdown like for terminals? */}
+                <dt style={{marginRight: "-26px"}}>Extend allocation (hours)</dt>
+                <dd>
+                    <Flex gap="8px">
+                        <Button onClick={() => extendJob(1)}>+1</Button>
+                        <Button onClick={() => extendJob(8)}>+8</Button>
+                        <Button onClick={() => extendJob(24)}>+24</Button>
+                    </Flex>
+                </dd>
+            </>}>
+            <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
+                <div className={VmTabBody}>
+                    <div className={VmDetails}>
+                        <dt>Job submitted at</dt>
+                        <dd>{dateToString(job.createdAt)}</dd>
+                        <dt>Job
+                            start: </dt><dd>{status.startedAt ? dateToString(status.startedAt) : "Not started yet"}</dd>
+                        {!expiresAt && !localStorage.getItem("useFakeState") ? null :
+                            <>
+                                <dt>Job expiry: </dt><dd>{dateToString(expiresAt ?? timestampUnixMs())}</dd>
+                                <dt>Time remaining: </dt><dd><TimeLeft expiresAt={expiresAt ?? -1} /></dd>
+                            </>
+                        }
+                    </div>
+                </div>
+            </TabbedCardTab>
+        </TabbedCard>
 
-            <TabbedCard style={{flexBasis: "600px"}}>
-                <StandardPanelBody>
-                    <JobViz.Renderer
-                        processor={stream}
-                        windows={[JobViz.WidgetWindow.WidgetWindowMain, JobViz.WidgetWindow.WidgetWindowAux1, JobViz.WidgetWindow.WidgetWindowAux2]}
-                        tabsOnly={true}
-                    />
+        <Access
+            sshAccess={sshAccess}
+            job={job}
+            ingresses={ingresses}
+            privateNetworks={privateNetworks}
+            publicIps={publicIps}
+        />
 
-                    {!sshAccess ? null :
-                        <TabbedCardTab icon={"heroKey"} name={"SSH"}>
-                            {sshAccess.success ? null : <Warning>
-                                SSH was not configured successfully!
-                            </Warning>}
-                            {!sshAccess.message ? null : <>{sshAccess.message}</>}
-                            {!sshAccess.command ? null : <>
-                                {sshUrl != null ?
-                                    <a href={sshUrl}><CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet></a> :
-                                    <CodeSnippet maxHeight={"100px"}>{sshAccess.command}</CodeSnippet>
-                                }
-                            </>}
-                        </TabbedCardTab>
-                    }
+        <JobFolders
+            jobId={job.id}
+            providerId={job.specification.product.provider}
+            parameters={job.specification.parameters}
+            resources={job.specification.resources ?? []}
+            readonly
+        />
 
-                    {!supportsPeers || peers.length === 0 ? null :
-                        <TabbedCardTab icon={"heroServerStack"} name={`Connected jobs (${peers.length})`}>
-                            <Table>
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHeaderCell textAlign="left" width={"120px"}>Job ID</TableHeaderCell>
-                                        <TableHeaderCell textAlign="left">Hostname</TableHeaderCell>
-                                    </TableRow>
-                                </TableHeader>
-                                <tbody>
-                                    {peers.map(it =>
-                                        <TableRow key={it.jobId}>
-                                            <TableCell textAlign="left" width={"120px"}>
-                                                <Link to={`/jobs/properties/${it.jobId}?app=`} target={"_blank"}>
-                                                    {it.jobId}
-                                                    {" "}
-                                                    <Icon name={"heroArrowTopRightOnSquare"} mt={"-5px"} />
-                                                </Link>
-                                            </TableCell>
+        <TabbedCard style={{flexBasis: "600px"}}>
+            <StandardPanelBody>
+                <JobViz.Renderer
+                    processor={stream}
+                    windows={[JobViz.WidgetWindow.WidgetWindowMain, JobViz.WidgetWindow.WidgetWindowAux1, JobViz.WidgetWindow.WidgetWindowAux2]}
+                    tabsOnly={true}
+                />
+            </StandardPanelBody>
+        </TabbedCard>
 
-                                            <TableCell textAlign="left">
-                                                <code><Truncate width={1}>{it.hostname}</Truncate></code>
-                                            </TableCell>
-                                        </TableRow>
-                                    )}
-                                </tbody>
-                            </Table>
-                        </TabbedCardTab>
-                    }
-
-                    {ingresses.length === 0 ? null :
-                        <TabbedCardTab icon={"heroGlobeEuropeAfrica"} name={`Links (${ingresses.length})`}>
-                            This job is publicly available through:
-                            <ul style={{paddingLeft: "2em"}}>
-                                {ingresses.map(ingress => <PublicLinkEntry key={ingress.id} id={ingress.id} />)}
-                            </ul>
-                        </TabbedCardTab>
-                    }
-                </StandardPanelBody>
-            </TabbedCard>
-
-            <TabbedCard style={{flexBasis: "600px"}}>
-                <StandardPanelBody divRef={messagesRef}>
-                    <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
-                        <ProviderUpdates key={job.id} job={job} state={state} addOverflow={false} />
-                    </TabbedCardTab>
-                </StandardPanelBody>
-            </TabbedCard>
-        </div>
+        <TabbedCard style={{flexBasis: "600px"}}>
+            <StandardPanelBody divRef={messagesRef}>
+                <TabbedCardTab icon={"heroChatBubbleBottomCenter"} name={"Messages"}>
+                    <ProviderUpdates key={job.id} job={job} state={state} addOverflow={false} />
+                </TabbedCardTab>
+            </StandardPanelBody>
+        </TabbedCard>
 
         {!supportsLogs ? null :
             <TabbedCard>
@@ -1333,7 +820,6 @@ const RunningContent: React.FunctionComponent<{
         }
     </>;
 };
-
 
 /*
  *  tests:
@@ -1553,11 +1039,6 @@ const CompletedText: React.FunctionComponent<{job: Job, state: JobState}> = ({jo
             {" "}(ID: {shortUUID(job.id)})
         </Heading.h3>
         <Box flexGrow={1} />
-        {isUnknownApp || isSyncthingApp(job) ? null :
-            <Link to={buildQueryString(`/jobs/create`, {app: app.name, version: app.version, import: job.id})}>
-                <Button>Run again</Button>
-            </Link>
-        }
     </Flex>;
 };
 
@@ -1568,7 +1049,7 @@ function OutputFiles({job}: React.PropsWithChildren<{job: Job}>): React.ReactNod
         return null;
     }
 
-    return <Card className={FadeInDiv} p={"0px"} minHeight={"500px"} mt={"16px"}>
+    return <Card p={"0px"} minHeight={"500px"}>
         <FileBrowse
             opts={{
                 initialPath: outputFolder,
@@ -1579,32 +1060,9 @@ function OutputFiles({job}: React.PropsWithChildren<{job: Job}>): React.ReactNod
     </Card>;
 }
 
-const fadeInAnimation = makeKeyframe("fade-in-animation", `
-  from {
-    opacity: 0%;
-  }
-  75% {
-    opacity: 0%;
-  }
-  80% {
-    opacity: 0%;
-  }
-  to {
-    opacity: 100%;
-  }
-`);
-
-const FadeInDiv = injectStyle("fade-in-div", k => `
-    ${k} {
-        width: 100%;
-        animation: 1.6s ${fadeInAnimation};
-    }
-`);
-
 function getAppType(job: Job): string {
     return job.status.resolvedApplication!.invocation.applicationType;
 }
-
 
 const InterfaceLinkRow: RichSelectChildComponent<SearchableInterfaceTarget> = ({element, dataProps, onSelect}) => {
     if (!element) return null;
@@ -1667,7 +1125,8 @@ const RunningButtonGroup: React.FunctionComponent<{
     job: Job;
     interfaceLinks: InterfaceTarget[];
     defaultInterfaceName?: string;
-}> = ({job, interfaceLinks, defaultInterfaceName}) => {
+    status: JobStatus;
+}> = ({job, interfaceLinks, defaultInterfaceName, status}) => {
     const hasMultipleNodes = job.specification.replicas > 1;
     const jobAuditLogIsEnabled = job.status.resolvedApplication?.invocation.jobAuditLogIsEnabled
     const terminalLinks: TerminalTarget[] = Array.from(Array(job.specification.replicas).keys()).map(rank => ({
@@ -1679,9 +1138,6 @@ const RunningButtonGroup: React.FunctionComponent<{
     const support = job.status.resolvedSupport ?
         (job.status.resolvedSupport! as ResolvedSupport<never, ComputeSupport>).support : undefined;
     const supportTerminal = !jobAuditLogIsEnabled && isSupported(backendType, support, "terminal");
-    const supportVariants = backendType === "DOCKER" &&
-        support?.docker.applicationVariants === true && support?.docker.containerSnapshots === true &&
-        (job.owner.project != null || job.owner.createdBy === Client.username) && job.permissions.myself.includes("EDIT");
 
     let defaultInterfaceId = interfaceLinks.findIndex(link => !link.target && link.rank === 0);
 
@@ -1720,23 +1176,15 @@ const RunningButtonGroup: React.FunctionComponent<{
         window.open(`/applications/shell/${target.jobId}/${target.rank}?hide-frame`, "_blank");
     }, []);
 
-    return <div className={"top-buttons"}>
-        {!supportVariants ? null : <Button onClick={() => openCreateApplicationVariant(
-            job,
-            request => callAPI<BackgroundTask>({
-                ...JobsApi.createApplicationVariant(request),
-                projectOverride: job.owner.project ?? "",
-            }),
-        )}>
-            <Icon name="heroSquare3Stack3D" />
-            <div style={{minWidth: "130px", maxWidth: "164px"}}><Truncate>Save as flavor</Truncate></div>
-        </Button>}
+    if (status.state !== "RUNNING") return null;
+    return <Flex gap="8px">
+        <SaveAsFlavorButton job={job} state={status.state} />
         {!supportTerminal ? null : (
             <Flex>
                 <Link to={`/applications/shell/${job.id}/0?hide-frame`} target={"_blank"}>
-                    <Button attachedLeft={hasMultipleNodes}>
+                    <Button attachedLeft={hasMultipleNodes} width={hasMultipleNodes ? "210px" : "150px"}>
                         <Icon name="heroCommandLine" />
-                        <div style={{minWidth: hasMultipleNodes ? "130px" : "164px", maxWidth: "164px"}}>
+                        <div>
                             <Truncate>
                                 Open terminal{hasMultipleNodes ? ` (Node 1)` : null}
                             </Truncate>
@@ -1759,13 +1207,11 @@ const RunningButtonGroup: React.FunctionComponent<{
             <Flex>
                 <Link to={interfaceLinks[defaultInterfaceId]?.link ?? ""}
                     aria-disabled={!interfaceLinks[defaultInterfaceId]} target={"_blank"}>
-                    <Button attachedLeft={interfaceLinks.length > 1} disabled={!interfaceLinks[defaultInterfaceId]}>
+                    <Button attachedLeft={interfaceLinks.length > 1} disabled={!interfaceLinks[defaultInterfaceId]} width={hasMultipleNodes ? "220px" : "160px"}>
                         <Icon name="heroArrowTopRightOnSquare" />
-                        <div style={{minWidth: interfaceLinks.length > 1 ? "130px" : "164px", maxWidth: "164px"}}>
-                            <Truncate>
-                                {interfaceLinks[defaultInterfaceId]?.target ?? (defaultInterfaceName ?? "Open interface" + (hasMultipleNodes ? ` (Node 1)` : ""))}
-                            </Truncate>
-                        </div>
+                        <Truncate>
+                            {interfaceLinks[defaultInterfaceId]?.target ?? (defaultInterfaceName ?? "Open interface" + (hasMultipleNodes ? ` (Node 1)` : ""))}
+                        </Truncate>
                     </Button>
                 </Link>
                 {interfaceLinks.length <= 1 ? null :
@@ -1779,7 +1225,7 @@ const RunningButtonGroup: React.FunctionComponent<{
                 }
             </Flex>
         )}
-    </div>
+    </Flex>
 };
 
 const CancelButton: React.FunctionComponent<{
@@ -1787,16 +1233,43 @@ const CancelButton: React.FunctionComponent<{
     state: JobState,
 }> = ({job, state}) => {
     const [loading, invokeCommand] = useCloudCommand();
-    const onCancel = useCallback(async () => {
+    const onTerminate = useCallback(async () => {
         if (!loading) {
             await invokeCommand(JobsApi.terminate(bulkRequestOf({id: job.id})));
         }
     }, [loading, job.id]);
 
-    return <ConfirmationButton
-        color={"errorMain"} icon={"trash"} align="left" width={"250px"} onAction={onCancel} fullWidth={false}
-        actionText={state !== "IN_QUEUE" ? "Stop application" : "Cancel reservation"}
-    />;
+    const confirmTermination = useCallback(() => {
+        if (state === "IN_QUEUE") {
+            addStandardDialog({
+                title: "Cancel reservation?",
+                message: "This will remove the job reservation from the queue.",
+                confirmText: "Cancel",
+                cancelText: "Dismiss",
+                confirmButtonColor: "errorMain",
+                cancelButtonColor: "secondaryMain",
+                onConfirm: onTerminate,
+            });
+        } else {
+            addStandardDialog({
+                title: "Stop application?",
+                message: "The current job will be terminated and cannot be resumed.",
+                confirmText: "Stop",
+                cancelText: "Dismiss",
+                confirmButtonColor: "errorMain",
+                cancelButtonColor: "secondaryMain",
+                onConfirm: onTerminate,
+            });
+        }
+    }, [state]);
+
+    if (isJobStateTerminal(state)) return null;
+
+    // TODO(Jonas): Small prompt instead.
+    return <Button color={"errorMain"} onClick={confirmTermination}>
+        <Icon name={"heroTrash"} mr="8px" />
+        {state !== "IN_QUEUE" ? "Stop application" : "Cancel reservation"}
+    </Button>;
 };
 
 const ProviderUpdates: React.FunctionComponent<{
@@ -1889,5 +1362,591 @@ const ProviderUpdates: React.FunctionComponent<{
         return <LogOutput updates={updates} />;
     }
 };
+
+function SaveAsFlavorButton({job, state}: {job: Job, state: JobState}): React.ReactNode {
+    const backendType = getBackend(job);
+    const support = job.status.resolvedSupport ?
+        (job.status.resolvedSupport! as ResolvedSupport<never, ComputeSupport>).support : undefined;
+    const supportVariants = backendType === "DOCKER" &&
+        support?.docker.applicationVariants === true && support?.docker.containerSnapshots === true &&
+        (job.owner.project != null || job.owner.createdBy === Client.username) && job.permissions.myself.includes("EDIT");
+
+    if (state !== "RUNNING" || !supportVariants) return null;
+
+    return <Button width="140px" onClick={() => openCreateApplicationVariant(
+        job,
+        request => callAPI<BackgroundTask>({
+            ...JobsApi.createApplicationVariant(request),
+            projectOverride: job.owner.project ?? "",
+        }),
+    )}>
+        <Icon name="heroSquare3Stack3D" />
+        <div><Truncate>Save as flavor</Truncate></div>
+    </Button>
+}
+
+function RunAgainButton({job, state}: { job: Job; state: JobState }): React.ReactNode {
+    const app = job.specification.application;
+    const isUnknownApp = app.name === UNKNOWN_APP_NAME;
+
+    if (isUnknownApp || isSyncthingApp(job) || !isJobStateTerminal(state)) return null;
+    return <Link to={buildQueryString(`/jobs/create`, {app: app.name, version: app.version, import: job.id})}>
+        <Button>
+            <Icon mr="8px" name="activity" rotation={-35} />
+            Run again
+        </Button>
+    </Link>
+}
+
+const AccessManagerDialogBody = injectStyle("vm-access-manager-dialog-body", k => `
+    ${k} {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-height: 260px;
+    }
+`);
+
+const AccessManagerHeader = injectStyle("vm-access-manager-header", k => `
+    ${k} {
+        display: flex;
+        align-items: center;
+    }
+`);
+
+const AccessManagerControls = injectStyle("vm-access-manager-controls", k => `
+    ${k} {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+    }
+`);
+
+const AccessManagerList = injectStyle("vm-access-manager-list", k => `
+    ${k} {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: 320px;
+        overflow-y: auto;
+    }
+`);
+
+const DetailRowWithAction = injectStyle("vm-detail-row-with-action", k => `
+    ${k} {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: -5px;
+    }
+
+    ${k} > :first-child {
+        min-width: 0;
+        flex: 1;
+    }
+`);
+
+function AccessManagerDialog({header, children}: React.PropsWithChildren<{ header: React.ReactNode; }>) {
+    return <div className={AccessManagerDialogBody}>
+        <div className={AccessManagerHeader}>
+            {header}
+        </div>
+        {children}
+    </div>
+}
+
+const AccessResourceManagerDialog: React.FunctionComponent<{
+    title: string;
+    selectTitle?: string;
+    attached: compute.AppParameterValue[];
+    emptyMessage: string;
+    renderSelector?: (
+        onSelect: (resource: compute.AppParameterValue, title: string) => void,
+        headerControls?: ResourceBrowseHeaderControls,
+    ) => React.ReactNode;
+    onAttach?: (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
+    onRemove?: (resource: compute.AppParameterValue) => Promise<void>;
+    labelForResource: (resource: compute.AppParameterValue) => React.ReactNode;
+    inlineCreationLabel?: string;
+    inlineChoices?: (resource: compute.AppParameterValue) => Promise<string[]>;
+}> = ({title, selectTitle, attached, emptyMessage, renderSelector, onAttach, onRemove, labelForResource, inlineCreationLabel, inlineChoices}) => {
+    const [isSelecting, setIsSelecting] = useState(false);
+    const [inlineCreationValue, setInlineCreationValue] = useState("");
+    const [inlineResourceBeingCreated, setInlineResourceBeingCreated] = useState<compute.AppParameterValue | null>(null);
+    const [inlineTitle, setInlineTitle] = useState<string | null>(null);
+    const [choices, setChoices] = useState<string[]>([]);
+    const [selectorRefresh, setSelectorRefresh] = useState<(() => void) | undefined>(undefined);
+    const [selectorProjectSwitcherTarget, setSelectorProjectSwitcherTarget] = useState<HTMLDivElement | null>(null);
+
+    const selectorHeaderControls = useMemo<ResourceBrowseHeaderControls>(() => ({
+        setRefresh: refresh => setSelectorRefresh(() => refresh),
+        projectSwitcherTarget: selectorProjectSwitcherTarget,
+    }), [selectorProjectSwitcherTarget]);
+
+    const closeInlineCreation = useCallback(() => {
+        setInlineCreationValue("");
+        setInlineResourceBeingCreated(null);
+        setInlineTitle(null);
+        setChoices([]);
+    }, []);
+
+    const inlineCreationPort = inlineCreationValue === "" ? NaN : Number(inlineCreationValue);
+    const inlineCreationIsValid = (inlineChoices != null) || !inlineCreationLabel || (
+        Number.isInteger(inlineCreationPort) &&
+        inlineCreationPort >= 1 &&
+        inlineCreationPort <= 65535
+    );
+
+    const onInlineCreationConfirm = useCallback((e?: React.SyntheticEvent) => {
+        e?.preventDefault();
+        if (!inlineCreationIsValid) return;
+        if (inlineResourceBeingCreated) {
+            onAttach?.(inlineResourceBeingCreated, inlineCreationValue);
+        }
+        closeInlineCreation();
+    }, [inlineResourceBeingCreated, inlineCreationValue, inlineCreationIsValid, closeInlineCreation]);
+
+    const onAddResource = useCallback(() => {
+        setSelectorRefresh(undefined);
+        setIsSelecting(true);
+    }, []);
+
+    const onSelectFromBrowse = useCallback((resource: compute.AppParameterValue, title: string) => {
+        setSelectorRefresh(undefined);
+        setIsSelecting(false);
+        if (inlineCreationLabel || inlineChoices) {
+            setInlineResourceBeingCreated(resource);
+            setInlineTitle(title);
+            if (inlineChoices) inlineChoices(resource).then(setChoices)
+                .catch(e => displayErrorMessageOrDefault(e, "Failed to load reserved IPs"));
+        } else {
+            onAttach?.(resource);
+        }
+    }, [onAttach, inlineCreationLabel, inlineChoices]);
+
+    const inlineCreationOnChange = useCallback((e: React.SyntheticEvent) => {
+        setInlineCreationValue((e.target as HTMLInputElement).value);
+    }, []);
+
+    const onBackToManage = useCallback(() => {
+        setSelectorRefresh(undefined);
+        setIsSelecting(false);
+    }, []);
+
+    const onRemoveResource = useCallback((resource: compute.AppParameterValue) => {
+        onRemove?.(resource);
+    }, [onRemove]);
+
+    if (isSelecting) {
+        return <AccessManagerDialog
+            header={
+                <>
+                    <Heading.h3>
+                        <Flex gap={"8px"} alignItems={"center"}>
+                            <IconButton tooltip={"Back"} onClick={onBackToManage} icon={"heroArrowLeft"} />
+                            {selectTitle}
+                        </Flex>
+                    </Heading.h3>
+                    <div className={AccessManagerControls}>
+                        {selectorRefresh == null ? null : (
+                            <RefreshButton loading={false} refresh={selectorRefresh} />
+                        )}
+                        <div ref={setSelectorProjectSwitcherTarget} />
+                    </div>
+                </>}
+        >
+            <div>{renderSelector?.(onSelectFromBrowse, selectorHeaderControls)}</div>
+        </AccessManagerDialog>;
+    }
+
+    const isEmpty = inlineResourceBeingCreated === null && attached.length === 0;
+
+    return <AccessManagerDialog
+        header={<>
+            <Heading.h3>{title}</Heading.h3>
+            {onAttach ? <div className={AccessManagerControls}>
+                <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
+            </div> : null}
+        </>}
+    >
+        {isEmpty ? (
+            <Box color="textSecondary">{emptyMessage}</Box>
+        ) : (
+            <div className={AccessManagerList}>
+                {inlineResourceBeingCreated === null ? null :
+                    <Flex gap={"8px"} alignItems={"center"}>
+                        <Box flexGrow={1}>{inlineTitle}</Box>
+                        {inlineChoices ? <select aria-label="Reserved private IP" value={inlineCreationValue}
+                            onChange={e => setInlineCreationValue(e.target.value)}>
+                            <option value="">Automatic IP</option>
+                            {choices.map(ip => <option key={ip} value={ip}>{ip}</option>)}
+                        </select> : <form onSubmit={onInlineCreationConfirm}>
+                            <Input
+                                autoFocus={true}
+                                width={"150px"}
+                                placeholder={inlineCreationLabel}
+                                value={inlineCreationValue}
+                                onChange={inlineCreationOnChange}
+                                type="number"
+                                min={1}
+                                max={65535}
+                                required
+                                error={!inlineCreationIsValid}
+                            />
+                        </form>}
+                        <IconButton
+                            tooltip={"Confirm"}
+                            onClick={onInlineCreationConfirm}
+                            icon={"heroCheck"}
+                            color={inlineCreationIsValid ? "successMain" : "textSecondary"}
+                        />
+                        <IconButton
+                            tooltip={"Cancel"}
+                            onClick={closeInlineCreation}
+                            icon={"heroMinus"}
+                            color={"errorMain"}
+                        />
+                    </Flex>
+                }
+                {attached.map((resource, idx) => (
+                    <Flex key={`${accessResourceKey(resource)}-${idx}`} gap={"8px"}>
+                        <Box flexGrow={1}>{labelForResource(resource)}</Box>
+                        {onRemove ? <IconButton
+                            tooltip={"Remove resource"}
+                            onClick={() => onRemoveResource(resource)}
+                            icon={"heroMinus"}
+                        /> : null}
+                    </Flex>
+                ))}
+            </div>
+        )}
+    </AccessManagerDialog>;
+};
+
+export function Access({
+    rightControls,
+    sshAccess,
+    ingresses,
+    publicIps,
+    privateNetworks,
+    attachAccessResource,
+    detachAccessResource,
+    job,
+}: {
+    sshAccess: ParsedSshAccess | null; rightControls?: React.ReactNode;
+    ingresses: compute.AppParameterValueNS.Ingress[];
+    publicIps: compute.AppParameterValueNS.Network[];
+    privateNetworks: VmNetworkValue[];
+    attachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
+    detachAccessResource?: ((resource: compute.AppParameterValue) => Promise<void>);
+    job: Job;
+}): React.ReactNode {
+    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
+    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
+    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
+    const [accessDialog, setAccessDialog] = useState<"ingress" | "networks" | "network" | null>(null);
+
+    useResourcesById(ingresses ?? [], id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
+    useResourcesById(privateNetworks ?? [], id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
+    useResourcesById(publicIps ?? [], id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
+
+    const readonly = attachAccessResource == null && detachAccessResource == null;
+
+    const textPrefix = readonly ? "View" : "Manage";
+    const iconButtonIcon: IconName = readonly ? "heroListBullet" : "heroWrenchScrewdriver";
+
+    const publicLinkSelector = useMemo(() => {
+        return (
+            onSelect: (resource: compute.AppParameterValue, title: string) => void,
+            headerControls?: ResourceBrowseHeaderControls,
+        ) => {
+            return <PublicLinkBrowse
+                headerControls={headerControls}
+                opts={{
+                    selection: {
+                        text: "Attach",
+                        onClick: (link) => {
+                            onSelect({type: "ingress", id: link.id}, link.specification.domain);
+                        },
+                        show: res => {
+                            if (res.specification.product.provider !== job.specification.product.provider) {
+                                return "Public link must be on the same provider as this VM";
+                            }
+
+                            const alreadyAttached = ingresses.some(it => it.id === res.id);
+                            if (alreadyAttached) return "Public link is already attached";
+
+                            return res.status.boundTo.length === 0 || "This public link is already in use";
+                        },
+                    },
+                    embedded: {
+                        hideFilters: true,
+                        disableKeyhandlers: true,
+                    },
+                    isModal: true,
+                    additionalFilters: {
+                        filterProvider: job.specification.product.provider,
+                        filterState: "READY",
+                    },
+                }}
+            />;
+        };
+    }, [ingresses]);
+
+    const privateNetworkSelector = useMemo(() => {
+        return (
+            onSelect: (resource: compute.AppParameterValue, title: string) => void,
+            headerControls?: ResourceBrowseHeaderControls,
+        ) => {
+            return <PrivateNetworkBrowse
+                headerControls={headerControls}
+                opts={{
+                    selection: {
+                        text: "Attach",
+                        onClick: network => {
+                            onSelect({type: "ucloud_network", id: network.id}, network.specification.name);
+                        },
+                        show: res => {
+                            if (res.specification.product.provider !== job.specification.product.provider) {
+                                return "Network must be on the same provider as this VM";
+                            }
+
+                            const alreadyAttached = privateNetworks.some(it => it.id === res.id);
+                            if (alreadyAttached) return "Network is already attached";
+
+                            return true;
+                        },
+                    },
+                    embedded: {
+                        hideFilters: true,
+                        disableKeyhandlers: true,
+                    },
+                    isModal: true,
+                    additionalFilters: {
+                        filterProvider: job.specification.product.provider,
+                    },
+                }}
+            />;
+        };
+    }, [privateNetworks]);
+
+    const publicIpSelector = useMemo(() => {
+        return (
+            onSelect: (resource: compute.AppParameterValue, title: string) => void,
+            headerControls?: ResourceBrowseHeaderControls,
+        ) => {
+            return <NetworkIPBrowse
+                headerControls={headerControls}
+                opts={{
+                    selection: {
+                        text: "Attach",
+                        onClick: ip => {
+                            onSelect({type: "network", id: ip.id}, ip.status.ipAddress ?? "");
+                        },
+                        show: res => {
+                            if (res.specification.product.provider !== job.specification.product.provider) {
+                                return "Public IP must be on the same provider as this VM";
+                            }
+
+                            const alreadyAttached = publicIps.some(it => it.id === res.id);
+                            if (alreadyAttached) return "Public IP is already attached";
+
+                            return res.status.boundTo.length === 0 || "This public IP is already in use";
+                        },
+                    },
+                    embedded: {
+                        hideFilters: true,
+                        disableKeyhandlers: true,
+                    },
+                    isModal: true,
+                    additionalFilters: {
+                        filterProvider: job.specification.product.provider,
+                        filterState: "READY",
+                    },
+                }}
+            />;
+        };
+    }, [publicIps]);
+
+    return <>
+        <ReactModal
+            isOpen={accessDialog != null}
+            ariaHideApp={false}
+            style={largeModalStyle}
+            shouldCloseOnEsc
+            shouldCloseOnOverlayClick
+            onRequestClose={() => setAccessDialog(null)}
+            className={CardClass}
+        >
+            {accessDialog !== "ingress" ? null :
+                <AccessResourceManagerDialog
+                    title={`${textPrefix} public links`}
+                    selectTitle="Select public link"
+                    attached={ingresses ?? []}
+                    emptyMessage="No public links are currently attached to this job."
+                    renderSelector={publicLinkSelector}
+                    onAttach={attachAccessResource}
+                    onRemove={detachAccessResource}
+                    labelForResource={resource => accessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    inlineCreationLabel={"Port"}
+                />
+            }
+            {accessDialog !== "networks" ? null :
+                <AccessResourceManagerDialog
+                    title={`${textPrefix} connected networks`}
+                    selectTitle="Select network"
+                    attached={privateNetworks}
+                    emptyMessage="No networks are currently attached to this job."
+                    renderSelector={privateNetworkSelector}
+                    onAttach={attachAccessResource}
+                    onRemove={detachAccessResource}
+                    labelForResource={resource => accessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                    inlineChoices={resource => isVmNetworkValue(resource) ?
+                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
+                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
+                                [it.status.ipAddress] : [])) : Promise.resolve([])}
+                />
+            }
+            {accessDialog !== "network" ? null :
+                <AccessResourceManagerDialog
+                    title={`${textPrefix} public IPs`}
+                    selectTitle="Select public IP"
+                    attached={publicIps ?? []}
+                    emptyMessage="No public IPs are currently attached to this job."
+                    renderSelector={publicIpSelector}
+                    onAttach={attachAccessResource}
+                    onRemove={detachAccessResource}
+                    labelForResource={resource => accessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
+                />
+            }
+        </ReactModal>
+    <TabbedCard
+        style={{minHeight: "240px"}}
+        rightControls={rightControls}
+    >
+        <TabbedCardTab icon="heroSignal" name="Access">
+            <div className={VmTabBody}>
+                {sshAccess == null || sshAccess.success ? null : <Warning>
+                    SSH was not configured successfully!
+                </Warning>}
+                <div className={VmDetails}>
+                    {sshAccess ? <>
+                        <dt>SSH access</dt>
+                        <dd className={DetailRowWithAction}>
+                            {sshAccess.url ?
+                                <a href={sshAccess.url} style={{ cursor: "pointer" }}>
+                                    <code>{sshAccess.command}</code>
+                                </a>
+                            : sshAccess.command ?  <code
+                                    style={{ cursor: "pointer" }}
+                                    onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
+                                    title={sshAccess.command ?? undefined}
+                                >
+                                    {sshAccess.command}
+                                </code> : sshAccess.message ? <div>{sshAccess.message}</div>: null
+                            }
+                            <IconButton
+                                tooltip={"Copy to clipboard"}
+                                onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
+                                icon={"heroDocumentDuplicate"}
+                            />
+                        </dd>
+                        {(sshAccess.url || sshAccess.command) && sshAccess.message ? <><dt></dt><dd>{sshAccess.message}</dd></> : null}
+                    </> : null}
+                    {ingresses ? <>
+                        <dt>Public links</dt>
+                        <dd className={DetailRowWithAction}>
+                            <span>{ingresses.length > 0 ? ingresses.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
+                                setAccessDialog("ingress");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </> : null}
+
+                    {publicIps ? <>
+                        <dt>Public IPs</dt>
+                        <dd className={DetailRowWithAction}>
+                            <span>{publicIps.length > 0 ? publicIps.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
+                                setAccessDialog("network");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </> : null}
+
+                    {privateNetworks ? <>
+                        <dt>Connected networks</dt>
+                        <dd className={DetailRowWithAction}>
+                            <span>{privateNetworks.length > 0 ? privateNetworks.length : "None"}</span>
+                            {setAccessDialog ? <IconButton tooltip={textPrefix} onClick={() => {
+                                setAccessDialog("networks");
+                            }} icon={iconButtonIcon} /> : <div />}
+                        </dd>
+                    </> : null}
+                </div>
+            </div>
+        </TabbedCardTab>
+        </TabbedCard>
+    </>
+}
+
+export function accessResourceKey(resource: compute.AppParameterValue): string {
+    if (resource.type === "ingress") return `${resource.type}:${resource.id}`;
+    if (isVmNetworkValue(resource)) return `network:${resource.id}`;
+    if (resource.type === "network") return `${resource.type}:${resource.id}`;
+    return resource.type;
+}
+
+function accessResourceLabel(
+    resource: compute.AppParameterValue,
+    publicLinksById: Record<string, PublicLink>,
+    privateNetworksById: Record<string, PrivateNetwork>,
+    publicIpsById: Record<string, NetworkIP>,
+): React.ReactNode {
+    if (resource.type === "ingress") {
+        const link = publicLinksById[resource.id];
+        const domain = link?.specification.domain ?? resource.id;
+        let text = domain;
+        let httpDomain = domain.startsWith("https://") ? domain : "https://" + domain;
+        if (resource.port) {
+            text += ` (port ${resource.port})`;
+            httpDomain += `:${resource.port}`
+        }
+
+        return <ExternalLink href={httpDomain}>{text}</ExternalLink>
+    }
+
+    if (isVmNetworkValue(resource)) {
+        const network = privateNetworksById[resource.id];
+        const name = network?.specification.name || network?.status.subdomain || resource.id;
+        return resource.ips?.length ? <Flex>{name} ({resource.ips.map((ip, idx, arr)  => <>
+            <IpAddressWithCopy ipAddress={ip} /> {idx === arr.length - 1 ? null : ","}
+        </>)})</Flex> : name;
+    }
+
+    if (resource.type === "network") {
+        const ip = publicIpsById[resource.id];
+        const ipAddress = ip.status.ipAddress;
+        if (ipAddress) {
+            return <IpAddressWithCopy ipAddress={ipAddress} />
+        }
+        return resource.id;
+    }
+
+    return resource.type;
+}
+
+function IpAddressWithCopy({ipAddress}: {ipAddress: string}) {
+    return <Box width="fit-content" cursor="pointer" onClick={() => copyToClipboard(ipAddress)}><TooltipV2 tooltip="Click to copy IP address">{ipAddress}</TooltipV2></Box>
+}
+
+export interface ParsedSshAccess {
+    success: boolean;
+    command: string | null;
+    message: string | null;
+    url?: string | null;
+}
+
 
 export default View;

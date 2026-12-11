@@ -29,11 +29,12 @@ function targetFromConfig(mode: Mode): string {
     }
 }
 
-export default ({mode, port, ...rest}: {mode: Mode; port?: number;}): UserConfigExport => {
+export default ({mode, port, ...rest}: { mode: Mode; port?: number; }): UserConfigExport => {
     const sharedProxySetting = {
         target: targetFromConfig(mode),
         ws: true,
         changeOrigin: true,
+        rewriteWsOrigin: mode !== "compose",
         headers: {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",

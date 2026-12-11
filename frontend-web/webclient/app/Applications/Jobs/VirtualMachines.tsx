@@ -1,12 +1,12 @@
 import * as React from "react";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import * as Heading from "@/ui-components/Heading";
-import {Box, Button, Card, Divider, Flex, Icon, Input, Link} from "@/ui-components";
+import {Box, Button, Card, Divider, ExternalLink, Flex, Icon, Input, Link} from "@/ui-components";
 import {classConcat, injectStyle} from "@/Unstyled";
 import {dateToString} from "@/Utilities/DateUtilities";
-import {copyToClipboard, displayErrorMessageOrDefault, doNothing, shortUUID} from "@/UtilityFunctions";
+import {displayErrorMessageOrDefault, doNothing, shortUUID} from "@/UtilityFunctions";
 import {bulkRequestOf} from "@/UtilityFunctions";
-import {callAPI, useCloudCommand} from "@/Authentication/DataHook";
+import {useCloudCommand} from "@/Authentication/DataHook";
 import {
     api as JobsApi,
     ComputeSupport,
@@ -22,32 +22,19 @@ import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import {addStandardDialog} from "@/UtilityComponents";
 import {SafeLogo} from "@/Applications/AppToolLogo";
 import {RichSelect} from "@/ui-components/RichSelect";
-import {VirtualMachineFolders} from "./VirtualMachineFolders";
+import {JobFolders} from "./VirtualMachineFolders";
 import {BulkResponse, compute} from "@/UCloud";
 import {format} from "date-fns";
 import * as JobViz from "@/Applications/Jobs/JobViz";
 import {useJobVizProperties} from "@/Applications/Jobs/JobViz/StreamProcessor";
-import {largeModalStyle} from "@/Utilities/ModalUtilities";
-import {PublicLinkBrowse} from "@/Applications/PublicLinks/PublicLinkBrowse";
-import {PrivateNetworkBrowse} from "@/Applications/PrivateNetwork/PrivateNetworkBrowse";
-import {NetworkIPBrowse} from "@/Applications/NetworkIP/NetworkIPBrowse";
 import {VirtualMachineRestartReminder} from "./VirtualMachineRestartReminder";
-import {IconButton} from "@/ui-components/IconButton";
 import {HeroHeaderCard, HeroHeaderGrid, HeroMetric} from "@/Applications/Jobs/HeroHeader";
 import {PrimarySplitDropdownTrigger, VmActionItem, VmActionRow, VmActionSplitButton} from "@/Applications/Jobs/VmActionSplitButton";
-import PublicLinkApi, {PublicLink} from "@/UCloud/PublicLinkApi";
-import PrivateNetworkApi, {PrivateNetwork} from "@/UCloud/PrivateNetworkApi";
-import NetworkIPApi, {NetworkIP} from "@/UCloud/NetworkIPApi";
-import ReactModal from "react-modal";
-import {CardClass} from "@/ui-components/Card";
-import {ResourceBrowseHeaderControls} from "@/ui-components/ResourceBrowser";
 import AppParameterValue = compute.AppParameterValue;
-import {RefreshButton} from "@/Navigation/UtilityBar";
-import * as StackApi from "@/Stacks/api";
 import Warning from "@/ui-components/Warning";
 import {sendFailureNotification} from "@/Notifications";
 import {dialogStore} from "@/Dialog/DialogStore";
-import {retrieveNetworkReservations} from "@/Applications/PrivateNetwork/Reservations";
+import {Access, accessResourceKey} from "./View";
 
 interface InterfaceTarget {
     rank: number;
@@ -74,13 +61,13 @@ type OptimisticPowerState = "POWERING_ON" | "POWERING_OFF" | "RESTARTING";
 
 const EMPTY_RESOURCES: AppParameterValue[] = [];
 
-type VmNetworkValue = compute.AppParameterValueNS.PrivateNetwork | compute.AppParameterValueNS.UCloudNetwork;
+export type VmNetworkValue = compute.AppParameterValueNS.PrivateNetwork | compute.AppParameterValueNS.UCloudNetwork;
 
-function isVmNetworkValue(resource: compute.AppParameterValue): resource is VmNetworkValue {
+export function isVmNetworkValue(resource: compute.AppParameterValue): resource is VmNetworkValue {
     return resource.type === "private_network" || resource.type === "ucloud_network";
 }
 
-function useResourcesById<T>(
+export function useResourcesById<T>(
     params: AppParameterValue[],
     retrieve: (id: string) => Promise<T>,
     setter: (newValue: Record<string, T>) => void,
@@ -123,7 +110,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     const [loading, invokeCommand] = useCloudCommand();
     const [, invokeBackgroundCommand] = useCloudCommand();
     const [optimisticPowerState, setOptimisticPowerState] = useState<OptimisticPowerState | null>(null);
-    const [statusDotCount, setStatusDotCount] = useState(0);
     const [publicLinkTargets, setPublicLinkTargets] = useState<InterfaceTarget[]>([]);
     const restartObservedNonRunningState = useRef(false);
     const [hasPendingFolderRestart, setHasPendingFolderRestart] = useState(false);
@@ -152,10 +138,7 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     const [accessIngresses, setAccessIngresses] = useState<compute.AppParameterValueNS.Ingress[]>(ingresses);
     const [accessPrivateNetworks, setAccessPrivateNetworks] = useState<VmNetworkValue[]>(privateNetworks);
     const [accessPublicIps, setAccessPublicIps] = useState<compute.AppParameterValueNS.Network[]>(publicIps);
-    const [publicLinksById, setPublicLinksById] = useState<Record<string, PublicLink>>({});
-    const [privateNetworksById, setPrivateNetworksById] = useState<Record<string, PrivateNetwork>>({});
-    const [publicIpsById, setPublicIpsById] = useState<Record<string, NetworkIP>>({});
-    const [accessDialog, setAccessDialog] = useState<"ingress" | "networks" | "network" | null>(null);
+
 
     useEffect(() => {
         setAccessIngresses(ingresses);
@@ -168,10 +151,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     useEffect(() => {
         setAccessPublicIps(publicIps);
     }, [job.id, publicIps]);
-
-    useResourcesById(accessIngresses, id => callAPI(PublicLinkApi.retrieve({id})), setPublicLinksById);
-    useResourcesById(accessPrivateNetworks, id => callAPI(PrivateNetworkApi.retrieve({id})), setPrivateNetworksById);
-    useResourcesById(accessPublicIps, id => callAPI(NetworkIPApi.retrieve({id})), setPublicIpsById);
 
     const combinedInterfaceTargets = useMemo(() => {
         const all = [...interfaceTargets, ...publicLinkTargets];
@@ -192,24 +171,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
         }
         return combinedInterfaceTargets[defaultInterfaceId];
     }, [combinedInterfaceTargets]);
-
-    const resolvedProduct = job.status.resolvedProduct as {
-        cpu?: number;
-        memoryInGigs?: number;
-        gpu?: number;
-        cpuModel?: string;
-        memoryModel?: string;
-        gpuModel?: string;
-    } | undefined;
-
-    const hardware = {
-        cpu: resolvedProduct?.cpu ?? 1,
-        memoryInGigs: resolvedProduct?.memoryInGigs ?? 1,
-        gpu: resolvedProduct?.gpu ?? 0,
-        cpuModel: resolvedProduct?.cpuModel,
-        memoryModel: resolvedProduct?.memoryModel,
-        gpuModel: resolvedProduct?.gpuModel,
-    };
 
     const activity = useMemo(() => {
         return updates
@@ -305,8 +266,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     const effectiveState: JobState | OptimisticPowerState = optimisticPowerState ?? status.state;
     const showInterfaceControls = effectiveState === "RUNNING";
     const sshCommand = useMemo(() => effectiveState === "RUNNING" ? parseSshCommand(updates) : null, [effectiveState, updates]);
-    const appTitle = job.specification.name ?? job.status.resolvedApplication?.metadata?.title ?? "Virtual machine";
-    const appVersion = job.status.resolvedApplication?.metadata?.version ?? "";
     const alternativeInterfaces = useMemo(() => {
         return combinedInterfaceTargets.filter(it => it !== desktopTarget && it.link);
     }, [combinedInterfaceTargets, desktopTarget]);
@@ -395,13 +354,13 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     }, [invokeCommand, job.id]);
 
     const setAccessResourcesByType = useCallback((resource: compute.AppParameterValue, action: "attach" | "detach") => {
-        const key = vmAccessResourceKey(resource);
+        const key = accessResourceKey(resource);
         const update = <T extends compute.AppParameterValue>(items: T[]): T[] => {
             if (action === "attach") {
-                if (items.some(item => vmAccessResourceKey(item) === key)) return items;
+                if (items.some(item => accessResourceKey(item) === key)) return items;
                 return [...items, resource as T];
             } else {
-                return items.filter(item => vmAccessResourceKey(item) !== key);
+                return items.filter(item => accessResourceKey(item) !== key);
             }
         };
 
@@ -440,130 +399,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
         }
     }, [invokeCommand, job.id, setAccessResourcesByType]);
 
-    const publicLinkSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <PublicLinkBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: (link) => {
-                            onSelect({type: "ingress", id: link.id}, link.specification.domain);
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Public link must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = accessIngresses.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Public link is already attached";
-
-                            return res.status.boundTo.length === 0 || "This public link is already in use";
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                        filterState: "READY",
-                    },
-                }}
-            />;
-        };
-    }, [accessIngresses]);
-
-    const openPublicLinksManager = useCallback(() => {
-        setAccessDialog("ingress");
-    }, []);
-
-    const privateNetworkSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <PrivateNetworkBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: network => {
-                            onSelect({type: "ucloud_network", id: network.id}, network.specification.name);
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Network must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = accessPrivateNetworks.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Network is already attached";
-
-                            return true;
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                    },
-                }}
-            />;
-        };
-    }, [accessPrivateNetworks]);
-
-    const openPrivateNetworksManager = useCallback(() => {
-        setAccessDialog("networks");
-    }, []);
-
-    const publicIpSelector = useMemo(() => {
-        return (
-            onSelect: (resource: compute.AppParameterValue, title: string) => void,
-            headerControls?: ResourceBrowseHeaderControls,
-        ) => {
-            return <NetworkIPBrowse
-                headerControls={headerControls}
-                opts={{
-                    selection: {
-                        text: "Attach",
-                        onClick: ip => {
-                            onSelect({type: "network", id: ip.id}, ip.status.ipAddress ?? "");
-                        },
-                        show: res => {
-                            if (res.specification.product.provider !== job.specification.product.provider) {
-                                return "Public IP must be on the same provider as this VM";
-                            }
-
-                            const alreadyAttached = accessPublicIps.some(it => it.id === res.id);
-                            if (alreadyAttached) return "Public IP is already attached";
-
-                            return res.status.boundTo.length === 0 || "This public IP is already in use";
-                        },
-                    },
-                    embedded: {
-                        hideFilters: true,
-                        disableKeyhandlers: true,
-                    },
-                    isModal: true,
-                    additionalFilters: {
-                        filterProvider: job.specification.product.provider,
-                        filterState: "READY",
-                    },
-                }}
-            />;
-        };
-    }, [accessPublicIps]);
-
-    const openPublicIpsManager = useCallback(() => {
-        setAccessDialog("network");
-    }, []);
 
     const interfaceDisabled = !showInterfaceControls || !(supportsTerminal || desktopTarget?.link);
 
@@ -626,21 +461,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
             cancelled = true;
         };
     }, [status.state, job.id, ingresses, invokeBackgroundCommand]);
-
-    useEffect(() => {
-        if (!isPowerTransitioning) {
-            setStatusDotCount(0);
-            return;
-        }
-
-        const timer = window.setInterval(() => {
-            setStatusDotCount(prev => ((prev + 1) % 4));
-        }, 450);
-
-        return () => {
-            window.clearInterval(timer);
-        };
-    }, [isPowerTransitioning]);
 
     useEffect(() => {
         if (optimisticPowerState === "POWERING_ON" && status.state === "RUNNING") {
@@ -711,149 +531,68 @@ export const VirtualMachineStatus: React.FunctionComponent<{
     }, [status.state, updates]);
 
     return <div className={VmLayout}>
-        <ReactModal
-            isOpen={accessDialog != null}
-            ariaHideApp={false}
-            style={largeModalStyle}
-            shouldCloseOnEsc
-            shouldCloseOnOverlayClick
-            onRequestClose={() => setAccessDialog(null)}
-            className={CardClass}
-        >
-            {accessDialog !== "ingress" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage public links"
-                    selectTitle="Select public link"
-                    attached={accessIngresses}
-                    emptyMessage="No public links are currently attached to this VM."
-                    renderSelector={publicLinkSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineCreationLabel={"Port"}
-                />
-            }
-            {accessDialog !== "networks" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage connected networks"
-                    selectTitle="Select network"
-                    attached={accessPrivateNetworks}
-                    emptyMessage="No networks are currently attached to this VM."
-                    renderSelector={privateNetworkSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                    inlineChoices={resource => isVmNetworkValue(resource) ?
-                        retrieveNetworkReservations(resource.id).then(items => items.flatMap(it =>
-                            it.status.ipAddress && it.permissions.myself.some(permission => permission === "EDIT" || permission === "ADMIN") ?
-                                [it.status.ipAddress] : [])) : Promise.resolve([])}
-                />
-            }
-            {accessDialog !== "network" ? null :
-                <VmAccessResourceManagerDialog
-                    title="Manage public IPs"
-                    selectTitle="Select public IP"
-                    attached={accessPublicIps}
-                    emptyMessage="No public IPs are currently attached to this VM."
-                    renderSelector={publicIpSelector}
-                    onAttach={attachAccessResource}
-                    onRemove={detachAccessResource}
-                    labelForResource={resource => vmAccessResourceLabel(resource, publicLinksById, privateNetworksById, publicIpsById)}
-                />
-            }
-        </ReactModal>
-        <Card className={classConcat(HeroHeaderCard, effectiveState)} p="24px">
-            <Flex alignItems="center" gap="16px" flexWrap="wrap">
-                <Box>
-                    <Flex gap={"8px"} alignItems={"center"}>
+        <JobHeader job={job} effectiveState={effectiveState} status={status} isPowerTransitioning={isPowerTransitioning} stateTitle={stateToTitle(effectiveState)}>
+            {!showInterfaceControls ? null : (
+                <Flex>
+                    <Link to={supportsTerminal ? terminalLink : (desktopTarget?.link ?? "")} target="_blank" aria-disabled={interfaceDisabled}>
+                        <Button disabled={interfaceDisabled} attachedLeft={hasLaunchMenu}>
+                            <Icon name={supportsTerminal ? "heroCommandLine" : "heroComputerDesktop"} mr="8px" />
+                            {supportsTerminal
+                                ? "Open terminal"
+                                : `Open ${desktopTarget?.target ?? defaultInterfaceName ?? (supportsVnc ? "desktop" : "interface")}`
+                            }
+                        </Button>
+                    </Link>
 
-                        <SafeLogo name={job?.specification?.application?.name ?? "unknown"}
-                            type={"APPLICATION"}
-                            groupId={job?.status.resolvedApplication?.metadata.groupId ?? job?.status.resolvedApplication?.metadata.group?.metadata.id}
-                            size={"32px"} />
-
-                        <Heading.h2>{appTitle} {appVersion}</Heading.h2>
-                    </Flex>
-                </Box>
-
-                <Box flexGrow={1} />
-
-                <Flex flexDirection="row" alignItems="center" gap="10px">
-                    {!showInterfaceControls ? null : (
-                        <Flex>
-                            <Link to={supportsTerminal ? terminalLink : (desktopTarget?.link ?? "")} target="_blank" aria-disabled={interfaceDisabled}>
-                                <Button disabled={interfaceDisabled} attachedLeft={hasLaunchMenu}>
-                                    <Icon name={supportsTerminal ? "heroCommandLine" : "heroComputerDesktop"} mr="8px" />
-                                    {supportsTerminal
-                                        ? "Open terminal"
-                                        : `Open ${desktopTarget?.target ?? defaultInterfaceName ?? (supportsVnc ? "desktop" : "interface")}`
-                                    }
-                                </Button>
-                            </Link>
-
-                            {!hasLaunchMenu ? null : (
-                                <RichSelect
-                                    items={launchMenuItems}
-                                    keys={["value"]}
-                                    RenderRow={VmActionRow}
-                                    onSelect={onSelectLaunchMenuItem}
-                                    showSearchField={false}
-                                    dropdownWidth="300px"
-                                    matchTriggerWidth={false}
-                                    trigger={
-                                        <div className={PrimarySplitDropdownTrigger} data-disabled={interfaceDisabled}>
-                                            <Icon name="heroChevronDown"/>
-                                        </div>
-                                    }
-                                />
-                            )}
-                        </Flex>
+                    {!hasLaunchMenu ? null : (
+                        <RichSelect
+                            items={launchMenuItems}
+                            keys={["value"]}
+                            RenderRow={VmActionRow}
+                            onSelect={onSelectLaunchMenuItem}
+                            showSearchField={false}
+                            dropdownWidth="300px"
+                            matchTriggerWidth={false}
+                            trigger={
+                                <div className={PrimarySplitDropdownTrigger} data-disabled={interfaceDisabled}>
+                                    <Icon name="heroChevronDown"/>
+                                </div>
+                            }
+                        />
                     )}
-
-                    <VmActionSplitButton
-                        tone={powerTone}
-                        disabled={powerActionDisabled}
-                        buttonColor={supportsSuspension && !isTerminalState ? powerButtonColor : "primaryMain"}
-                        buttonIcon={supportsSuspension && !isTerminalState ? "heroPower" : "heroCog6Tooth"}
-                        buttonText={supportsSuspension && !isTerminalState
-                            ? (isSuspended
-                                ? (optimisticPowerState === "POWERING_ON" ? "Powering on..." : "Power on")
-                                : (optimisticPowerState === "POWERING_OFF" ? "Powering off..." : "Power off"))
-                            : "Actions"
-                        }
-                        onButtonClick={supportsSuspension && !isTerminalState
-                            ? (isSuspended ? unsuspend : confirmSuspend)
-                            : doNothing
-                        }
-                        menuItems={dangerMenuItems}
-                        onSelectMenuItem={onSelectDangerMenuItem}
-                    />
                 </Flex>
+            )}
 
-                <div className={StatusBadge} data-state={effectiveState}>
-                    <span>{stateToTitle(effectiveState)}</span>
-                    {!isPowerTransitioning ? null : (
-                        <span className={StatusDots}>{".".repeat(statusDotCount)}</span>
-                    )}
-                </div>
-            </Flex>
-
-            <div className={HeroHeaderGrid}>
-                <HeroMetric title={"ID"}>{shortUUID(job.id)}</HeroMetric>
-                <HeroMetric title="Provider">
-                    <ProviderTitle providerId={job.specification.product.provider} />
-                </HeroMetric>
-                <HeroMetric title="Machine type">{job.specification.product.id}</HeroMetric>
-                <HeroMetric title="Launched by">{job.owner.createdBy}</HeroMetric>
-                <HeroMetric title="Created at">{dateToString(job.createdAt)}</HeroMetric>
-                <HeroMetric title="Started at">{status.startedAt ? dateToString(status.startedAt) : "Pending"}</HeroMetric>
-            </div>
-        </Card>
+            <VmActionSplitButton
+                tone={powerTone}
+                disabled={powerActionDisabled}
+                buttonColor={supportsSuspension && !isTerminalState ? powerButtonColor : "primaryMain"}
+                buttonIcon={supportsSuspension && !isTerminalState ? "heroPower" : "heroCog6Tooth"}
+                buttonText={supportsSuspension && !isTerminalState
+                    ? (isSuspended
+                        ? (optimisticPowerState === "POWERING_ON" ? "Powering on..." : "Power on")
+                        : (optimisticPowerState === "POWERING_OFF" ? "Powering off..." : "Power off"))
+                    : "Actions"
+                }
+                onButtonClick={supportsSuspension && !isTerminalState
+                    ? (isSuspended ? unsuspend : confirmSuspend)
+                    : doNothing
+                }
+                menuItems={dangerMenuItems}
+                onSelectMenuItem={onSelectDangerMenuItem}
+            />
+        </JobHeader>
 
         <div className={VmContentGrid}>
-            {!showRuntimePanels ? null : (
-                <TabbedCard
-                    style={{minHeight: "240px"}}
+            {!showRuntimePanels ? null : (<>
+                <Access
+                    sshAccess={{
+                        message: sshCommand ? "" : "Not announced by provider yet",
+                        command: sshCommand,
+                        url: sshCommand,
+                        success: true
+                    }}
+                    job={job}
                     rightControls={!hasPendingAccessRestart ? undefined : (
                         <VirtualMachineRestartReminder
                             tooltip="Restart the machine for changes to take effect"
@@ -861,79 +600,15 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                             onClick={confirmRestart}
                         />
                     )}
-                >
-                    <TabbedCardTab icon="heroSignal" name="Access">
-                        <div className={VmTabBody}>
-                            <div className={VmDetails}>
-                                <dt>SSH access</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <code
-                                        style={{cursor: "pointer"}}
-                                        onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
-                                        title={sshCommand ?? undefined}
-                                    >
-                                        {sshCommand ?? "Not announced by provider yet"}
-                                    </code>
-                                    <IconButton
-                                        tooltip={"Copy to clipboard"}
-                                        onClick={() => sshCommand ? copyToClipboard(sshCommand) : undefined}
-                                        icon={"heroDocumentDuplicate"}
-                                    />
-                                </dd>
+                    ingresses={accessIngresses}
+                    publicIps={accessPublicIps}
+                    privateNetworks={accessPrivateNetworks}
+                    attachAccessResource={attachAccessResource}
+                    detachAccessResource={detachAccessResource}
+                />
 
-                                <dt>Public links</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <span>{accessIngresses.length > 0 ? accessIngresses.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={openPublicLinksManager} icon={"heroWrenchScrewdriver"} />
-                                </dd>
-
-                                <dt>Public IPs</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <span>{accessPublicIps.length > 0 ? accessPublicIps.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={openPublicIpsManager} icon={"heroWrenchScrewdriver"} />
-                                </dd>
-
-                                <dt>Connected networks</dt>
-                                <dd className={VmDetailRowWithAction}>
-                                    <span>{accessPrivateNetworks.length > 0 ? accessPrivateNetworks.length : "None"}</span>
-                                    <IconButton tooltip={"Manage"} onClick={openPrivateNetworksManager} icon={"heroWrenchScrewdriver"} />
-                                </dd>
-                            </div>
-                        </div>
-                    </TabbedCardTab>
-                </TabbedCard>
-            )}
-
-            {!showRuntimePanels ? null : (
-                <TabbedCard style={{minHeight: "240px"}}>
-                    <TabbedCardTab icon="heroCpuChip" name="System information">
-                        <div className={VmTabBody}>
-                            <div className={VmDetails}>
-                                <dt>Specs</dt>
-                                <dd>
-                                    {hardware.cpu}x {hardware.cpuModel ?? "vCPU"}
-                                    {" | "}{hardware.memoryInGigs} GB {hardware.memoryModel ?? "RAM"}
-                                    {hardware.gpu === 0 ? null : <>
-                                        {" | "}{hardware.gpu}x {hardware.gpuModel ?? "GPUs"}
-                                    </>}
-                                </dd>
-
-                                <dt>Private IP</dt>
-                                <dd>{streamProperties["PrivateIPAddress"] ?? "Unknown"}</dd>
-
-                                <dt>Operating system</dt>
-                                <dd>{streamProperties["OperatingSystem"] ?? "Unknown"}</dd>
-
-                                <dt>Kernel</dt>
-                                <dd>{streamProperties["KernelVersion"] ?? "Unknown"}</dd>
-                            </div>
-                        </div>
-                    </TabbedCardTab>
-                </TabbedCard>
-            )}
-
-            {!showRuntimePanels ? null :
-                <VirtualMachineFolders
+                <SystemInformation job={job} streamProperties={streamProperties} />
+                <JobFolders
                     jobId={job.id}
                     providerId={job.specification.product.provider}
                     parameters={job.specification.parameters}
@@ -943,7 +618,7 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                     showRestartIndicator={hasPendingFolderRestart}
                     onRestartRequested={confirmRestart}
                 />
-            }
+            </>)}
 
             <TabbedCard style={{minHeight: "240px"}}>
                 <TabbedCardTab icon="heroClock" name="Lifecycle">
@@ -988,173 +663,6 @@ function renderUpdate(update: JobUpdate): string {
     return update.status ?? "Status updated";
 }
 
-const VmAccessResourceManagerDialog: React.FunctionComponent<{
-    title: string;
-    selectTitle: string;
-    attached: compute.AppParameterValue[];
-    emptyMessage: string;
-    renderSelector: (
-        onSelect: (resource: compute.AppParameterValue, title: string) => void,
-        headerControls?: ResourceBrowseHeaderControls,
-    ) => React.ReactNode;
-    onAttach: (resource: compute.AppParameterValue, inlineCreationValue?: string) => Promise<void>;
-    onRemove: (resource: compute.AppParameterValue) => Promise<void>;
-    labelForResource: (resource: compute.AppParameterValue) => string;
-    inlineCreationLabel?: string;
-    inlineChoices?: (resource: compute.AppParameterValue) => Promise<string[]>;
-}> = ({title, selectTitle, attached, emptyMessage, renderSelector, onAttach, onRemove, labelForResource, inlineCreationLabel, inlineChoices}) => {
-    const [isSelecting, setIsSelecting] = useState(false);
-    const [inlineCreationValue, setInlineCreationValue] = useState("");
-    const [inlineResourceBeingCreated, setInlineResourceBeingCreated] = useState<compute.AppParameterValue | null>(null);
-    const [inlineTitle, setInlineTitle] = useState<string | null>(null);
-    const [choices, setChoices] = useState<string[]>([]);
-    const [selectorRefresh, setSelectorRefresh] = useState<(() => void) | undefined>(undefined);
-    const [selectorProjectSwitcherTarget, setSelectorProjectSwitcherTarget] = useState<HTMLDivElement | null>(null);
-
-    const selectorHeaderControls = useMemo<ResourceBrowseHeaderControls>(() => ({
-        setRefresh: refresh => setSelectorRefresh(() => refresh),
-        projectSwitcherTarget: selectorProjectSwitcherTarget,
-    }), [selectorProjectSwitcherTarget]);
-
-    const closeInlineCreation = useCallback(() => {
-        setInlineCreationValue("");
-        setInlineResourceBeingCreated(null);
-        setInlineTitle(null);
-        setChoices([]);
-    }, []);
-
-    const inlineCreationPort = inlineCreationValue === "" ? NaN : Number(inlineCreationValue);
-    const inlineCreationIsValid = (inlineChoices != null) || !inlineCreationLabel || (
-        Number.isInteger(inlineCreationPort) &&
-        inlineCreationPort >= 1 &&
-        inlineCreationPort <= 65535
-    );
-
-    const onInlineCreationConfirm = useCallback((e?: React.SyntheticEvent) => {
-        e?.preventDefault();
-        if (!inlineCreationIsValid) return;
-        if (inlineResourceBeingCreated) {
-            onAttach(inlineResourceBeingCreated, inlineCreationValue);
-        }
-        closeInlineCreation();
-    }, [inlineResourceBeingCreated, inlineCreationValue, inlineCreationIsValid, closeInlineCreation]);
-
-    const onAddResource = useCallback(() => {
-        setSelectorRefresh(undefined);
-        setIsSelecting(true);
-    }, []);
-
-    const onSelectFromBrowse = useCallback((resource: compute.AppParameterValue, title: string) => {
-        setSelectorRefresh(undefined);
-        setIsSelecting(false);
-        if (inlineCreationLabel || inlineChoices) {
-            setInlineResourceBeingCreated(resource);
-            setInlineTitle(title);
-            if (inlineChoices) inlineChoices(resource).then(setChoices)
-                .catch(e => displayErrorMessageOrDefault(e, "Failed to load reserved IPs"));
-        } else {
-            onAttach(resource);
-        }
-    }, [onAttach, inlineCreationLabel, inlineChoices]);
-
-    const inlineCreationOnChange = useCallback((e: React.SyntheticEvent) => {
-        setInlineCreationValue((e.target as HTMLInputElement).value);
-    }, []);
-
-    const onBackToManage = useCallback(() => {
-        setSelectorRefresh(undefined);
-        setIsSelecting(false);
-    }, []);
-
-    const onRemoveResource = useCallback((resource: compute.AppParameterValue) => {
-        onRemove(resource);
-    }, [onRemove]);
-
-    if (isSelecting) {
-        return <div className={VmAccessManagerDialogBody}>
-            <div className={VmAccessManagerHeader}>
-                <Heading.h3>
-                    <Flex gap={"8px"} alignItems={"center"}>
-                        <IconButton tooltip={"Back"} onClick={onBackToManage} icon={"heroArrowLeft"} />
-                        {selectTitle}
-                    </Flex>
-                </Heading.h3>
-                <div className={VmAccessManagerControls}>
-                    {selectorRefresh == null ? null : (
-                        <RefreshButton loading={false} refresh={selectorRefresh} />
-                    )}
-                    <div ref={setSelectorProjectSwitcherTarget} />
-                </div>
-            </div>
-
-            <div>{renderSelector(onSelectFromBrowse, selectorHeaderControls)}</div>
-        </div>;
-    }
-
-    const isEmpty = inlineResourceBeingCreated === null && attached.length === 0;
-
-    return <div className={VmAccessManagerDialogBody}>
-        <div className={VmAccessManagerHeader}>
-            <Heading.h3>{title}</Heading.h3>
-            <div className={VmAccessManagerControls}>
-                <IconButton tooltip={"Attach resource"} onClick={onAddResource} icon={"heroPlus"} />
-            </div>
-        </div>
-
-        {isEmpty ? (
-            <Box color="textSecondary">{emptyMessage}</Box>
-        ) : (
-            <div className={VmAccessManagerList}>
-                {inlineResourceBeingCreated === null ? null :
-                    <Flex gap={"8px"} alignItems={"center"}>
-                        <Box flexGrow={1}>{inlineTitle}</Box>
-                        {inlineChoices ? <select aria-label="Reserved private IP" value={inlineCreationValue}
-                            onChange={e => setInlineCreationValue(e.target.value)}>
-                            <option value="">Automatic IP</option>
-                            {choices.map(ip => <option key={ip} value={ip}>{ip}</option>)}
-                        </select> : <form onSubmit={onInlineCreationConfirm}>
-                            <Input
-                                autoFocus={true}
-                                width={"150px"}
-                                placeholder={inlineCreationLabel}
-                                value={inlineCreationValue}
-                                onChange={inlineCreationOnChange}
-                                type="number"
-                                min={1}
-                                max={65535}
-                                required
-                                error={!inlineCreationIsValid}
-                            />
-                        </form>}
-                        <IconButton
-                            tooltip={"Confirm"}
-                            onClick={onInlineCreationConfirm}
-                            icon={"heroCheck"}
-                            color={inlineCreationIsValid ? "successMain" : "textSecondary"}
-                        />
-                        <IconButton
-                            tooltip={"Cancel"}
-                            onClick={closeInlineCreation}
-                            icon={"heroMinus"}
-                            color={"errorMain"}
-                        />
-                    </Flex>
-                }
-                {attached.map((resource, idx) => (
-                    <Flex key={`${vmAccessResourceKey(resource)}-${idx}`} gap={"8px"}>
-                        <Box flexGrow={1}>{labelForResource(resource)}</Box>
-                        <IconButton
-                            tooltip={"Remove resource"}
-                            onClick={() => onRemoveResource(resource)}
-                            icon={"heroMinus"}
-                        />
-                    </Flex>
-                ))}
-            </div>
-        )}
-    </div>;
-};
-
 function VmDeleteDialog({job, onConfirm}: {job: Job; onConfirm: () => Promise<void>}): React.ReactNode {
     const requiredText = job.id;
 
@@ -1191,61 +699,6 @@ function VmDeleteDialog({job, onConfirm}: {job: Job; onConfirm: () => Promise<vo
             </Button>
         </form>
     </div>;
-}
-
-function vmAccessResourceKey(resource: compute.AppParameterValue): string {
-    if (resource.type === "ingress") return `${resource.type}:${resource.id}`;
-    if (isVmNetworkValue(resource)) return `network:${resource.id}`;
-    if (resource.type === "network") return `${resource.type}:${resource.id}`;
-    return resource.type;
-}
-
-function vmAccessResourceLabel(
-    resource: compute.AppParameterValue,
-    publicLinksById: Record<string, PublicLink>,
-    privateNetworksById: Record<string, PrivateNetwork>,
-    publicIpsById: Record<string, NetworkIP>,
-): string {
-    if (resource.type === "ingress") {
-        const link = publicLinksById[resource.id];
-        const domain = link?.specification.domain ?? resource.id;
-        return resource.port ? `${domain} (port ${resource.port})` : domain;
-    }
-
-    if (isVmNetworkValue(resource)) {
-        const network = privateNetworksById[resource.id];
-        const name = network?.specification.name || network?.status.subdomain || resource.id;
-        return resource.ips?.length ? `${name} (${resource.ips.join(", ")})` : name;
-    }
-
-    if (resource.type === "network") {
-        const ip = publicIpsById[resource.id];
-        return ip?.status.ipAddress ?? resource.id;
-    }
-
-    return resource.type;
-}
-
-function parseSshCommand(updates: JobUpdate[]): string | null {
-    for (let i = updates.length - 1; i >= 0; i--) {
-        const status = updates[i].status;
-        if (!status) continue;
-
-        const lines = status.split("\n");
-        for (const line of lines) {
-            const aauPrefix = "SSH Access: ";
-            if (line.startsWith(aauPrefix)) {
-                return line.substring(aauPrefix.length);
-            }
-
-            if (line.startsWith("SSH:") && line.includes("Available at:")) {
-                const idx = line.indexOf("Available at:");
-                return line.substring(idx + "Available at:".length).trim();
-            }
-        }
-    }
-
-    return null;
 }
 
 const stateToMessage: Record<JobState | OptimisticPowerState, string> = {
@@ -1286,7 +739,7 @@ function stateToTitle(state: JobState | OptimisticPowerState): string {
     }
 }
 
-const VmLayout = injectStyle("vm-layout", k => `
+export const VmLayout = injectStyle("vm-layout", k => `
     ${k} {
         display: flex;
         flex-direction: column;
@@ -1319,6 +772,7 @@ const StatusBadge = injectStyle("vm-status-badge", k => `
         background: color-mix(in srgb, var(--warningMain) 24%, transparent);
     }
 
+    /* TODO: Success intentional here? */
     ${k}[data-state="SUCCESS"],
     ${k}[data-state="EXPIRED"],
     ${k}[data-state="FAILURE"] {
@@ -1335,7 +789,7 @@ const StatusDots = injectStyle("vm-status-dots", k => `
     }
 `);
 
-const VmContentGrid = injectStyle("vm-content-grid", k => `
+export const VmContentGrid = injectStyle("vm-content-grid", k => `
     ${k} {
         display: grid;
         gap: 16px;
@@ -1355,7 +809,7 @@ const VmMetricsRow = injectStyle("vm-metrics-row", k => `
     }
 `);
 
-const VmTabBody = injectStyle("vm-tab-body", k => `
+export const VmTabBody = injectStyle("vm-tab-body", k => `
     ${k} {
         min-height: 165px;
         padding-right: 4px;
@@ -1365,7 +819,7 @@ const VmTabBody = injectStyle("vm-tab-body", k => `
     }
 `);
 
-const VmDetails = injectStyle("vm-details", k => `
+export const VmDetails = injectStyle("vm-details", k => `
     ${k} {
         margin-top: 10px;
         display: grid;
@@ -1379,57 +833,8 @@ const VmDetails = injectStyle("vm-details", k => `
     }
 
     ${k} dd {
-        margin: 0;
+        margin: -5px 0 0 0;
         overflow-wrap: anywhere;
-    }
-`);
-
-const VmDetailRowWithAction = injectStyle("vm-detail-row-with-action", k => `
-    ${k} {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-    }
-
-    ${k} > :first-child {
-        min-width: 0;
-        flex: 1;
-    }
-`);
-
-const VmAccessManagerDialogBody = injectStyle("vm-access-manager-dialog-body", k => `
-    ${k} {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        min-height: 260px;
-    }
-`);
-
-const VmAccessManagerHeader = injectStyle("vm-access-manager-header", k => `
-    ${k} {
-        display: flex;
-        align-items: center;
-    }
-`);
-
-const VmAccessManagerControls = injectStyle("vm-access-manager-controls", k => `
-    ${k} {
-        margin-left: auto;
-        display: inline-flex;
-        align-items: center;
-        gap: 16px;
-        flex-wrap: wrap;
-    }
-`);
-
-const VmAccessManagerList = injectStyle("vm-access-manager-list", k => `
-    ${k} {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-height: 320px;
-        overflow-y: auto;
     }
 `);
 
@@ -1464,3 +869,158 @@ const VmTimelineRow = injectStyle("vm-timeline-row", k => `
         }
     }
 `);
+
+export function JobHeader<T extends string>({
+    job, effectiveState, children, status, stateTitle, isPowerTransitioning
+}: React.PropsWithChildren<{
+    job: Job; effectiveState: T; status: JobStatus;
+    stateTitle: string; isPowerTransitioning?: boolean;
+}>): React.ReactNode {
+    return <Card className={classConcat(HeroHeaderCard, effectiveState)} p="24px">
+        <Flex alignItems="center" gap="16px" flexWrap="wrap">
+            <AppLogo job={job} />
+
+            <Box flexGrow={1} />
+
+            <Flex flexDirection="row" alignItems="center" gap="10px">
+                {children}
+            </Flex>
+
+            <JobStatus
+                effectiveState={effectiveState}
+                stateTitle={stateTitle}
+                isPowerTransitioning={isPowerTransitioning}
+            />
+        </Flex>
+
+        <div className={HeroHeaderGrid}>
+            <HeroMetric title={"ID"}>{shortUUID(job.id)}</HeroMetric>
+            <HeroMetric title="Provider">
+                <ProviderTitle providerId={job.specification.product.provider} />
+            </HeroMetric>
+            <HeroMetric title="Machine type">{job.specification.product.id}</HeroMetric>
+            <HeroMetric title="Launched by">{job.owner.createdBy}</HeroMetric>
+            <HeroMetric title="Created at">{dateToString(job.createdAt)}</HeroMetric>
+            <HeroMetric title="Started at">{status.startedAt ? dateToString(status.startedAt) : "Pending"}</HeroMetric>
+        </div>
+    </Card>
+}
+
+function AppLogo({job}: {job: Job}) {
+    const appTitle = job.status.resolvedApplication?.metadata?.title ?? "Virtual machine";
+    const appVersion = job.status.resolvedApplication?.metadata?.version ?? "";
+
+
+    return <Box>
+        <Flex gap={"8px"} alignItems={"center"}>
+
+            <SafeLogo name={job?.specification?.application?.name ?? "unknown"}
+                type={"APPLICATION"}
+                groupId={job?.status.resolvedApplication?.metadata.groupId ?? job?.status.resolvedApplication?.metadata.group?.metadata.id}
+                size={"32px"} />
+
+            {job.specification.name ?
+                <Box mt="-4px">
+                    <Box mb="-6px"><Heading.h3><i>{job.specification.name}</i></Heading.h3></Box>
+                    <Heading.h3>{appTitle} {appVersion}</Heading.h3>
+                </Box> :
+                <Heading.h2>{appTitle} {appVersion}</Heading.h2>}
+        </Flex>
+    </Box>
+}
+
+export function SystemInformation({job, streamProperties}: {job: Job;  streamProperties: Record<string, string>}) {
+    const resolvedProduct = job.status.resolvedProduct as {
+        cpu?: number;
+        memoryInGigs?: number;
+        gpu?: number;
+        cpuModel?: string;
+        memoryModel?: string;
+        gpuModel?: string;
+    } | undefined;
+
+    const hardware = {
+        cpu: resolvedProduct?.cpu ?? 1,
+        memoryInGigs: resolvedProduct?.memoryInGigs ?? 1,
+        gpu: resolvedProduct?.gpu ?? 0,
+        cpuModel: resolvedProduct?.cpuModel,
+        memoryModel: resolvedProduct?.memoryModel,
+        gpuModel: resolvedProduct?.gpuModel,
+    };
+
+    return <TabbedCard style={{minHeight: "240px"}}>
+        <TabbedCardTab icon="heroCpuChip" name="System information">
+            <div className={VmTabBody}>
+                <div className={VmDetails}>
+                    <dt>Specs</dt>
+                    <dd>
+                        {hardware.cpu}x {hardware.cpuModel ?? "vCPU"}
+                        {" | "}{hardware.memoryInGigs} GB {hardware.memoryModel ?? "RAM"}
+                        {hardware.gpu === 0 ? null : <>
+                            {" | "}{hardware.gpu}x {hardware.gpuModel ?? "GPUs"}
+                        </>}
+                    </dd>
+
+                    <dt>Private IP</dt>
+                    <dd>{streamProperties["PrivateIPAddress"] ?? "Unknown"}</dd>
+
+                    <dt>Operating system</dt>
+                    <dd>{streamProperties["OperatingSystem"] ?? "Unknown"}</dd>
+
+                    <dt>Kernel</dt>
+                    <dd>{streamProperties["KernelVersion"] ?? "Unknown"}</dd>
+                </div>
+            </div>
+        </TabbedCardTab>
+    </TabbedCard>
+}
+
+
+export function JobStatus({stateTitle, effectiveState, isPowerTransitioning = false}: {
+    effectiveState: string, stateTitle: string; isPowerTransitioning?: boolean;
+}) {
+    const [statusDotCount, setStatusDotCount] = useState(0);
+    useEffect(() => {
+        if (!isPowerTransitioning) {
+            setStatusDotCount(0);
+            return;
+        }
+
+        const timer = window.setInterval(() => {
+            setStatusDotCount(prev => ((prev + 1) % 4));
+        }, 450);
+
+        return () => {
+            window.clearInterval(timer);
+        };
+    }, [isPowerTransitioning]);
+
+    return <div className={StatusBadge} data-state={effectiveState}>
+        <span>{stateTitle}</span>
+        {!isPowerTransitioning ? null : (
+            <span className={StatusDots}>{".".repeat(statusDotCount)}</span>
+        )}
+    </div>
+}
+
+function parseSshCommand(updates: JobUpdate[]): string | null {
+    for (let i = updates.length - 1; i >= 0; i--) {
+        const status = updates[i].status;
+        if (!status) continue;
+
+        const lines = status.split("\n");
+        for (const line of lines) {
+            const aauPrefix = "SSH Access: ";
+            if (line.startsWith(aauPrefix)) {
+                return line.substring(aauPrefix.length);
+            }
+
+            if (line.startsWith("SSH:") && line.includes("Available at:")) {
+                const idx = line.indexOf("Available at:");
+                return line.substring(idx + "Available at:".length).trim();
+            }
+        }
+    }
+
+    return null;
+}

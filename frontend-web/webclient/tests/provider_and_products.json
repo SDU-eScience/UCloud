@@ -3,7 +3,7 @@
         "location_origin": "https://ucloud.localhost.direct",
         "provider_used_in_tests": "Provider K8s",
         "products_used_in_tests": {
-            "compute": "u1-standard",
+            "compute": "cpu-amd-zen5",
             "storage": "storage",
             "license": "test-license",
             "public_link": "public-links",
@@ -11,7 +11,7 @@
             "public_ip": "public-ip"
         },
         "drive_provider": "SDU/K8s",
-        "machine_used_in_tests": "u1-standard",
+        "machine_used_in_tests": "cpu-amd-zen5",
         "application_text_fields": {
             "existing": [
                 "Application"

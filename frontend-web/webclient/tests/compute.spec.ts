@@ -44,7 +44,7 @@ function computeAccountingTest(ctx: Contexts): void {
         await Admin.newLoggedInAdminPage(adminPage);
         const {userPage} = await User.createUserWithProjectAndAssignRole(adminPage, context, ctx, quotas);
 
-        await Accounting.goTo(userPage, "Allocations");
+        await Accounting.goTo(userPage, "AllocationsReceived");
         if (AUTOGIFTED_RESOURCES) {
             if (isDev(data.location_origin)) {
                 await userPage.getByText("0K / 1K Core-hours (0%)", {exact: true}).first().waitFor();
@@ -52,7 +52,8 @@ function computeAccountingTest(ctx: Contexts): void {
                 await userPage.getByText("0 / 101 Core-hours (0%)", {exact: true}).first().waitFor();
             }
         } else {
-            await userPage.getByText("0 / 1 Core-hours (0%)", {exact: true}).first().waitFor();
+            const text = await userPage.getByRole("gridcell", { name: "Core-hours" }).first().textContent();
+            expect(text === "0Core-hours").toBeTruthy();
         }
         const jobName = Runs.newJobName();
         const coreCount = AUTOGIFTED_RESOURCES ? 8 : 2;
@@ -66,13 +67,14 @@ function computeAccountingTest(ctx: Contexts): void {
 
         await userPage.reload();
         const percentage = await getPercentUsage(userPage, "Core-hours");
+        console.log({percentage})
         expect(percentage).toBeGreaterThan(0);
     });
 }
 
 (["Project PI"] as Contexts[]).map((ctx) => {
     test.describe(ctx, () => {
-        test("Run job with jobname, extend time, stop job, validate jobname in runs", async ({testPage: page}) => {
+        test("Run job with jobname, extend time, stop job, validate jobname in runs", async ({ testPage: page }) => {
             test.setTimeout(300_000);
             await Applications.openAppBySearch(page, AppNames.TestApplication);
             const jobName = Runs.newJobName();
@@ -87,7 +89,7 @@ function computeAccountingTest(ctx: Contexts): void {
 
             await Runs.stopRun(page, jobName);
             await Applications.actionByRowTitle(page, jobName, "dblclick");
-            await expect(page.getByText("Your job has completed")).toHaveCount(1);
+            await expect(page.locator("div").filter({ hasText: /^Terminated$/ })).toHaveCount(1);
             await Runs.runApplicationAgain(page, jobName);
             await Runs.terminateViewedRun(page, {waitForUi: false});
         });
@@ -351,18 +353,18 @@ TestContexts.map((ctx) => {
 });
 
 async function getPercentUsage(page: Page, kind: "Core-hours"): Promise<number> {
-    await Accounting.goTo(page, "Allocations");
+    await Accounting.goTo(page, "AllocationsReceived");
     await page.getByText(kind).first().waitFor();
-    return await page.evaluate(() => {
-        const element = document.querySelector("div[style^='--percentage']");
-        if (!element) return -1;
-        const percentageString = element["style"].getPropertyValue("--percentage");
-        return parseFloat(percentageString.replace("%", ""))
-    });
+    const text = await page.getByRole("gridcell", {name: kind}).first().textContent();
+    if (text) {
+        return parseFloat(text.replace(",", ".").replace(kind, ""));
+    } else {
+        return -1;
+    }
 }
 
 /**
- * 
+ *
  * Simpler approach to 'Compute - check accounting'. Should work for personal workspace, others are more difficult, due to small total amount of core-hours
             test.setTimeout(150_000);
             const AUTOGIFTED_RESOURCES = isDev(data.location_origin) && ctx === "Personal Workspace";
@@ -383,5 +385,5 @@ async function getPercentUsage(page: Page, kind: "Core-hours"): Promise<number> 
             await File.triggerStorageScan(page, driveName);
             const percentage = await getPercentUsage(page, "Core-hours");
             expect(percentage).toBeGreaterThan(initialPercentage);
- * 
+ *
  */
