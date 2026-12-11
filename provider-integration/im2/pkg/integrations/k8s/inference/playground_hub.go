@@ -120,6 +120,7 @@ type playgroundRingEvent struct {
 type playgroundWsConn struct {
 	conn           *ws.Conn
 	send           chan []byte
+	done           chan struct{}
 	rpcSem         chan struct{}
 	activeThreadId string
 	closeOnce      sync.Once
@@ -127,8 +128,15 @@ type playgroundWsConn struct {
 
 func (c *playgroundWsConn) enqueue(frame []byte) bool {
 	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	select {
 	case c.send <- frame:
 		return true
+	case <-c.done:
+		return false
 	default:
 		go c.close()
 		return false
@@ -138,7 +146,7 @@ func (c *playgroundWsConn) enqueue(frame []byte) bool {
 func (c *playgroundWsConn) close() {
 	c.closeOnce.Do(func() {
 		_ = c.conn.Close()
-		close(c.send)
+		close(c.done)
 	})
 }
 
@@ -794,6 +802,7 @@ func playgroundHandleWebSocket(conn *ws.Conn, lookupSession func(token string) (
 	client := &playgroundWsConn{
 		conn:           conn,
 		send:           make(chan []byte, playgroundWsSendQueueCap),
+		done:           make(chan struct{}),
 		rpcSem:         make(chan struct{}, playgroundHubMaxConcurrentRpc),
 		activeThreadId: hello.ActiveThreadId,
 	}
@@ -832,10 +841,9 @@ func playgroundWsWriteLoop(client *playgroundWsConn) {
 	defer ticker.Stop()
 	for {
 		select {
-		case frame, ok := <-client.send:
-			if !ok {
-				return
-			}
+		case <-client.done:
+			return
+		case frame := <-client.send:
 			_ = client.conn.SetWriteDeadline(time.Now().Add(playgroundWsWriteDeadline))
 			if err := client.conn.WriteMessage(ws.BinaryMessage, frame); err != nil {
 				client.close()

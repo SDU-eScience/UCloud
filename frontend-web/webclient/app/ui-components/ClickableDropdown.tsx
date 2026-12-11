@@ -339,7 +339,7 @@ function ClickableDropdown<T>({
         top={top}
         left={left}
         fixed={props.rightAligned || props.useMousePositioning}
-        maxHeight={`${props.height}px`}
+        maxHeight={props.height ? `${props.height + 2}px` : undefined}
         width={width}
         hover={false}
         visible={open}
