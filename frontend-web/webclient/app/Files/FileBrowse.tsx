@@ -24,6 +24,7 @@ import {
 } from "@/ui-components/ResourceBrowser";
 import FilesApi, {
     addFileSensitivityDialog,
+    EventKeys,
     FileBrowseCallbacks,
     FileSensitivityNamespace,
     FileSensitivityVersion,
@@ -31,6 +32,7 @@ import FilesApi, {
     isReadonly,
     isSensitivitySupported,
     showFileProperties,
+    TriggerUploads,
 } from "@/UCloud/FilesApi";
 import {fileName, getParentPath, pathComponents, resolvePath, sizeToString} from "@/Utilities/FileUtilities";
 import {AsyncCache} from "@/Utilities/AsyncCache";
@@ -44,7 +46,9 @@ import {
     extensionFromPath,
     extensionType,
     extractErrorMessage,
+    preventDefault,
     randomUUID,
+    stopPropagationAndPreventDefault,
     timestampUnixMs
 } from "@/UtilityFunctions";
 import {FileIconHint, FileType} from "@/Files/index";
@@ -54,7 +58,7 @@ import {ThemeColor} from "@/ui-components/theme";
 import {SvgFt} from "@/ui-components/FtIcon";
 import {getCssPropertyValue} from "@/Utilities/StylingUtilities";
 import {dateToDateStringOrTime, dateToString} from "@/Utilities/DateUtilities";
-import {callAPI as baseCallAPI, noopCall} from "@/Authentication/DataHook";
+import {callAPI as baseCallAPI} from "@/Authentication/DataHook";
 import {accounting, BulkResponse, compute, FindByStringId, PageV2} from "@/UCloud";
 import MetadataNamespaceApi, {FileMetadataTemplateNamespace} from "@/UCloud/MetadataNamespaceApi";
 import {bulkRequestOf} from "@/UtilityFunctions";
@@ -67,7 +71,7 @@ import {appendOperationsToActions, Operation} from "@/ui-components/Operation";
 import {visualizeWhitespaces} from "@/Utilities/TextUtilities";
 import {usePage} from "@/Navigation/Redux";
 import AppRoutes from "@/Routes";
-import {divHtml, divText, image} from "@/Utilities/HTMLUtilities";
+import {divHtml, divText, findDomAttributeFromAncestors, image} from "@/Utilities/HTMLUtilities";
 import * as Sync from "@/Syncthing/api";
 import {associateBy, deepCopy} from "@/Utilities/CollectionUtilities";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
@@ -79,7 +83,7 @@ import {HTMLTooltip} from "@/ui-components/Tooltip";
 import SharesApi, {OutgoingShareGroup} from "@/UCloud/SharesApi";
 import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
 import {browseWalletsV2, WalletV2} from "@/Accounting";
-import {genericSet} from "@/Utilities/ReduxHooks";
+import {genericSet, useGlobal} from "@/Utilities/ReduxHooks";
 import {createPortal} from "react-dom";
 import {FileBrowserStatusBar, FileBrowserStatusData} from "./FileBrowserStatusBar";
 import {fetchAll} from "@/Utilities/PageUtilities";
@@ -92,6 +96,8 @@ import {VirtualizedTreeApi} from "@/ui-components/VirtualizedTree";
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {SelectorSidebarClass } from "./FileSelectorSidebar";
 import {projectTitleFromCache } from "@/Project/ProjectSwitcher";
+import {HiddenInputField} from "@/ui-components/Input";
+import {Label} from "@/ui-components";
 
 export enum SensitivityLevel {
     "INHERIT" = "Inherit",
@@ -169,7 +175,6 @@ function FileBrowse({opts, headerControls}: {
     if (!opts?.embedded && !opts?.isModal) {
         usePage("Files", SidebarTabId.FILES);
     }
-
     useEffect(() => {
         if (opts?.embedded || opts?.isModal) return;
         return () => {
@@ -1826,8 +1831,8 @@ function FileBrowse({opts, headerControls}: {
         });
     }
 
-    return <MainContainer
-        main={<>
+    return <FileDropZone>
+        <MainContainer main={<>
             <div className={isSelector ? FileSelectorLayoutClass : undefined}>
                 {isSelector ? <>
                     <div className="selector-content">
@@ -1865,9 +1870,8 @@ function FileBrowse({opts, headerControls}: {
                 )
                 : switcher}
             {statusBarTarget && statusBarData ? createPortal(<FileBrowserStatusBar data={statusBarData} />, statusBarTarget) : null}
-        </>}
-    />;
-
+        </>} />
+    </FileDropZone>;
 
     function clearAndFetchCollections() {
         const b = browserRef.current;
@@ -1907,6 +1911,64 @@ function selectorActions<T, C>(actions: ResourceBrowserActions<T, C>): ResourceB
         contextMenu: filter(actions.contextMenu ?? []),
     };
 }
+
+function FileDropZone({ children }: React.PropsWithChildren): React.ReactNode {
+    const [, setUploaderVisible] = useGlobal("uploaderVisible", false);
+
+    const onFileDrop = React.useCallback(async e => {
+        e.preventDefault();
+        e.stopPropagation();
+        setHasValidDragTarget(0);
+        if (findDomAttributeFromAncestors(e.target, "data-scroller-wrapper")) {
+            setUploaderVisible(true);
+            window.dispatchEvent(new CustomEvent<TriggerUploads>(EventKeys.TriggerUploads, {detail: {files: e}}));
+        }
+    }, []);
+
+    const [hasValidDragTarget, setHasValidDragTarget] = React.useState(0);
+
+    return <Label htmlFor="file-dropzone" onClick={stopPropagationAndPreventDefault} onDrop={e => {
+            e.preventDefault();
+            e.stopPropagation();
+        }}>
+            <div
+                className={hasValidDragTarget ? ScrollerHighlight : undefined}
+                onDragEnter={e => {
+                    e.preventDefault();
+                    setHasValidDragTarget(it => it + 1);
+                }}
+                onDragLeave={e => {
+                    preventDefault(e);
+                    setHasValidDragTarget(it => it - 1);
+                }}
+                onDragOver={preventDefault}
+                onDrop={onFileDrop}
+            >
+                {children}
+                <HiddenInputField id="file-dropzone" type="file" onDrop={onFileDrop} multiple />
+            </div>
+        </Label>
+}
+
+const ScrollerHighlight = injectStyle("color-list", k => `
+    ${k} div[data-scroller-wrapper] {
+        background-color: var(--primaryLight);
+        border: 2px solid var(--primaryMain);
+        border-radius: 8px;
+        filter: opacity(80%);
+        margin-top: -2px;
+        margin-left: -2px;
+    }
+
+    ${k} .selector-content div[data-scroller-wrapper] {
+        margin-left: 0px;
+    }
+
+    .dark ${k} div[data-scroller-wrapper] {
+        background-color: var(--primaryMain);
+        border: 4px solid var(--primaryLight);
+    }
+`);
 
 function FileSelectorKeyboardGuide(): React.ReactNode {
     return <div className={FileSelectorKeyboardGuideClass}>

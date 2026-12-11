@@ -2178,7 +2178,14 @@ function toVirtualFiles(page: PageV2<UFile>): VirtualFile[] {
     }));
 }
 
-export const EventKeys = {WriteToFile: "write-to-file-event"};
+export const EventKeys = {
+    WriteToFile: "write-to-file-event",
+    TriggerUploads: "trigger-uploads",
+};
+
+export interface TriggerUploads {
+    files: React.DragEvent<Element>;
+}
 
 export interface WriteToFileEventProps {
     path: string;
