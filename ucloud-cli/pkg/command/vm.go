@@ -313,7 +313,7 @@ func detachNetwork(vmId, resourceId string) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to detached", httpErr)
 	if err != nil {
 		return err
 	}
@@ -329,7 +329,7 @@ func attachNetwork(vmId, resourceId string) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to attach network", httpErr)
 	if err != nil {
 		return err
 	}
@@ -346,7 +346,7 @@ func attachPublicLink(vmId string, resourceId string, port int) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to attach public link", httpErr)
 	if err != nil {
 		return err
 	}
@@ -363,7 +363,7 @@ func detachPublicLink(vmId string, resourceId string, port int) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to detached", httpErr)
 	if err != nil {
 		return err
 	}

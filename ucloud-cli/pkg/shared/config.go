@@ -164,6 +164,22 @@ func UpdateConfig(config *Config) (*Config, error) {
 	return SaveConfig(cfg)
 }
 
+func HasDefaultEnv() bool {
+	cfg, err := ReadConfig()
+	if err != nil {
+		return false
+	}
+	return cfg.DefaultEnvironment != ""
+}
+
+func GetDefaultEnvURL() bool {
+	cfg, err := ReadConfig()
+	if err != nil {
+		return false
+	}
+	return cfg.Environments[cfg.DefaultEnvironment].URL != ""
+}
+
 func (cfg *Config) initUCloudClient() {
 	env := cfg.Environments[cfg.DefaultEnvironment]
 	rpc.DefaultClient = &rpc.Client{
@@ -184,6 +200,9 @@ func InitializeUCloudClient() *Config {
 	if err != nil {
 		panic(err)
 	}
+	if cfg.DefaultEnvironment == "" {
+		panic("No default environment set, please select a environment with: ucloud env use <env-name>")
+	}
 	cfg.InitUCloudClient()
 	return cfg
 }
@@ -201,7 +220,7 @@ func PrintConfig(cfg *Config) {
 	t.AppendHeader("CurrentWorkspace")
 	t.AppendHeader("DefaultEnvironment")
 	t.Cell("%v", cfg.Username)
-	t.Cell("%v", cfg.CurrentWorkspace)
+	t.Cell("%v", cfg.CurrentWorkspace.GetOrDefault(""))
 	t.Cell("%v", cfg.DefaultEnvironment)
 	t.Print()
 }
@@ -209,7 +228,11 @@ func PrintConfig(cfg *Config) {
 func PrintCurrentEnvironment(cfg *Config) {
 	t := termio.Table{}
 	t.AppendHeader("Current Environment")
-	t.Cell("%v", cfg.DefaultEnvironment)
+	if cfg.DefaultEnvironment == "" {
+		t.Cell("No default environment set, please select a environment with: ucloud env use <env-name>")
+	} else {
+		t.Cell("%v", cfg.DefaultEnvironment)
+	}
 	t.Print()
 }
 

@@ -60,7 +60,7 @@ func retrievePublicLinks() (map[string]orcapi.Ingress, error) {
 	result, httpErr := orcapi.IngressesBrowse.Invoke(request)
 
 	links := make(map[string]orcapi.Ingress)
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to retrieve public links", httpErr)
 	if err != nil {
 		return nil, err
 	}

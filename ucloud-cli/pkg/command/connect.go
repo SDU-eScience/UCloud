@@ -138,6 +138,12 @@ func saveConfig(token string, username string) error {
 }
 
 func performConnection() error {
+	if !shared.HasDefaultEnv() {
+		return fmt.Errorf("No default environment set, please select an environment with: ucloud env use <env-name> or ucloud env add <env-name> --url <url>")
+	}
+	if !shared.GetDefaultEnvURL() {
+		return fmt.Errorf("URL isn't set for your default environment, do: ucloud env add <env-name> --url <url> or chose an existing environment with: ucloud env use <env-name>")
+	}
 	ready := make(chan struct{})
 	authDone := make(chan error, 1)
 	serverErr := make(chan error, 1)

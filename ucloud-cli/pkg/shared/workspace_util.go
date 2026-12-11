@@ -56,7 +56,7 @@ func FindWorkspaceByName(name string) (*Workspace, error) {
 func RetrieveWorkspaces() (map[string]fndapi.Project, error) {
 	result, httpErr := fndapi.ProjectBrowse.Invoke(fndapi.ProjectBrowseRequest{})
 	if httpErr != nil {
-		return map[string]fndapi.Project{}, HandleHttpErr(httpErr)
+		return map[string]fndapi.Project{}, HandleHttpErrCtx("Failed to retrieve workspaces", httpErr)
 	}
 	workspaces := make(map[string]fndapi.Project)
 	for _, workspace := range result.Items {
