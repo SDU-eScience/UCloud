@@ -1032,7 +1032,7 @@ function PlaygroundChatComposer({disabled = false}: {disabled?: boolean}): React
                 url: a.attachmentId === null || a.kind === "convertible" ? "" : playgroundAttachmentUrl(providerDomain, a.attachmentId),
                 text: a.text,
             }));
-        client.sendMessage(
+        store.sendMessage(
             targetThreadId,
             selectActiveWorkbenchId(snap),
             selectedModel,

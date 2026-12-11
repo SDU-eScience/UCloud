@@ -10,6 +10,7 @@ import {
     PlaygroundHelloAck,
     PlaygroundMessagePart,
     PlaygroundPendingApproval,
+    PlaygroundSendAttachment,
     PlaygroundTask,
     PlaygroundThreadDetail,
     PlaygroundThreadGroup,
@@ -376,6 +377,20 @@ export function createPlaygroundStore(initialThreadId: string, initialModelId: s
             if (!client) return;
             pendingThreadCreation = true;
             client.createThread(workbenchId);
+        },
+        sendMessage(
+            threadId: string,
+            workbenchId: string,
+            modelId: string,
+            reasoningEffort: string,
+            prompt: string,
+            imageRef: string,
+            audioRef: string,
+            attachments: PlaygroundSendAttachment[],
+        ) {
+            if (!client) return;
+            if (threadId === "") pendingThreadCreation = true;
+            client.sendMessage(threadId, workbenchId, modelId, reasoningEffort, prompt, imageRef, audioRef, attachments);
         },
         setComposerPrompt(threadId: string, text: string) {
             setDraft(threadId, text);
