@@ -15,6 +15,8 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/templates"
 )
 
+var hiddenCommands = map[string]struct{}{"folder": {}}
+
 type FlagSpec struct {
 	Name      string
 	Usage     string
@@ -50,6 +52,8 @@ type completionLeaf struct {
 	Positionals []completionPositional
 	FlagsWord   int
 	Flags       []string
+	// FileFlags complete file paths for their value instead of offering flags.
+	FileFlags []string
 }
 
 type completionPositional struct {
@@ -162,6 +166,9 @@ func completionDataFromTree() (completionData, error) {
 	tree := CommandTree()
 	names := make([]string, 0, len(tree))
 	for name := range tree {
+		if _, hidden := hiddenCommands[name]; hidden {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -194,6 +201,10 @@ func completionCollectNode(data *completionData, path []string, node *CommandNod
 		for _, name := range childNames {
 			group.Children = append(group.Children, completionEscape(name))
 		}
+
+		// Adding help flag completion
+		group.Children = append(group.Children, completionEscape("--help"))
+
 		data.Groups = append(data.Groups, group)
 
 		for _, name := range childNames {
@@ -241,8 +252,27 @@ func completionCollectNode(data *completionData, path []string, node *CommandNod
 		leaf.Flags = append(leaf.Flags, completionEscape(flag.Name+":"+flag.Usage))
 	}
 
+	leaf.Flags = append(leaf.Flags, completionEscape("--help"))
+
+	for _, flag := range flags {
+		if flag.FlagType == "flag" && completionFileFlag(flag.Name) {
+			leaf.FileFlags = append(leaf.FileFlags, completionEscape(flag.Name))
+		}
+	}
+	sort.Strings(leaf.FileFlags)
+
 	data.Leaves = append(data.Leaves, leaf)
 	return nil
+}
+
+// completionFileFlag marks flag names whose value is a path.
+func completionFileFlag(name string) bool {
+	switch name {
+	case "--file", "-f", "--save":
+		return true
+	default:
+		return false
+	}
 }
 
 func completionTemplate() (*gonjaexec.Template, error) {

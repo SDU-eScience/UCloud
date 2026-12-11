@@ -30,7 +30,7 @@ import {
     uploadTrackProgress,
     useUploads
 } from "@/Files/Upload";
-import {api as FilesApi, EventKeys, WriteToFileEventProps} from "@/UCloud/FilesApi";
+import {api as FilesApi, EventKeys, WriteToFileEventProps, TriggerUploads} from "@/UCloud/FilesApi";
 import {callAPI} from "@/Authentication/DataHook";
 import {bulkRequestOf} from "@/UtilityFunctions";
 import {BulkResponse} from "@/UCloud";
@@ -741,6 +741,11 @@ const Uploader: React.FunctionComponent = () => {
         startUploads(allUploads, setLookForNewUploads);
     }, [uploads, uploadPath]);
 
+    const triggerUploads = React.useCallback((_e: unknown) => {
+        const e = _e as CustomEvent<TriggerUploads>;
+        onSelectedFile(e.detail.files);
+    }, [uploads])
+
     const stopGapMethodForUploadingFilesFromTheEditor = React.useCallback((_e: unknown) => {
         const e = _e as CustomEvent<WriteToFileEventProps>;
         e.stopImmediatePropagation();
@@ -780,6 +785,7 @@ const Uploader: React.FunctionComponent = () => {
         const oldOnDragEnter = document.ondragenter;
         const oldOnDragLeave = document.ondragleave;
         window.addEventListener(EventKeys.WriteToFile, stopGapMethodForUploadingFilesFromTheEditor);
+        window.addEventListener(EventKeys.TriggerUploads, triggerUploads)
 
         if (uploaderVisible) {
             document.ondrop = onSelectedFile;
@@ -793,6 +799,9 @@ const Uploader: React.FunctionComponent = () => {
             document.ondragover = oldOnDragOver;
             document.ondragenter = oldOnDragEnter;
             document.ondragleave = oldOnDragLeave;
+
+            window.removeEventListener(EventKeys.WriteToFile, stopGapMethodForUploadingFilesFromTheEditor);
+            window.removeEventListener(EventKeys.TriggerUploads, triggerUploads)
         };
     }, [onSelectedFile, uploaderVisible]);
 

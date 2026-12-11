@@ -107,16 +107,18 @@ func TestVMGetProbe(t *testing.T) {
 }
 
 func TestVMCreateProbe(t *testing.T) {
-	input := []string{"vm", "create", "vm-ubuntu"}
+	input := []string{"vm", "create", "--image", "vm-ubuntu", "--wait"}
 	cmd, err := ucloud_cli.Parse(input)
-	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) {
+		return
+	}
 
 	concrete := cmd.(*command.VMCreateCommand)
-	assert.NotEmpty(t, concrete.Id)
+	assert.True(t, concrete.Wait)
 	t.Cleanup(func() {
+		if concrete.Id == "" {
+			return
+		}
 		terminate := []string{"job", "terminate", concrete.Id}
 		termCmd, termErr := ucloud_cli.Parse(terminate)
 		assert.NoError(t, termErr)
@@ -124,10 +126,15 @@ func TestVMCreateProbe(t *testing.T) {
 			_ = termCmd.Execute()
 		}
 	})
+
+	if !assert.NoError(t, cmd.Execute()) || !assert.NotEmpty(t, concrete.Id) {
+		return
+	}
+	waitForVmState(t, concrete.Id, orcapi.JobStateRunning, time.Second)
 }
 
 func TestVMDeleteProbe(t *testing.T) {
-	create := []string{"vm", "create", "vm-ubuntu"}
+	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
 	assert.NoError(t, createCmd.Execute())
@@ -143,7 +150,7 @@ func TestVMDeleteProbe(t *testing.T) {
 }
 
 func TestVMStopProbe(t *testing.T) {
-	create := []string{"vm", "create", "vm-ubuntu"}
+	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
 	assert.NoError(t, createCmd.Execute())
@@ -180,7 +187,7 @@ func TestVMStopProbe(t *testing.T) {
 }
 
 func TestVMShellProbe(t *testing.T) {
-	create := []string{"vm", "create", "vm-ubuntu"}
+	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
 	assert.NoError(t, createCmd.Execute())
@@ -221,7 +228,7 @@ func TestVMCreateWithPublicIpProbe(t *testing.T) {
 		}
 	})
 
-	vmCreate := []string{"vm", "create", "vm-ubuntu", "--public-ip", ipId}
+	vmCreate := []string{"vm", "create", "--image", "vm-ubuntu", "--public-ip", ipId}
 	vmCreateCmd, err := ucloud_cli.Parse(vmCreate)
 	assert.NoError(t, err)
 	assert.NoError(t, vmCreateCmd.Execute())
@@ -271,7 +278,7 @@ func TestVMCreateWithPublicLinkProbe(t *testing.T) {
 	})
 	fullLink := fmt.Sprintf("app-%s.%s", linkName, "dev.cloud.sdu.dk")
 
-	vmCreate := []string{"vm", "create", "vm-ubuntu", "--public-link", fullLink}
+	vmCreate := []string{"vm", "create", "--image", "vm-ubuntu", "--public-link", fullLink}
 	vmCreateCmd, err := ucloud_cli.Parse(vmCreate)
 	assert.NoError(t, err)
 	assert.NoError(t, vmCreateCmd.Execute())
@@ -324,4 +331,144 @@ func waitForVmState(t *testing.T, vmId string, state orcapi.JobState, timeout ti
 
 		time.Sleep(2 * time.Second)
 	}
+}
+
+func TestJobListProbeWithWorkspace(t *testing.T) {
+	input := []string{"job", "list", "--workspace", "test-workspace"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestJobMachineType(t *testing.T) {
+	input := []string{"job", "machine-type"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMMachineType(t *testing.T) {
+	input := []string{"vm", "machine-type"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppJobListProbe(t *testing.T) {
+	input := []string{"job", "app", "list"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppJobSearchProbe(t *testing.T) {
+	input := []string{"job", "app", "search", "ubuntu"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppVMListProbe(t *testing.T) {
+	input := []string{"vm", "app", "list"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+func TestAppJobGetProbe(t *testing.T) {
+	input := []string{"job", "app", "get", "star"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestAppVMGetProbe(t *testing.T) {
+	input := []string{"vm", "app", "get", "vm-ubuntu"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMAttachProbe(t *testing.T) {
+	input := []string{"vm", "attach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestPublicLinkListProbe(t *testing.T) {
+	input := []string{"public-link", "list", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMDeAttachProbe(t *testing.T) {
+	input := []string{"vm", "detach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMAttachWithPublicIpProbe(t *testing.T) {
+	input := []string{"vm", "attach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+}
+
+func TestVMDetachWithPublicIpProbe(t *testing.T) {
+	input := []string{"vm", "detach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	cmd, err := ucloud_cli.Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+}
+
+func createTestYaml(t *testing.T) {
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--app", "star", "--template", "--save", "star.yaml", "--force"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestJobCreateFromFileProbe(t *testing.T) {
+	createTestYaml(t)
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "star.yaml", "--ws", "personal"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestJobCreateFromFileWithParamsProbe(t *testing.T) {
+	createTestYaml(t)
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--ws", "personal"})
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	err = cmd.Execute()
+	assert.NoError(t, err)
 }
