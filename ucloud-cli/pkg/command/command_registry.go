@@ -2,17 +2,20 @@ package command
 
 func CommandTree() map[string]*CommandNode {
 	k8s := k8sCommandTree()
+	jobs := jobCommandTree()
+	vms := vmCommandTree()
 	return map[string]*CommandNode{
-		"app":             commandRoute("app", AppCommands),
 		"workspace":       commandRoute("workspace", WorkspaceCommands),
-		"compute":         commandRoute("compute", ComputeCommands),
+		"ws":              commandRoute("workspace", WorkspaceCommands),
 		"environment":     commandRoute("environment", EnvironmentCommands),
+		"env":             commandRoute("environment", EnvironmentCommands), // alias
 		"ssh-key":         commandRoute("ssh-key", SSHKeyCommands),
-		"job":             commandRoute("job", JobCommands),
+		"job":             jobs,
 		"k8s":             k8s,
 		"k8s-clusters":    k8s,
-		"vm":              commandRoute("vm", VMCommands),
+		"vm":              vms,
 		"connect":         commandRoute("connect", ConnectCommands),
+		"shell":           commandRoute("shell", ShellCommands),
 		"public-ip":       commandRoute("public-ip", PublicIPCommands),
 		"public-link":     commandRoute("public-link", PublicLinkCommands),
 		"private-network": commandRoute("private-network", PrivateNetworkCommands),
@@ -20,6 +23,7 @@ func CommandTree() map[string]*CommandNode {
 		"completion":      commandRoute("completion", CompletionCommands),
 		"update":          commandRoute("update", UpdateCommands),
 		"version":         commandRoute("version", VersionCommands),
+		"-v":              commandRoute("version", VersionCommands),
 		"progress-test":   commandRoute("progress-test", ProgressTestCommands),
 		"help":            commandRoute("help", HelpCommands),
 	}

@@ -13,34 +13,35 @@ import (
 )
 
 type PrivateNetworkListCommand struct {
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PrivateNetworkCreateCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 	Provider  string `flag:"provider" usage:"eg. --provider k8s" default:"k8s"`
 	//Internal use
 	Id string
 }
 type PrivateNetworkGetCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PrivateNetworkDeleteCommand struct {
 	Name      []string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string   `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PrivateNetworkMembersCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 	Provider  string `flag:"provider" usage:"eg. --provider k8s" default:"k8s"`
 }
 
 var PrivateNetworkCommands = map[string]CommandFunc{
 	"list":    func() Command { return &PrivateNetworkListCommand{} },
+	"ls":      func() Command { return &PrivateNetworkListCommand{} },
 	"create":  func() Command { return &PrivateNetworkCreateCommand{} },
 	"get":     func() Command { return &PrivateNetworkGetCommand{} },
 	"delete":  func() Command { return &PrivateNetworkDeleteCommand{} },
@@ -201,8 +202,7 @@ func (c PrivateNetworkMembersCommand) Execute() error {
 		}
 	}
 	fmt.Printf("Found %d jobs using private network %s\n", len(foundJobs), c.Name)
-	printJobs(map[string][]orcapi.Job{c.Name: foundJobs})
-	return nil
+	return printJobs(map[string][]orcapi.Job{c.Name: foundJobs})
 }
 
 type JobPrivateNetwork struct {

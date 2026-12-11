@@ -15,26 +15,26 @@ import (
 )
 
 type PublicIPListCommand struct {
-	Workspace string   `flag:"workspace" usage:"Workspace to list public-ips"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to list public-ips"`
 	IPAddress []string `flag:"ip" usage:"eg. --ip 10.99.0.7-10.99.0.8 --ip 10.99.0.0/24"`
 }
 
 type PublicIPGetCommand struct {
 	//using id for now, since named public-ip is not supported yet
 	Id        []string `flag:"id" usage:"eg. --id 15 --id 13" required:"true"`
-	Workspace string   `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PublicIPDeleteCommand struct {
 	Ids       []string `flag:"id" usage:"--id 15 --id 16"`
 	IPAddress []string `flag:"ip" usage:"--ip 10.99.0.2 10.99.0.7-10.99.0.8"`
-	Workspace string   `flag:"workspace" usage:"eg. --workspace myworkspace"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
 type PublicIPCreateCommand struct {
 	// TODO: add named public-ip, when it is supported by the API
 	Rule      []string `flag:"rule" usage:"eg. 1234-2345/tcp" required:"true"`
-	Workspace string   `flag:"workspace" usage:"Workspace to create the public-ip in"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to create the public-ip in"`
 	Provider  string   `flag:"provider" usage:"Provider name" default:"k8s"`
 	//Internal use
 	Id string
@@ -44,7 +44,7 @@ type PublicIPFirewallCommand struct {
 	Id        string   `positional:"id" usage:"Public IP ID"`
 	IPAddress string   `flag:"ip" usage:"eg. --ip 10.99.0.3"`
 	Rule      []string `flag:"rule" usage:"eg. --rule 1234-2345/tcp" required:"true"`
-	Workspace string   `flag:"workspace" usage:"Workspace to create the public-ip in"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to create the public-ip in"`
 	Provider  string   `flag:"provider" usage:"Provider name" default:"k8s"`
 }
 
@@ -56,6 +56,7 @@ type PortRange struct {
 
 var PublicIPCommands = map[string]CommandFunc{
 	"list":     func() Command { return &PublicIPListCommand{} },
+	"ls":       func() Command { return &PublicIPListCommand{} },
 	"get":      func() Command { return &PublicIPGetCommand{} },
 	"delete":   func() Command { return &PublicIPDeleteCommand{} },
 	"create":   func() Command { return &PublicIPCreateCommand{} },
@@ -69,7 +70,7 @@ func makeHeader(t *termio.Table) {
 	t.AppendHeader("IpAddress")
 	t.AppendHeader("State")
 	t.AppendHeader("Ports")
-	t.AppendHeader("CreatedAt")
+	t.AppendHeader("Created")
 
 }
 
@@ -177,7 +178,8 @@ func findPublicIpByIpRange(ips []string, publicIps []orcapi.PublicIp) ([]orcapi.
 	return nil, fmt.Errorf("no public ip found")
 }
 
-func findPublicIpByIds(ids []string, publicIps []orcapi.PublicIp) ([]orcapi.PublicIp, error) {	foundPublicIps := make([]orcapi.PublicIp, 0)
+func findPublicIpByIds(ids []string, publicIps []orcapi.PublicIp) ([]orcapi.PublicIp, error) {
+	foundPublicIps := make([]orcapi.PublicIp, 0)
 	notFound := make([]string, 0)
 	for _, id := range ids {
 		found := false
@@ -201,7 +203,7 @@ func findPublicIpByIds(ids []string, publicIps []orcapi.PublicIp) ([]orcapi.Publ
 	return nil, fmt.Errorf("public ip with id %s wasn't found", notFound)
 }
 
-func findPublicIp(query string) (*orcapi.PublicIp, error) {
+func FindPublicIp(query string) (*orcapi.PublicIp, error) {
 	publicIps, err := retrievePublicIps(make([]string, 0))
 	if err != nil {
 		return nil, err

@@ -31,6 +31,7 @@ type SSHKeyDeleteCommand struct {
 
 var SSHKeyCommands = map[string]CommandFunc{
 	"list":   func() Command { return &SSHKeyListCommand{} },
+	"ls":     func() Command { return &SSHKeyListCommand{} },
 	"add":    func() Command { return &SSHKeyAddCommand{} },
 	"get":    func() Command { return &SSHKeyGetCommand{} },
 	"delete": func() Command { return &SSHKeyDeleteCommand{} },
