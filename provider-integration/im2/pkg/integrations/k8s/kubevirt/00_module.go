@@ -1254,6 +1254,10 @@ func requestDynamicParameters(_ orc.ResourceOwner, _ *orc.Application) []orc.App
 }
 
 func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank int, suffix util.Option[string]) (ctrl.ConfiguredWebSessionResult, *util.HttpError) {
+	if suffix.Present {
+		return ctrl.ConfiguredWebSessionResult{}, util.UserHttpError("dynamic web interfaces are not supported for virtual machine jobs")
+	}
+
 	switch sessionType {
 	case orc.InteractiveSessionTypeWeb:
 		result := ctrl.ConfiguredWebSessionResult{

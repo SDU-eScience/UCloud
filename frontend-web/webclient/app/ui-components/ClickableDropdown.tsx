@@ -228,11 +228,11 @@ function ClickableDropdown<T>({
         else children = [props.children];
     }
     const emptyChildren = (React.Children.map(children, it => it) ?? []).length === 0;
-    let width = props.fullWidth && !props.useMousePositioning ? "100%" : props.width;
+    let width: string | number | undefined = props.contentWidth ?? (props.fullWidth && !props.useMousePositioning ? "100%" : props.width);
     let top = !props.useMousePositioning ? props.top : location[1];
 
     if (props.rightAligned) {
-        if (!props.width) {
+        if (!props.contentWidth && !props.width) {
             width = undefined;
         }
 
@@ -243,9 +243,41 @@ function ClickableDropdown<T>({
         }
     }
 
+    const parsePixelWidth = (value: string | number | undefined): number => {
+        if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+        if (typeof value === "string" && /^\d+(?:\.\d+)?(?:px)?$/.test(value.trim())) {
+            return parseFloat(value);
+        }
+        return NaN;
+    };
+
     let left = !props.useMousePositioning ? props.left : location[0];
+    let rightAlignedClamped = false;
     if (props.rightAligned) {
-        left = extractLeftAlignedPosition(dropdownRef.current, width) ?? left;
+        const triggerRect = dropdownRef.current?.getBoundingClientRect();
+        const screenWidth = window.innerWidth;
+        const maxAvailableWidth = Math.max(138, screenWidth - 16);
+        const parsedWidth = parsePixelWidth(width);
+
+        if (triggerRect && !isNaN(parsedWidth)) {
+            const effectiveWidth = Math.min(parsedWidth, maxAvailableWidth);
+            width = `${effectiveWidth}px`;
+            const rightAlignedLeft = triggerRect.right - effectiveWidth;
+            const leftAlignedLeft = triggerRect.left;
+            if (rightAlignedLeft >= 8) {
+                left = `${rightAlignedLeft}px`;
+            } else if (leftAlignedLeft + effectiveWidth <= screenWidth - 8) {
+                left = `${leftAlignedLeft}px`;
+            } else {
+                const spaceLeft = triggerRect.right - 8;
+                const spaceRight = screenWidth - 8 - triggerRect.left;
+                const preferred = spaceRight > spaceLeft ? leftAlignedLeft : rightAlignedLeft;
+                left = `${Math.max(8, Math.min(screenWidth - effectiveWidth - 8, preferred))}px`;
+            }
+            rightAlignedClamped = true;
+        } else {
+            left = extractLeftAlignedPosition(dropdownRef.current, width) ?? left;
+        }
     }
 
     if (props.useMousePositioning) {
@@ -265,9 +297,6 @@ function ClickableDropdown<T>({
             top = topAsNumber - estimatedHeight;
         }
     } else if (props.rightAligned) {
-        // Fixed positioning, but not based on the mouse. We need to push the content around to make sure that we have
-        // space for it.
-
         const screenHeight = window.innerHeight;
         const screenWidth = window.innerWidth;
 
@@ -278,19 +307,17 @@ function ClickableDropdown<T>({
         let y = parseInt((top ?? dropdownRef.current?.getBoundingClientRect().y ?? "0")?.toString().replace("px", ""));
         if (isNaN(y)) y = 0;
 
-        const widthAsNumber = parseInt((width ?? 300).toString().replace("px", ""));
+        const widthAsNumber = parsePixelWidth(width ?? 300);
         let heightAsNumber = 38 * children.length;
         if (props.height) {
             heightAsNumber = Math.max(props.height, heightAsNumber);
         }
 
-        if (hasNumericX && !isNaN(widthAsNumber)) {
-            if (x + widthAsNumber >= screenWidth) {
-                left = x - widthAsNumber;
-            }
-
-            if (x < 8) {
-                left = 8;
+        if (!rightAlignedClamped && hasNumericX && !isNaN(widthAsNumber)) {
+            if (x + widthAsNumber > screenWidth - 8) {
+                left = `${Math.max(8, screenWidth - widthAsNumber - 8)}px`;
+            } else if (x < 8) {
+                left = "8px";
             }
         }
 
@@ -312,8 +339,8 @@ function ClickableDropdown<T>({
         top={top}
         left={left}
         fixed={props.rightAligned || props.useMousePositioning}
-        maxHeight={`${props.height}px`}
-        width={props.contentWidth ?? width}
+        maxHeight={props.height ? `${props.height + 2}px` : undefined}
+        width={width}
         hover={false}
         visible={open}
         onClick={e => {

@@ -38,6 +38,7 @@ func prepareInvocationOnJobCreate(
 		delete(parametersAndValues, "initScript")
 		delete(parametersAndValues, "ucCacheInitScript")
 	}
+	delete(parametersAndValues, shared.JobBlockInternetParam)
 	environment := app.Invocation.Environment
 
 	ucloudToPod := func(ucloudPath string) string {

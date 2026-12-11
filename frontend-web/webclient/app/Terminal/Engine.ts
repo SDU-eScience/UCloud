@@ -833,11 +833,13 @@ function createTerminalController(options: UseTerminalEngineOptions): {
         get rows() { return state.backend?.rows ?? state.pendingSize?.rows ?? 24; },
         get measured() { return state.measured; },
         write(data) {
+            if (data.length === 0) return;
             scanOsc777(data, state.oscState, state.osc777Listeners);
             if (state.backend) state.backend.write(data);
             else state.pendingWrites.push({data, replay: false});
         },
         writeReplay(data) {
+            if (data.length === 0) return;
             if (state.backend) state.backend.writeReplay(data);
             else state.pendingWrites.push({data, replay: true});
         },

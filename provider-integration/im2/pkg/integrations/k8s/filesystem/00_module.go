@@ -104,13 +104,13 @@ func OpenFile(path string, mode int, perm uint32) (*os.File, bool) {
 		return nil, false
 	}
 
-	fd, err := unix.Open("/"+components[0], unix.O_NOFOLLOW, 0)
+	fd, err := unix.Open("/"+components[0], unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, false
 	}
 
 	for i := 1; i < componentsLength; i++ {
-		opts := unix.O_NOFOLLOW
+		opts := unix.O_NOFOLLOW | unix.O_CLOEXEC
 		thisPerms := uint32(0)
 		if i == componentsLength-1 {
 			opts |= mode
@@ -277,7 +277,7 @@ func doCreateFolder(actor rpc.Actor, internalPath string) *util.HttpError {
 		return nil
 	}
 
-	fd, err := unix.Open("/"+components[0], unix.O_NOFOLLOW, 0)
+	fd, err := unix.Open("/"+components[0], unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return util.UserHttpError("Could not find directory")
 	}
@@ -287,7 +287,7 @@ func doCreateFolder(actor rpc.Actor, internalPath string) *util.HttpError {
 		err = unix.Mkdirat(fd, components[i], 0770)
 		didCreate := err == nil
 
-		opts := unix.O_NOFOLLOW
+		opts := unix.O_NOFOLLOW | unix.O_DIRECTORY | unix.O_CLOEXEC
 		thisPerms := uint32(0)
 
 		newFd, err := unix.Openat(fd, components[i], opts, thisPerms)

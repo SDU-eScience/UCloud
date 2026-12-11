@@ -166,7 +166,13 @@ func ResolveJobMounts(job *orc.Job) ([]ResolvedJobMount, bool) {
 	}
 
 	slices.SortFunc(finalMounts, func(a, b ResolvedJobMount) int {
-		return len(b.ContainerPath) - len(a.ContainerPath)
+		if len(a.ContainerPath) != len(b.ContainerPath) {
+			return len(b.ContainerPath) - len(a.ContainerPath)
+		}
+		if order := strings.Compare(a.ContainerPath, b.ContainerPath); order != 0 {
+			return order
+		}
+		return strings.Compare(a.UCloudPath, b.UCloudPath)
 	})
 	return finalMounts, true
 }

@@ -4,9 +4,10 @@ import {injectStyle} from "@/Unstyled";
 import Icon from "@/ui-components/Icon";
 import {IconButton} from "@/ui-components/IconButton";
 import {TabStrip, TabStripDropTarget, TabStripItem} from "@/ui-components/TabStrip";
+import {ResizableSidebar} from "@/ui-components/ResizableSidebar";
 import {TerminalSessionDetail, TerminalSessionSummary} from "@/UCloud/TerminalSessionsApi";
 import {PaneProcMeta} from "@/Terminal/Layout";
-import {buildTabStripItems, startPointerDrag} from "@/Terminal/Shared";
+import {buildTabStripItems} from "@/Terminal/Shared";
 
 function formatShortJobId(jobId: string): string {
     return jobId.length > 8 ? `#${jobId.slice(-6)}` : `#${jobId}`;
@@ -80,112 +81,80 @@ export function VerticalTabSidebar({
         });
     };
 
-    const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
-        const startX = event.clientX;
-        const startWidth = width;
-        startPointerDrag(event, moveEvent => {
-            const delta = placement === "left" ? moveEvent.clientX - startX : startX - moveEvent.clientX;
-            onResizeWidth(Math.max(180, Math.min(420, Math.round(startWidth + delta))));
-        });
-    };
-
-    return <aside className={VerticalSidebarClass} data-placement={placement} style={{width: `${width}px`}}>
-        <div className="vsidebar-header">
-            <div className="vsidebar-switcher-wrap">{switcher}</div>
-        </div>
-
-        <div className="vsidebar-scroll">
-            {sortedSessions.length === 0 ? (
-                <div className="vsidebar-empty">No active sessions</div>
-            ) : sortedSessions.map(summary => {
-                const isCurrent = activeSession?.id === summary.id;
-                const collapsed = collapsedSessions.has(summary.id);
-                const items = isCurrent
-                    ? activeTabItems
-                    : buildTabStripItems({tabs: summary.tabs ?? [], procMetaByPane, oscTitleByPane, closeTabTooltip});
-
-                return <div key={summary.id} className="vsession-group" data-active={isCurrent}>
-                    <div className="vsession-heading">
-                        <button
-                            type="button"
-                            className="vsession-icon-btn"
-                            aria-expanded={!collapsed}
-                            onClick={() => toggleCollapse(summary.id)}
-                            title={collapsed ? "Expand session" : "Collapse session"}
-                        >
-                            <Icon name={collapsed ? "heroChevronRight" : "heroChevronDown"} size={12} />
-                        </button>
-                        <button
-                            type="button"
-                            className="vsession-title-btn"
-                            onClick={() => { if (!isCurrent) onSelectSession(summary.id); }}
-                            title={`${summary.title} (${formatShortJobId(summary.jobId)})`}
-                        >
-                            <span className="vsession-title">{summary.title}</span>
-                            <span className="vsession-job-id">{formatShortJobId(summary.jobId)}</span>
-                        </button>
-                        <button
-                            type="button"
-                            className="vsession-icon-btn vsession-add-btn"
-                            title={newTabTooltip}
-                            onClick={e => { e.stopPropagation(); onCreateTabForSession(summary.id); }}
-                        >
-                            <Icon name="heroPlus" size={12} />
-                        </button>
-                    </div>
-
-                    {!collapsed ? <div className="vsession-tabs">
-                        {!isCurrent && items.length === 0 ? <div className="vtab-placeholder">0 tabs</div> : <TabStrip
-                            items={items}
-                            activeId={isCurrent ? activeTabId : undefined}
-                            orientation="vertical"
-                            autoSize={false}
-                            disableShortcuts
-                            dropTarget={isCurrent ? dropTarget : null}
-                            stripRef={isCurrent ? activeTabsListRef : undefined}
-                            onActivate={tid => onSelectSessionTab(summary.id, tid)}
-                            onClose={tid => onCloseSessionTab(summary.id, tid)}
-                            onContextMenu={isCurrent ? onTabContextMenu : undefined}
-                            onReorder={ids => onReorderSessionTabs(summary.id, ids)}
-                        />}
-                    </div> : null}
-                </div>;
-            })}
-        </div>
-
-        <div className="vsidebar-footer">
+    return <ResizableSidebar
+        placement={placement}
+        width={width}
+        minWidth={180}
+        maxWidth={420}
+        defaultWidth={256}
+        onResizeWidth={onResizeWidth}
+        className={VerticalSidebarClass}
+        header={<div className="vsidebar-switcher-wrap">{switcher}</div>}
+        footer={<>
             <IconButton tooltip={helpTooltip} icon="heroQuestionMarkCircle" onClick={onOpenHelp} />
             <IconButton tooltip={settingsTooltip} icon="heroCog6Tooth" onClick={onOpenSettings} />
-        </div>
+        </>}
+    >
+        {sortedSessions.length === 0 ? (
+            <div className="vsidebar-empty">No active sessions</div>
+        ) : sortedSessions.map(summary => {
+            const isCurrent = activeSession?.id === summary.id;
+            const collapsed = collapsedSessions.has(summary.id);
+            const items = isCurrent
+                ? activeTabItems
+                : buildTabStripItems({tabs: summary.tabs ?? [], procMetaByPane, oscTitleByPane, closeTabTooltip});
 
-        <div className="vsidebar-resize-handle" data-placement={placement} onPointerDown={startResize} onDoubleClick={() => onResizeWidth(256)} />
-    </aside>;
+            return <div key={summary.id} className="vsession-group" data-active={isCurrent}>
+                <div className="vsession-heading">
+                    <button
+                        type="button"
+                        className="vsession-icon-btn"
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleCollapse(summary.id)}
+                        title={collapsed ? "Expand session" : "Collapse session"}
+                    >
+                        <Icon name={collapsed ? "heroChevronRight" : "heroChevronDown"} size={12} />
+                    </button>
+                    <button
+                        type="button"
+                        className="vsession-title-btn"
+                        onClick={() => { if (!isCurrent) onSelectSession(summary.id); }}
+                        title={`${summary.title} (${formatShortJobId(summary.jobId)})`}
+                    >
+                        <span className="vsession-title">{summary.title}</span>
+                        <span className="vsession-job-id">{formatShortJobId(summary.jobId)}</span>
+                    </button>
+                    <button
+                        type="button"
+                        className="vsession-icon-btn vsession-add-btn"
+                        title={newTabTooltip}
+                        onClick={e => { e.stopPropagation(); onCreateTabForSession(summary.id); }}
+                    >
+                        <Icon name="heroPlus" size={12} />
+                    </button>
+                </div>
+
+                {!collapsed ? <div className="vsession-tabs">
+                    {!isCurrent && items.length === 0 ? <div className="vtab-placeholder">0 tabs</div> : <TabStrip
+                        items={items}
+                        activeId={isCurrent ? activeTabId : undefined}
+                        orientation="vertical"
+                        autoSize={false}
+                        disableShortcuts
+                        dropTarget={isCurrent ? dropTarget : null}
+                        stripRef={isCurrent ? activeTabsListRef : undefined}
+                        onActivate={tid => onSelectSessionTab(summary.id, tid)}
+                        onClose={tid => onCloseSessionTab(summary.id, tid)}
+                        onContextMenu={isCurrent ? onTabContextMenu : undefined}
+                        onReorder={ids => onReorderSessionTabs(summary.id, ids)}
+                    />}
+                </div> : null}
+            </div>;
+        })}
+    </ResizableSidebar>;
 }
 
 const VerticalSidebarClass = injectStyle("terminal-vertical-sidebar", k => `
-    ${k} {
-        position: relative;
-        flex: none;
-        display: flex;
-        flex-direction: column;
-        min-height: 0;
-        height: 100%;
-        box-sizing: border-box;
-        border: 1px solid var(--ws-border, var(--borderColor));
-        border-radius: 8px;
-        background: var(--ws-surface, var(--backgroundCard));
-        color: var(--ws-fg, var(--textPrimary));
-        user-select: none;
-        -webkit-user-select: none;
-        overflow: visible;
-    }
-    ${k} .vsidebar-header {
-        display: flex;
-        align-items: center;
-        border-bottom: 1px solid var(--ws-border, var(--borderColor));
-        flex: none;
-        min-width: 0;
-    }
     ${k} .vsidebar-switcher-wrap {
         flex: 1;
         min-width: 0;
@@ -194,24 +163,6 @@ const VerticalSidebarClass = injectStyle("terminal-vertical-sidebar", k => `
     ${k} .vsidebar-switcher-wrap > * {
         width: 100%;
         min-width: 0;
-    }
-    ${k} .vsidebar-scroll {
-        flex: 1 1 auto;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 6px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-    }
-    ${k} .vsidebar-footer {
-        flex: none;
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 4px;
-        padding: 4px 6px;
-        border-top: 1px solid var(--ws-border, var(--borderColor));
     }
     ${k} .vsidebar-empty {
         padding: 16px 8px;
@@ -302,35 +253,5 @@ const VerticalSidebarClass = injectStyle("terminal-vertical-sidebar", k => `
         font-size: 11.5px;
         color: var(--ws-fg-secondary, var(--textSecondary));
         opacity: 0.75;
-    }
-
-    ${k} .vsidebar-resize-handle {
-        position: absolute;
-        top: 6px;
-        bottom: 6px;
-        width: 7px;
-        cursor: col-resize;
-        z-index: 6;
-        touch-action: none;
-    }
-    ${k} .vsidebar-resize-handle[data-placement="left"] {
-        right: -5px;
-    }
-    ${k} .vsidebar-resize-handle[data-placement="right"] {
-        left: -5px;
-    }
-    ${k} .vsidebar-resize-handle::after {
-        content: "";
-        position: absolute;
-        top: 10px;
-        bottom: 10px;
-        left: 2.5px;
-        width: 2px;
-        border-radius: 2px;
-        background: transparent;
-        transition: background-color 120ms ease;
-    }
-    ${k} .vsidebar-resize-handle:hover::after {
-        background: var(--linkColor);
     }
 `);

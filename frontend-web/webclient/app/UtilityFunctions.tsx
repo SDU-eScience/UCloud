@@ -727,3 +727,40 @@ export function usePortal() {
 export function isTouchScreen(e: MouseEvent) {
     return e["pointerType"] === "touch";
 }
+
+let idleFocusClaimExpiresAt = 0;
+let idleFocusClaimArmed = false;
+
+export function claimIdleFocus(durationMs = 3000): void {
+    idleFocusClaimExpiresAt = Date.now() + durationMs;
+    if (idleFocusClaimArmed) return;
+    idleFocusClaimArmed = true;
+    document.addEventListener("focusin", event => {
+        if (event.target !== document.body) idleFocusClaimExpiresAt = 0;
+    }, true);
+}
+
+export function idleFocusClaimed(): boolean {
+    return Date.now() < idleFocusClaimExpiresAt;
+}
+
+export function formatTimeLeft(ms: number, detailed = false): string {
+    if (ms <= 0) return detailed ? "0m 0s" : "Expired";
+    const totalSeconds = Math.floor(ms / 1000);
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const totalHours = Math.floor(totalMinutes / 60);
+    const remMinutes = totalMinutes % 60;
+    const remSeconds = totalSeconds % 60;
+    if (!detailed) {
+        const days = Math.floor(totalHours / 24);
+        if (days > 0) {
+            const remHours = totalHours % 24;
+            return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+        }
+        if (totalHours > 0) return remMinutes > 0 ? `${totalHours}h ${remMinutes}m` : `${totalHours}h`;
+        if (totalMinutes >= 10) return `${totalMinutes}m`;
+    } else if (totalHours > 0) {
+        return `${totalHours}h ${remMinutes}m`;
+    }
+    return totalMinutes > 0 ? `${totalMinutes}m ${remSeconds}s` : `${remSeconds}s`;
+}

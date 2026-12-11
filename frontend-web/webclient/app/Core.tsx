@@ -22,6 +22,7 @@ import SharesAcceptLink from "@/Files/SharesAcceptLink";
 import JobShell from "@/Applications/Jobs/Shell";
 import TerminalWorkspace from "@/Terminal/Workspace";
 import JobVnc from "@/Applications/Jobs/Vnc";
+import JobWebAuth from "@/Applications/Jobs/WebAuth";
 import LoginPage from "@/Login/Login";
 import Registration from "@/Login/Registration";
 import VerifyEmail from "@/Login/VerifyEmail";
@@ -183,6 +184,8 @@ const Core = (): React.ReactNode => {
                            element={React.createElement(requireAuth(TerminalWorkspacePage))} />
                     <Route path={AppRoutes.apps.vnc(":jobId", ":rank")}
                            element={React.createElement(requireAuth(JobVnc))} />
+                    <Route path={AppRoutes.apps.webAuth()}
+                           element={React.createElement(requireAuth(JobWebAuth))} />
 
                     <Route path={"/public-links/*"} element={React.createElement(requireAuth(PublicLinksRouter))} />
                     <Route path="/licenses/*" element={React.createElement(requireAuth(LicenseRouter))} />

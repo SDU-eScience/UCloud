@@ -3,14 +3,11 @@ package job_introspection
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	orc "ucloud.dk/shared/pkg/orchestrators"
@@ -449,25 +446,11 @@ func ptyHostRunCli(args []string) {
 
 func ptyHostRunDaemon() error {
 	dir := ptyHostSocketDir()
-	err := os.MkdirAll(dir, 0700)
-	if err != nil {
-		return err
-	}
-	_ = os.Chmod(dir, 0700)
-
 	sockPath := ptyHostDaemonSocketPath()
-	existingConn, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
-	if dialErr == nil {
-		_ = existingConn.Close()
-		return nil
-	}
-	_ = os.Remove(sockPath)
-
-	listener, err := net.Listen("unix", sockPath)
-	if err != nil {
+	listener, alreadyRunning, err := daemonSocketListen(dir, sockPath)
+	if err != nil || alreadyRunning {
 		return err
 	}
-	_ = os.Chmod(sockPath, 0600)
 
 	done := make(chan struct{})
 	var doneOnce sync.Once
@@ -511,60 +494,12 @@ func ptyHostRunDaemon() error {
 	}
 }
 
-func ptyHostDialOrSpawnDaemon() (net.Conn, error) {
-	sockPath := ptyHostDaemonSocketPath()
-	conn, err := net.DialTimeout("unix", sockPath, 1*time.Second)
-	if err == nil {
-		return conn, nil
-	}
-
-	_ = os.Remove(sockPath)
-
-	exePath, exeErr := os.Executable()
-	if exeErr != nil {
-		return nil, exeErr
-	}
-
-	daemonCmd := exec.Command(exePath, "pty", "daemon")
-	daemonCmd.Stdin = nil
-	daemonCmd.Stdout = nil
-	daemonCmd.Stderr = nil
-	daemonCmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true,
-	}
-	startErr := daemonCmd.Start()
-	if startErr != nil {
-		return nil, startErr
-	}
-	_ = daemonCmd.Process.Release()
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err = net.DialTimeout("unix", sockPath, 300*time.Millisecond)
-		if err == nil {
-			return conn, nil
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return nil, errors.New("timed out waiting for ucloud pty daemon")
-}
-
 func ptyHostRunMuxStdio() error {
-	conn, err := ptyHostDialOrSpawnDaemon()
+	conn, err := daemonSocketDialOrSpawn(ptyHostDaemonSocketPath(), []string{"pty", "daemon"}, "ucloud pty daemon")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = conn.Close()
-	}()
-
-	go func() {
-		_, _ = io.Copy(conn, os.Stdin)
-		_ = conn.Close()
-	}()
-
-	_, _ = io.Copy(os.Stdout, conn)
-	return nil
+	return daemonSocketBridgeStdio(conn)
 }
 
 func ptyHostKillHandles(handles []string) {

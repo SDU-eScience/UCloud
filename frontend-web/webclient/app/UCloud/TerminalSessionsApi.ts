@@ -18,6 +18,9 @@ export interface TerminalSessionPane {
     titlePinned: boolean;
     backendHandle: string;
     workDir?: string;
+    initialCommand?: string;
+    suppressUntil?: string;
+    clearAfter?: boolean;
     createdAt: number;
 }
 

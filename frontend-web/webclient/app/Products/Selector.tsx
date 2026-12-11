@@ -49,6 +49,7 @@ export const ProductSelector: React.FunctionComponent<{
     ariaLabel?: string;
     renderProductName?: (product: ProductV2) => React.ReactNode;
     renderProductBadge?: (product: ProductV2) => React.ReactNode;
+    compactStats?: boolean;
 }> = ({selected, ...props}) => {
     const dropdownIdRef = React.useRef(`product-selector-${Math.random().toString(36).slice(2)}`);
     const portal = usePortal();
@@ -421,9 +422,22 @@ export const ProductSelector: React.FunctionComponent<{
                                     </Flex>
                                 </Box> : null}
                             </> :
-                            <Flex alignItems={"center"} gap={"8px"}>
+                            <Flex
+                                alignItems={"center"}
+                                gap={"8px"}
+                                style={props.compactStats ? {minWidth: 0, width: "100%"} : undefined}
+                            >
                                 <ProviderLogo className={"provider-logo"} providerId={selected?.category?.provider ?? "?"} size={24} />
-                                {selected ? productDisplayName(selected) : null}
+                                {selected ? <>
+                                    {props.compactStats
+                                        ? <span style={{minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}>{productDisplayName(selected)}</span>
+                                        : productDisplayName(selected)}
+                                    {props.compactStats
+                                        ? <Box className={MachineSelectorCompactStatsClass}>
+                                            <ProductStatsSummary product={selected as ProductV2Compute} />
+                                        </Box>
+                                        : null}
+                                </> : null}
                                 {selected.category.accountingFrequency === "ONCE" ? <>
                                     <Box>-</Box>
                                     <Box>{priceToString(selected, 1)}</Box>
@@ -782,6 +796,24 @@ const HardwareStatFullRowClass = injectStyleSimple("hardware-stat-full-row", ``)
 const HardwareStatTextClass = injectStyleSimple("hardware-stat-text", ``);
 
 const HardwareStatModelClass = injectStyle("hardware-stat-model", k => ``);
+
+const MachineSelectorCompactStatsClass = injectStyle("machine-selector-compact-stats", k => `
+    ${k} {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+        flex: none;
+    }
+
+    ${k} .${HardwareStatFullRowClass} {
+        display: none;
+    }
+
+    ${k} .${HardwareStatRowClass} {
+        display: flex;
+    }
+`);
 
 const HardwareStat: React.FunctionComponent<React.PropsWithChildren<{
     model?: string | null;

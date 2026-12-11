@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +52,7 @@ func Init() controller.JobsService {
 	initSyncthing()
 	initIntegratedTerminal()
 	initIntegratedInferenceSandbox()
+	shared.JobRegisterInternetApply(jobApplyInternetAccess)
 	shared.TerminalRegisterBackend(&terminalBackend{})
 
 	loadIApps()
@@ -511,6 +513,23 @@ func requestDynamicParameters(owner orc.ResourceOwner, app *orc.Application) []o
 		}
 	}
 
+	hasBlockInternet := false
+	for _, candidate := range app.Invocation.Parameters {
+		hasBlockInternet = hasBlockInternet || candidate.Name == shared.JobBlockInternetParam
+	}
+	if !hasBlockInternet {
+		blockInternetParam := orc.ApplicationParameterBoolean(
+			shared.JobBlockInternetParam,
+			true,
+			"Block internet access",
+			"Block outbound public internet access for this job.",
+			"true",
+			"false",
+		)
+		blockInternetParam.DefaultValue = json.RawMessage(`false`)
+		result = append(result, blockInternetParam)
+	}
+
 	param := orc.ApplicationParameterEnumeration(
 		"ucMetricSampleRate",
 		true,
@@ -543,6 +562,7 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 	flags := controller.RegisteredIngressFlags(0)
 
 	port := app.Web.Value.Port
+	dynTLS := false
 	if app.ApplicationType == orc.ApplicationTypeVnc {
 		port = app.Vnc.Value.Port
 		flags = controller.RegisteredIngressFlagsVnc
@@ -551,27 +571,22 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 	}
 
 	if target.Present {
-		updates := job.Updates
-		length := len(updates)
-		for i := 0; i < length; i++ {
-			update := &job.Updates[i]
-			if strings.HasPrefix(update.Status.Value, "Target: ") {
-				asJson := strings.TrimPrefix(update.Status.Value, "Target: ")
-				var dynTarget orc.DynamicTarget
-				err := json.Unmarshal([]byte(asJson), &dynTarget)
-				if err != nil {
-					continue
-				}
-
-				if dynTarget.Target == target.Value && dynTarget.Rank == rank {
-					port = uint16(dynTarget.Port)
-					if dynTarget.Type == orc.InteractiveSessionTypeVnc {
-						flags = controller.RegisteredIngressFlagsVnc
-					} else {
-						flags = controller.RegisteredIngressFlagsWeb
-					}
-				}
-			}
+		dynTarget, found := controller.JobFindDynamicTarget(job, rank, target.Value)
+		if !found {
+			return controller.ConfiguredWebSessionResult{}, util.HttpErr(http.StatusNotFound, "unknown dynamic interface: %s", target.Value)
+		}
+		if dynTarget.Type != sessionType {
+			return controller.ConfiguredWebSessionResult{}, util.UserHttpError("dynamic interface %s is not a %s interface", target.Value, sessionType)
+		}
+		if dynTarget.Port < 1 || dynTarget.Port > 65535 {
+			return controller.ConfiguredWebSessionResult{}, util.ServerHttpError("invalid port for dynamic interface: %s", target.Value)
+		}
+		port = uint16(dynTarget.Port)
+		dynTLS = dynTarget.TLS
+		if dynTarget.Type == orc.InteractiveSessionTypeVnc {
+			flags = controller.RegisteredIngressFlagsVnc
+		} else {
+			flags = controller.RegisteredIngressFlagsWeb
 		}
 	}
 
@@ -610,7 +625,7 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 			TargetDomain: ingress.TargetDomain,
 			Flags:        flags,
 			IsPublic:     ingress.IsPublic,
-			TLS:          ingress.TLS,
+			TLS:          ingress.TLS || dynTLS,
 		})
 	}
 
@@ -618,6 +633,15 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 }
 
 func serverFindIngress(job *orc.Job, rank int, suffix util.Option[string]) []controller.ConfiguredWebIngress {
+	if suffix.Present {
+		return []controller.ConfiguredWebIngress{
+			{
+				IsPublic:     false,
+				TargetDomain: ServiceConfig.Compute.Web.Prefix + job.Id + "-" + fmt.Sprint(rank) + suffix.Value + ServiceConfig.Compute.Web.Suffix,
+			},
+		}
+	}
+
 	result := []controller.ConfiguredWebIngress{}
 	for _, resource := range job.Specification.Resources {
 		if resource.Type == orc.AppParameterValueTypeIngress {

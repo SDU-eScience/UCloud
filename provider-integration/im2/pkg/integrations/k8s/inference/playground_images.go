@@ -9,36 +9,40 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"golang.org/x/sys/unix"
 	cfg "ucloud.dk/pkg/config"
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
 	"ucloud.dk/pkg/integrations/k8s/shared"
 	apm "ucloud.dk/shared/pkg/accounting"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
 const playgroundImageMaxCalls = 4
 const playgroundImageMaxBytes = attachmentMaxFileBytes
+const playgroundVideoMaxBytes = 256 << 20
 const playgroundInlineImageBudget = 12 << 20
 
 type playgroundTurnKey struct{}
 
 type playgroundTurn struct {
-	ThreadId       string
-	AssistantIndex int
-	ChatModel      string
-	StartedAt      int64
-	Reference      string
-	Calls          int
-	FileReference  string
+	ThreadId           string
+	AssistantIndex     int
+	ChatModel          string
+	StartedAt          int64
+	Reference          string
+	Calls              int
+	FileReference      string
+	PreloadedSkills    []playgroundSkillLoaded
+	InvokedSkillPrompt string
 }
 
 type playgroundImageArgs struct {
@@ -73,21 +77,83 @@ func playgroundDefaultModel(owner apm.WalletOwner, capability InferenceCapabilit
 	return ""
 }
 
-func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
+func playgroundAssetPathValid(path string) bool {
 	components := strings.Split(path, "/")
 	if len(components) != 5 || filepath.Clean(path) != path || !strings.HasPrefix(components[3], "thread-") {
-		return "", util.HttpErr(http.StatusNotFound, "image not found")
+		return false
 	}
 	if _, err := time.Parse("2006/01/02", strings.Join(components[:3], "/")); err != nil {
-		return "", util.HttpErr(http.StatusNotFound, "image not found")
+		return false
 	}
 	for _, component := range components[3:] {
 		for _, c := range component {
 			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
 				c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
-				return "", util.HttpErr(http.StatusNotFound, "image not found")
+				return false
 			}
 		}
+	}
+	return true
+}
+
+func playgroundImagePathValid(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return playgroundAssetPathValid(path)
+	default:
+		return false
+	}
+}
+
+func playgroundVideoPathValid(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".webm", ".mov", ".ogv":
+		return playgroundAssetPathValid(path)
+	default:
+		return false
+	}
+}
+
+func playgroundVideoMimeByExtension(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".ogv":
+		return "video/ogg"
+	default:
+		return ""
+	}
+}
+
+func playgroundVideoDetectContentType(ext string, header []byte) (string, string) {
+	ext = strings.ToLower(ext)
+	switch ext {
+	case ".mp4", ".mov":
+		if len(header) >= 12 && string(header[4:8]) == "ftyp" {
+			if ext == ".mov" || string(header[8:12]) == "qt  " {
+				return ".mov", "video/quicktime"
+			}
+			return ".mp4", "video/mp4"
+		}
+	case ".webm":
+		if len(header) >= 4 && header[0] == 0x1a && header[1] == 0x45 && header[2] == 0xdf && header[3] == 0xa3 {
+			return ".webm", "video/webm"
+		}
+	case ".ogv":
+		if len(header) >= 4 && string(header[:4]) == "OggS" {
+			return ".ogv", "video/ogg"
+		}
+	}
+	return "", ""
+}
+
+func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
+	if !playgroundAssetPathValid(path) {
+		return "", util.HttpErr(http.StatusNotFound, "image not found")
 	}
 	basePath, _, err := filesystem.InitializeMemberFiles(owner.CreatedBy, owner.Project)
 	if err != nil {
@@ -97,12 +163,71 @@ func playgroundAssetPath(owner orcapi.ResourceOwner, path string) (string, *util
 }
 
 func playgroundImagePath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
-	switch filepath.Ext(path) {
-	case ".png", ".jpg", ".webp", ".gif":
-		return playgroundAssetPath(owner, path)
-	default:
+	if !playgroundImagePathValid(path) {
 		return "", util.HttpErr(http.StatusNotFound, "image not found")
 	}
+	return playgroundAssetPath(owner, path)
+}
+
+func playgroundVideoPath(owner orcapi.ResourceOwner, path string) (string, *util.HttpError) {
+	if !playgroundVideoPathValid(path) {
+		return "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	return playgroundAssetPath(owner, path)
+}
+
+func playgroundMarkdownPrefixedPaths(text string, prefix string) []string {
+	if !strings.Contains(text, prefix) {
+		return nil
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for rest := text; ; {
+		idx := strings.Index(rest, prefix)
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+len(prefix):]
+		end := strings.IndexAny(rest, ")> \t\r\n")
+		var candidate string
+		if end < 0 {
+			candidate = rest
+			rest = ""
+		} else {
+			candidate = rest[:end]
+			rest = rest[end:]
+		}
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && !seen[candidate] {
+			seen[candidate] = true
+			paths = append(paths, candidate)
+		}
+	}
+	return paths
+}
+
+func playgroundMarkdownImagePaths(text string) []string {
+	return playgroundMarkdownPrefixedPaths(text, "#ucloud-image:")
+}
+
+func playgroundMarkdownVideoPaths(text string) []string {
+	return playgroundMarkdownPrefixedPaths(text, "#ucloud-video:")
+}
+
+func playgroundImageMarkdown(label string, imagePath string) string {
+	label = strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(strings.TrimSpace(label))
+	if label == "" {
+		label = "image"
+	}
+	return "![" + label + "](#ucloud-image:" + imagePath + ")"
+}
+
+func playgroundVideoMarkdown(label string, videoPath string) string {
+	label = strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(strings.TrimSpace(label))
+	if label == "" {
+		label = "video"
+	}
+	return "![" + label + "](#ucloud-video:" + videoPath + ")"
 }
 
 func playgroundImageRead(owner orcapi.ResourceOwner, path string) ([]byte, *util.HttpError) {
@@ -122,8 +247,40 @@ func playgroundImageRead(owner orcapi.ResourceOwner, path string) ([]byte, *util
 	return data, nil
 }
 
+func playgroundVideoOpen(owner orcapi.ResourceOwner, path string) (*os.File, string, *util.HttpError) {
+	internalPath, err := playgroundVideoPath(owner, path)
+	if err != nil {
+		return nil, "", err
+	}
+	file, ok := filesystem.OpenFile(internalPath, unix.O_RDONLY, 0)
+	if !ok {
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	info, statErr := file.Stat()
+	if statErr != nil || !info.Mode().IsRegular() || info.Size() > playgroundVideoMaxBytes {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	var header [512]byte
+	n, readErr := io.ReadFull(file, header[:])
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	_, contentType := playgroundVideoDetectContentType(filepath.Ext(path), header[:n])
+	if contentType == "" {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusNotFound, "video not found")
+	}
+	if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+		util.SilentClose(file)
+		return nil, "", util.HttpErr(http.StatusInternalServerError, "could not read video")
+	}
+	return file, contentType, nil
+}
+
 func playgroundImagesDirectory(root string, thread playgroundChatThread) string {
-	return filepath.Join(filepath.Dir(playgroundThreadPath(root, thread)), thread.Id)
+	return filepath.Join(filepath.Dir(playgroundThreadPath(root, thread.CreatedAt, thread.Id)), thread.Id)
 }
 
 func playgroundImageThreadValid(id string) bool {
@@ -190,43 +347,40 @@ func (app *InferencePlaygroundApp) playgroundStoreImage(ctx context.Context, thr
 	if ctrl.ResourceIsLocked(drive.Resource, drive.Specification.Product) {
 		return part, util.PaymentError()
 	}
+	root := playgroundChatsRoot(basePath)
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	if ctx.Err() != nil {
+		app.mu.Unlock()
 		return part, util.HttpErr(http.StatusRequestTimeout, "image operation cancelled")
 	}
-	for _, thread := range app.Threads {
-		if thread.Id != threadId {
-			continue
-		}
-		root := playgroundChatsRoot(basePath)
-		path := filepath.Join(playgroundImagesDirectory(root, thread), "image-"+util.SecureToken()+ext)
-		if err := filesystem.WriteFileAtomic(path, data, 0660); err != nil {
-			return part, err
-		}
-		part.ImagePath, _ = filepath.Rel(root, path)
-		part.Url = ""
-		if part.ImageId == "" {
-			part.ImageId = strings.TrimSuffix(filepath.Base(path), ext)
-		}
-		if part.FileName == "" {
-			part.FileName = filepath.Base(path)
-		}
-		return part, nil
+	thread, found := app.threadByIdLocked(threadId)
+	if !found {
+		app.mu.Unlock()
+		return part, util.HttpErr(http.StatusNotFound, "thread no longer exists")
 	}
-	return part, util.HttpErr(http.StatusNotFound, "thread no longer exists")
+	path := filepath.Join(playgroundImagesDirectory(root, *thread), "image-"+util.SecureToken()+ext)
+	app.mu.Unlock()
+	if err := filesystem.WriteFileAtomic(path, data, 0660); err != nil {
+		return part, err
+	}
+	part.ImagePath, _ = filepath.Rel(root, path)
+	part.Url = ""
+	if part.ImageId == "" {
+		part.ImageId = strings.TrimSuffix(filepath.Base(path), ext)
+	}
+	if part.FileName == "" {
+		part.FileName = filepath.Base(path)
+	}
+	return part, nil
 }
 
 func (app *InferencePlaygroundApp) playgroundPrepareImages(ctx context.Context, threadId string) *util.HttpError {
 	app.mu.Lock()
 	var messages []playgroundChatMessage
-	for _, thread := range app.Threads {
-		if thread.Id == threadId {
-			messages = slices.Clone(thread.Messages)
-			for i := range messages {
-				messages[i].Parts = slices.Clone(messages[i].Parts)
-			}
-			break
+	if thread, ok := app.threadByIdLocked(threadId); ok {
+		messages = slices.Clone(thread.Messages)
+		for i := range messages {
+			messages[i].Parts = slices.Clone(messages[i].Parts)
 		}
 	}
 	app.mu.Unlock()
@@ -297,23 +451,16 @@ func (app *InferencePlaygroundApp) playgroundUpdateImagePart(threadId string, me
 		thread.Messages[messageIndex].Parts = slices.Clone(thread.Messages[messageIndex].Parts)
 		thread.Messages[messageIndex].Parts[partIndex] = part
 		thread.Dirty = true
-		if app.CurrentThreadId == threadId {
-			app.Chat.Messages = slices.Clone(thread.Messages)
-			app.prepareChatMessagesForUi()
-		}
+		app.hubBroadcastMessagePartLocked(threadId, messageIndex, partIndex, true, part)
 	}
 }
 
-func (app *InferencePlaygroundApp) playgroundImageRequestMessages(original []InferenceChatMessage,
-	history []playgroundChatMessage, vision bool, inlineImages bool, nativeAudio bool) []InferenceChatMessage {
+func (app *InferencePlaygroundApp) playgroundImageRequestMessages(history []playgroundChatMessage, vision bool, inlineImages bool, nativeAudio bool) ([]InferenceChatMessage, int) {
 	messages := []InferenceChatMessage{}
-	for _, message := range original {
-		if message.Role == "system" {
-			messages = append(messages, message)
-		}
-	}
+	lastMessageStart := 0
 	inlineBudget := int64(playgroundInlineImageBudget)
 	for _, message := range history {
+		lastMessageStart = len(messages)
 		images := []playgroundChatMessagePart{}
 		for _, part := range message.Parts {
 			if part.Kind == "image" {
@@ -374,7 +521,7 @@ func (app *InferencePlaygroundApp) playgroundImageRequestMessages(original []Inf
 		}
 		messages = append(messages, InferenceChatMessage{Role: message.Role, Content: content})
 	}
-	return messages
+	return messages, lastMessageStart
 }
 
 func (app *InferencePlaygroundApp) playgroundImageVisionURL(part playgroundChatMessagePart, inline bool,
@@ -667,19 +814,15 @@ func (app *InferencePlaygroundApp) playgroundRunDirectImage(ctx context.Context,
 }
 
 func (app *InferencePlaygroundApp) playgroundFinishTurn(turn *playgroundTurn, text string) {
-	app.mu.Lock()
-	app.updateThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", "", false, turn.ChatModel,
-		turn.StartedAt, turn.StartedAt, time.Now().UnixMilli(), 0)
+	finishedAt := time.Now().UnixMilli()
+	app.finishThreadAssistant(turn.ThreadId, turn.AssistantIndex, text, "", turn.ChatModel, turn.StartedAt, turn.StartedAt, finishedAt, 0, 0, nil)
 	app.unregisterChatCancel(turn.ThreadId)
 	app.setThreadLoading(turn.ThreadId, false)
-	if app.Chat.StreamingThreadId == turn.ThreadId {
-		app.Chat.StreamingThreadId = ""
-		app.Chat.StreamingMessages = nil
-	}
-	session := app.session
-	model := ucx.AppSnapshot(app)
+	app.mu.Lock()
+	app.hubBroadcastThreadSummaryLocked(turn.ThreadId)
+	app.flushThreadImmediateLocked(turn.ThreadId)
+	app.hubScheduleIdleLocked()
 	app.mu.Unlock()
-	ucx.AppUpdateModelLocked(session, model)
 }
 
 func playgroundImageToolDefinitions(generation bool, editing bool) []InferenceChatTool {
