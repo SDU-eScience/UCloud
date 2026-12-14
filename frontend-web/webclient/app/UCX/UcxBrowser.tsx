@@ -8,7 +8,7 @@ import {Table, TableCell, TableHeader, TableHeaderCell, TableRow as UiTableRow} 
 import {ShortcutClass} from "@/ui-components/ResourceBrowserStyle";
 import {VirtualizedTree} from "@/ui-components/VirtualizedTree";
 import {injectStyle} from "@/Unstyled";
-import {copyToClipboard, isLikelyMac} from "@/UtilityFunctions";
+import {copyToClipboard, idleFocusClaimed, isLikelyMac} from "@/UtilityFunctions";
 import {TableColumn, TableColumnSortType, TableRow, TableRowAction, TableUpdate} from "@/UCX/protocol";
 import {UcxSpinner} from "@/UCX/UcxSpinner";
 import {openUcxUrl} from "@/UCX/ExternalLinks";
@@ -490,6 +490,7 @@ export const UcxBrowserLayout: React.FunctionComponent<UcxBrowserLayoutProps> = 
             && active.getAttribute("data-ucx-pane") != null
             && rootRef.current?.contains(active);
         if (active !== document.body && !focusOnPane) return;
+        if (active === document.body && idleFocusClaimed()) return;
 
         focusPane("content");
     }, [autoFocusOnPageChange, focusPane, props.children]);

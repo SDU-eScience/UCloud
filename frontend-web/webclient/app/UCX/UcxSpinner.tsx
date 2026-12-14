@@ -17,7 +17,7 @@ export function UcxSpinner({size = 32, margin, color}: {size?: number; margin?: 
     }, []);
 
     const lightMode = useIsLightThemeStored();
-    const spinnerColor = color ?? (lightMode ? "var(--primaryMain)" : "var(--foreground)");
+    const spinnerColor = color ?? (lightMode ? "var(--primaryMain)" : "var(--textPrimary)");
 
     return <span
         data-tag="loading-spinner"

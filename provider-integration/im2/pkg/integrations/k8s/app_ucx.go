@@ -18,7 +18,6 @@ import (
 	ctrl "ucloud.dk/pkg/controller"
 	"ucloud.dk/pkg/integrations/k8s/containers"
 	"ucloud.dk/pkg/integrations/k8s/filesystem"
-	"ucloud.dk/pkg/integrations/k8s/inference"
 	job_introspection "ucloud.dk/pkg/integrations/k8s/job-introspection"
 	"ucloud.dk/pkg/integrations/k8s/kubevirt"
 	"ucloud.dk/pkg/integrations/k8s/shared"
@@ -150,9 +149,6 @@ func initAppUcx() ctrl.UcxApplicationService {
 		OnConnectJob:            ucxOnConnectJob,
 		OnStackDeleted:          stackStateDelete,
 		OnStackSpawnDeclaredJob: stackSpawnDeclaredJob,
-		InferencePlaygroundFactory: func(owner orcapi.ResourceOwner, sessionId string) ucx.Application {
-			return inference.InferencePlayground(owner, sessionId)
-		},
 	}
 }
 

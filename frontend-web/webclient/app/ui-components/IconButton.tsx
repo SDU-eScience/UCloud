@@ -20,6 +20,10 @@ const style = injectStyle("vm-icon-button", k => `
         transition: background-color 120ms ease, opacity 120ms ease;
         --icon-button-hover: var(--rowActive);
     }
+    
+    html.dark ${k} {
+        --icon-button-hover: var(--gray-80);
+    }
 
     ${k}:hover {
         background: var(--icon-button-hover);

@@ -7,18 +7,16 @@ import (
 	fnd "ucloud.dk/shared/pkg/foundation"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/rpc"
-	"ucloud.dk/shared/pkg/ucx"
 	"ucloud.dk/shared/pkg/util"
 )
 
 var UcxApplications UcxApplicationService
 
 type UcxApplicationService struct {
-	OnConnect                  func(conn *ws.Conn)
-	OnConnectJob               func(conn *ws.Conn)
-	InferencePlaygroundFactory func(owner orcapi.ResourceOwner, sessionId string) ucx.Application
-	OnStackDeleted             func(request orcapi.StacksProviderDeleteRequest) *util.HttpError
-	OnStackSpawnDeclaredJob    func(request orcapi.StacksProviderSpawnDeclaredJobRequest) (fnd.FindByStringId, *util.HttpError)
+	OnConnect               func(conn *ws.Conn)
+	OnConnectJob            func(conn *ws.Conn)
+	OnStackDeleted          func(request orcapi.StacksProviderDeleteRequest) *util.HttpError
+	OnStackSpawnDeclaredJob func(request orcapi.StacksProviderSpawnDeclaredJobRequest) (fnd.FindByStringId, *util.HttpError)
 }
 
 func initUcxApplications() {

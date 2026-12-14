@@ -20,7 +20,9 @@ import DetailedNews from "@/NewsPost/DetailedNews";
 import ProviderRouter from "@/Admin/Providers/Router";
 import SharesAcceptLink from "@/Files/SharesAcceptLink";
 import JobShell from "@/Applications/Jobs/Shell";
+import TerminalWorkspace from "@/Terminal/Workspace";
 import JobVnc from "@/Applications/Jobs/Vnc";
+import JobWebAuth from "@/Applications/Jobs/WebAuth";
 import LoginPage from "@/Login/Login";
 import Registration from "@/Login/Registration";
 import VerifyEmail from "@/Login/VerifyEmail";
@@ -111,6 +113,14 @@ import CliDownloads from "@/CLI/Downloads";
 const NotFound = (): React.ReactNode => (<MainContainer main={<div><h1>Not found.</h1></div>} />);
 const JobsOnlyRouter = (): React.ReactNode => <JobsRouter />;
 
+const TerminalWorkspacePage = (): React.ReactNode => {
+    const {ready} = useBackendFeatures();
+    if (!ready) return null;
+    return hasFeature(Feature.TERMINAL_V2)
+        ? <TerminalWorkspace />
+        : <Navigate to={AppRoutes.dashboard.dashboardA()} replace />;
+};
+
 const Core = (): React.ReactNode => {
     useBackendFeatures();
     return (
@@ -168,8 +178,14 @@ const Core = (): React.ReactNode => {
 
                     <Route path={AppRoutes.apps.shell(":jobId", ":rank")}
                            element={React.createElement(requireAuth(JobShell))} />
+                    <Route path={AppRoutes.compute.terminals()}
+                           element={React.createElement(requireAuth(TerminalWorkspacePage))} />
+                    <Route path={AppRoutes.compute.terminalSession(":sessionId")}
+                           element={React.createElement(requireAuth(TerminalWorkspacePage))} />
                     <Route path={AppRoutes.apps.vnc(":jobId", ":rank")}
                            element={React.createElement(requireAuth(JobVnc))} />
+                    <Route path={AppRoutes.apps.webAuth()}
+                           element={React.createElement(requireAuth(JobWebAuth))} />
 
                     <Route path={"/public-links/*"} element={React.createElement(requireAuth(PublicLinksRouter))} />
                     <Route path="/licenses/*" element={React.createElement(requireAuth(LicenseRouter))} />

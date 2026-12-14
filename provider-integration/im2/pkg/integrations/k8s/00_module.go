@@ -109,6 +109,7 @@ func Init(config *cfg.ServicesConfigurationKubernetes) {
 	stackControlInitServer()
 	stackStateControlInitServer()
 	syncthing_metrics.InitCollector()
+	inference.InferenceInitScriptTestBuild = initScriptImagesTestBuild
 	inference.Init()
 	if config.Registry.Enabled {
 		registry.Init()

@@ -3,16 +3,22 @@ package vm_agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/creack/pty"
 	ws "github.com/gorilla/websocket"
 	"ucloud.dk/pkg/external/user"
+	introspection "ucloud.dk/pkg/integrations/k8s/job-introspection"
 	"ucloud.dk/shared/pkg/log"
+	orc "ucloud.dk/shared/pkg/orchestrators"
 	"ucloud.dk/shared/pkg/util"
 )
+
+var vmaPtyServer = introspection.PtyHostNewServer("/work")
 
 type vmaTtySession struct {
 	Conn  *ws.Conn
@@ -63,6 +69,15 @@ func handleTtySession(s *vmaTtySession, terminate <-chan struct{}) {
 	}
 	_ = s.Conn.SetReadDeadline(time.Time{})
 
+	firstType, firstMsg, firstErr := s.Conn.ReadMessage()
+	if firstErr != nil {
+		return
+	}
+	if firstType == ws.BinaryMessage {
+		vmaHandlePersistentMux(s, firstMsg, terminate)
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -75,7 +90,8 @@ func handleTtySession(s *vmaTtySession, terminate <-chan struct{}) {
 	}()
 
 	ptyOutput := make(chan []byte, 32)
-	socketMessages := make(chan []byte, 1)
+	socketMessages := make(chan []byte, 2)
+	socketMessages <- firstMsg
 	go func() {
 		defer close(socketMessages)
 
@@ -243,4 +259,44 @@ func handleTtySession(s *vmaTtySession, terminate <-chan struct{}) {
 			// Do nothing (for now)
 		}
 	}
+}
+
+func vmaHandlePersistentMux(s *vmaTtySession, firstRaw []byte, terminate <-chan struct{}) {
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		select {
+		case <-terminate:
+			_ = s.Conn.Close()
+		case <-done:
+		}
+	}()
+
+	var writeMu sync.Mutex
+	writeFrame := func(frame orc.TerminalFrame) error {
+		encoded := orc.TerminalEncodeFrame(frame.Kind, frame.ChannelId, frame.Payload)
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return s.Conn.WriteMessage(ws.BinaryMessage, encoded)
+	}
+
+	pendingFirst := firstRaw
+	readFrame := func() (orc.TerminalFrame, error) {
+		if pendingFirst != nil {
+			raw := pendingFirst
+			pendingFirst = nil
+			return orc.TerminalDecodeFrame(raw)
+		}
+		msgType, raw, err := s.Conn.ReadMessage()
+		if err != nil {
+			return orc.TerminalFrame{}, err
+		}
+		if msgType != ws.BinaryMessage {
+			return orc.TerminalFrame{}, errors.New("unexpected non-binary mux message")
+		}
+		return orc.TerminalDecodeFrame(raw)
+	}
+
+	introspection.PtyHostServeMuxStream(vmaPtyServer, readFrame, writeFrame)
 }

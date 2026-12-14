@@ -183,12 +183,6 @@ function clamp(value: number, min: number, max: number): number {
     return Math.max(min, Math.min(max, value));
 }
 
-const MarkdownDocumentComponents = {
-    a: (p) => <ExternalLink href={p.href}>{p.children}</ExternalLink>,
-    pre: (p) => <Box my={16}><CodeSnippet children={p.children} maxHeight=""/></Box>,
-    table: p => <MarkdownTable>{p.children}</MarkdownTable>,
-};
-
 const MarkdownDocumentAllowedElements = [
     "h1",
     "h2",
@@ -216,6 +210,7 @@ const MarkdownDocumentAllowedElements = [
     "tr",
     "hr",
     "blockquote",
+    "img",
 
     // katex + mathml
     'span',
@@ -227,10 +222,27 @@ const MarkdownDocumentAllowedElements = [
 const MarkdownDocumentPlugins = [remarkGfm, remarkMath];
 const MarkdownDocumentRehypePlugins = [rehypeKatex];
 
-export function MarkdownDocument({text}: { text: string }): React.ReactNode {
+export type MarkdownImageRenderer = (src: string, alt: string) => React.ReactNode;
+
+const MarkdownDocumentImageContext = React.createContext<MarkdownImageRenderer | null>(null);
+
+function MarkdownDocumentImg(p: React.ImgHTMLAttributes<HTMLImageElement>): React.ReactNode {
+    const renderImage = React.useContext(MarkdownDocumentImageContext);
+    if (!renderImage) return null;
+    return renderImage(p.src ?? "", p.alt ?? "");
+}
+
+const MarkdownDocumentComponents = {
+    a: (p) => <ExternalLink href={p.href}>{p.children}</ExternalLink>,
+    pre: (p) => <Box my={16}><CodeSnippet children={p.children} maxHeight=""/></Box>,
+    table: p => <MarkdownTable>{p.children}</MarkdownTable>,
+    img: MarkdownDocumentImg,
+};
+
+export function MarkdownDocument({text, image}: {text: string; image?: MarkdownImageRenderer}): React.ReactNode {
     if (text.trim() === "") return null;
     const normalizedText = normalizeMath(text);
-    return (
+    const content = (
         <DocumentTypography>
             <ReactMarkdown
                 components={MarkdownDocumentComponents}
@@ -240,6 +252,12 @@ export function MarkdownDocument({text}: { text: string }): React.ReactNode {
                 rehypePlugins={MarkdownDocumentRehypePlugins}
             />
         </DocumentTypography>
+    );
+    if (!image) return content;
+    return (
+        <MarkdownDocumentImageContext.Provider value={image}>
+            {content}
+        </MarkdownDocumentImageContext.Provider>
     );
 }
 

@@ -2,7 +2,7 @@ import * as React from "react";
 import {useLayoutEffect, useRef} from "react";
 import {StreamProcessor} from "@/Applications/Jobs/JobViz";
 import {WidgetLabel, WidgetProgressBar, WidgetType} from "@/Applications/Jobs/JobViz";
-import {appendToXterm, useXTerm, xtermThemes} from "@/Applications/Jobs/XTermLib";
+import {useTerminalEngine} from "@/Terminal/Engine";
 import {injectStyle} from "@/Unstyled";
 
 export interface JobsFollowResponse {
@@ -103,7 +103,12 @@ export const InitTerminal: React.FunctionComponent<{
     state: JobInitState;
     height?: number;
 }> = ({state, height}) => {
-    const {termRef, terminal} = useXTerm({autofit: true, readOnly: true});
+    const {termRef, handle: terminal} = useTerminalEngine({
+        autofit: true,
+        readOnly: true,
+        theme: "surface",
+        preventFocusScroll: true,
+    });
     const logLengthRef = useRef(0);
     const lastStateRef = useRef<JobInitState | null>(null);
     const lastGenerationRef = useRef(0);
@@ -126,7 +131,7 @@ export const InitTerminal: React.FunctionComponent<{
         if (pending.length === 0) return;
         logLengthRef.current = state.log.length;
         for (const chunk of pending) {
-            appendToXterm(terminal, chunk);
+            terminal.appendText(chunk);
         }
     });
 
@@ -139,16 +144,12 @@ export const InitTermWrapper = injectStyle("init-term-wrapper", k => `
     ${k} {
         flex: 1;
         height: 420px;
-        background: ${xtermThemes.light.background};
+        background: var(--backgroundCard);
         border: 1px solid var(--borderColor);
         border-radius: 8px;
         padding: 12px 16px;
         min-width: 0;
         box-sizing: border-box;
-    }
-
-    html.dark ${k} {
-        background: ${xtermThemes.dark.background};
     }
 
     ${k} .term {

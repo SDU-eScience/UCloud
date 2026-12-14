@@ -296,7 +296,7 @@ export function RichSelect<T, K extends keyof T>(props: {
         focusable={props.focusable !== false}
         autoFocus={props.autoFocus}
     >
-        <div style={{height: height + "px", width: dropdownSize}}>
+        <div style={{height: height + "px", width: "100%"}}>
             {!showSearchField ? null : (
                 <Flex>
                     <Input
@@ -326,7 +326,7 @@ export function RichSelect<T, K extends keyof T>(props: {
                 </Flex>
             )}
 
-            <div className={ResultWrapperClass} style={{maxHeight: (height - searchFieldHeight) + "px", height: height + "px"}}>
+            <div className={ResultWrapperClass} style={{maxHeight: (height - searchFieldHeight) + "px"}}>
                 {limitedElements.map((it, index) => {
                     const group = props.groupBy?.(it);
                     const previousGroup = index === 0 ? undefined : props.groupBy?.(limitedElements[index - 1]);

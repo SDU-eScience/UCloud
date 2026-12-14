@@ -970,31 +970,17 @@ func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank i
 	}
 
 	if target.Present {
-		updates := job.Updates
-		length := len(updates)
-		for i := 0; i < length; i++ {
-			update := &job.Updates[i]
-			if strings.HasPrefix(update.Status.Value, "Target: ") {
-				asJson := strings.TrimPrefix(update.Status.Value, "Target: ")
-				var dynTarget orc.DynamicTarget
-				err := json.Unmarshal([]byte(asJson), &dynTarget)
-				if err != nil {
-					continue
-				}
-
-				if dynTarget.Target == target.Value && dynTarget.Rank == rank {
-					dynFlags := flags
-					if dynTarget.Type == orc.InteractiveSessionTypeVnc {
-						dynFlags = controller.RegisteredIngressFlagsVnc
-					}
-
-					return toResult(config.HostInfo{
-						Address: nodes[rank],
-						Port:    dynTarget.Port,
-						Scheme:  "http",
-					}, dynFlags), nil
-				}
+		if dynTarget, found := controller.JobFindDynamicTarget(job, rank, target.Value); found {
+			dynFlags := flags
+			if dynTarget.Type == orc.InteractiveSessionTypeVnc {
+				dynFlags = controller.RegisteredIngressFlagsVnc
 			}
+
+			return toResult(config.HostInfo{
+				Address: nodes[rank],
+				Port:    dynTarget.Port,
+				Scheme:  "http",
+			}, dynFlags), nil
 		}
 
 		return controller.ConfiguredWebSessionResult{}, util.ServerHttpError("unknown target supplied: %v", target.Value)

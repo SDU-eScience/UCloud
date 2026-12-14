@@ -236,3 +236,32 @@ export function SubmitShortcut(props: {
         {createKeyboardShortcut(props.shortcut ?? "Enter", props.modifiers ?? ["ctrl", "alt"], props.compact)}
     </span>;
 }
+
+export function nextListNavigationIndex(
+    ev: {key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean},
+    count: number,
+    currentIndex: number,
+    paged = true,
+): number | null {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return null;
+    switch (ev.key) {
+        case "ArrowDown":
+        case "j":
+            return Math.min(count - 1, currentIndex + 1);
+        case "ArrowUp":
+        case "k":
+            return Math.max(0, currentIndex - 1);
+        case "Home":
+        case "g":
+            return 0;
+        case "End":
+        case "G":
+            return count - 1;
+        case "PageDown":
+            return paged ? Math.min(count - 1, currentIndex + 8) : null;
+        case "PageUp":
+            return paged ? Math.max(0, currentIndex - 8) : null;
+        default:
+            return null;
+    }
+}

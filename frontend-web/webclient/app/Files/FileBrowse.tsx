@@ -1457,8 +1457,12 @@ function FileBrowse({opts, headerControls}: {
                             })
                         )).then(collection => {
                             if (!didUnmount.current && !opts?.embedded && !opts?.isModal && browser.currentPath === newPath) {
+                                const ctxParts = pathComponents(newPath);
+                                const ctxDriveTitle = collection.specification.title || ctxParts[0] || "";
+                                const ctxDisplayPath = ctxParts.length > 1 ? `${ctxDriveTitle}/${ctxParts.slice(1).join("/")}` : ctxDriveTitle;
                                 dispatch(terminalSetPageContext({
                                     folder: newPath,
+                                    displayPath: ctxDisplayPath,
                                     providerId: collection.specification.product.provider,
                                 }));
                             }

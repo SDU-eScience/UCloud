@@ -23,7 +23,7 @@ class InferenceThreadStore {
 
     async refresh(): Promise<void> {
         if (this.liveSessionCount > 0) return;
-        const response = await callAPI(listPlaygroundThreads({providerId: null}));
+        const response = await callAPI(listPlaygroundThreads({providerId: null, itemsPerPage: 10}));
         if (this.liveSessionCount === 0) this.update(response.threads);
     }
 

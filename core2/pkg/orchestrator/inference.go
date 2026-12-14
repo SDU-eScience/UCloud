@@ -49,7 +49,12 @@ func initInference() {
 		}
 
 		return InvokeProvider(selection.ProviderId, orcapi.InferenceListPlaygroundThreadsProvider,
-			orcapi.InferenceListPlaygroundThreadsProviderRequest{Owner: inferenceActorToOwner(info.Actor)},
+			orcapi.InferenceListPlaygroundThreadsProviderRequest{
+				Owner:        inferenceActorToOwner(info.Actor),
+				WorkbenchId:  request.WorkbenchId,
+				ItemsPerPage: request.ItemsPerPage,
+				Next:         request.Next,
+			},
 			ProviderCallOpts{Username: util.OptValue(info.Actor.Username)},
 		)
 	})

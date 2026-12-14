@@ -67,3 +67,60 @@ var UcxPublish = rpc.Call[UcxPublishRequest, UcxPublishResponse]{
 	Roles:       rpc.RolesPublic,
 	Operation:   "ucxPublish",
 }
+
+type JobInterfaceInfo struct {
+	Name        string `json:"name"`
+	Port        int    `json:"port"`
+	TLS         bool   `json:"tls,omitempty"`
+	Hostname    string `json:"hostname"`
+	Reachable   bool   `json:"reachable,omitempty"`
+	ProbeStatus string `json:"probeStatus,omitempty"`
+}
+
+type InterfaceExposeRequest struct {
+	Token string `json:"token"`
+	Name  string `json:"name"`
+	Port  int    `json:"port"`
+	TLS   bool   `json:"tls,omitempty"`
+}
+
+type InterfaceExposeResponse struct {
+	JobId     string           `json:"jobId"`
+	Interface JobInterfaceInfo `json:"interface"`
+	Warning   string           `json:"warning,omitempty"`
+}
+
+var InterfaceExpose = rpc.Call[InterfaceExposeRequest, InterfaceExposeResponse]{
+	BaseContext: baseContext,
+	Convention:  rpc.ConventionUpdate,
+	Roles:       rpc.RolesPublic,
+	Operation:   "interfaceExpose",
+}
+
+type InterfaceListResponse struct {
+	JobId      string             `json:"jobId"`
+	Interfaces []JobInterfaceInfo `json:"interfaces"`
+}
+
+var InterfaceList = rpc.Call[IntrospectAuthRequest, InterfaceListResponse]{
+	BaseContext: baseContext,
+	Convention:  rpc.ConventionUpdate,
+	Roles:       rpc.RolesPublic,
+	Operation:   "interfaceList",
+}
+
+type InterfaceRemoveRequest struct {
+	Token string `json:"token"`
+	Name  string `json:"name"`
+}
+
+type InterfaceRemoveResponse struct {
+	Removed bool `json:"removed"`
+}
+
+var InterfaceRemove = rpc.Call[InterfaceRemoveRequest, InterfaceRemoveResponse]{
+	BaseContext: baseContext,
+	Convention:  rpc.ConventionUpdate,
+	Roles:       rpc.RolesPublic,
+	Operation:   "interfaceRemove",
+}

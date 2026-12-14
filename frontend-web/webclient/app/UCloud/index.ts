@@ -2579,6 +2579,7 @@ export interface File {
      *
      */
     readOnly: boolean,
+    mountPath?: string,
     type: ("file"),
 }
 /**

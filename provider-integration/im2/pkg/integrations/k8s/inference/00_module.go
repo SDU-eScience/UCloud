@@ -158,6 +158,9 @@ func Init() {
 	inferenceModelCatalogLoad()
 	controller.InferencePlaygroundImageRead = playgroundImageRead
 	controller.InferencePlaygroundFileRead = playgroundFileRead
+	controller.InferencePlaygroundVideoOpen = playgroundVideoOpen
+	controller.InferencePlaygroundWsHandler = playgroundHandleWebSocket
+	controller.JobOnDynamicInterfaceChanged(playgroundHubBroadcastJobWorkspaceStatus)
 
 	inferenceGlobals.MockImageGeneration = util.DevelopmentModeEnabled() && runtime.GOARCH == "arm64"
 	if inferenceGlobals.MockImageGeneration {
@@ -284,8 +287,17 @@ func Init() {
 	})
 
 	orcapi.InferenceListPlaygroundThreadsProvider.Handler(func(info rpc.RequestInfo, request orcapi.InferenceListPlaygroundThreadsProviderRequest) (orcapi.InferenceListPlaygroundThreadsResponse, *util.HttpError) {
+		threads, next, total := InferencePlaygroundThreadSummaries(
+			request.Owner.CreatedBy,
+			request.Owner.Project,
+			request.WorkbenchId,
+			request.ItemsPerPage,
+			request.Next.GetOrDefault(""),
+		)
 		return orcapi.InferenceListPlaygroundThreadsResponse{
-			Threads: InferencePlaygroundThreadSummaries(request.Owner.CreatedBy, request.Owner.Project),
+			Threads:      threads,
+			Next:         next,
+			ItemsInTotal: total,
 		}, nil
 	})
 

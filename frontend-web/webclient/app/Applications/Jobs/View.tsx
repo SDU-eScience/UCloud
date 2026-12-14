@@ -39,7 +39,7 @@ import {addStandardDialog, LogOutput} from "@/UtilityComponents";
 import TabbedCard, {TabbedCardTab} from "@/ui-components/TabbedCard";
 import {useScrollToBottom} from "@/ui-components/ScrollToBottom";
 import {ExternalStoreBase} from "@/Utilities/ReduxUtilities";
-import {appendToXterm, useXTerm} from "./XTermLib";
+import {useTerminalEngine} from "@/Terminal/Engine";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
 import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
@@ -201,6 +201,12 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
         return findTargetRequests(job, status?.state ?? job.status.state);
     }, [id, job?.id, jobUpdates.length, status?.state]);
 
+    const targetRequestsKey = useMemo(() => {
+        const reqs = targetRequests.requestsToMake.map(r => `${r.sessionType}:${r.rank}:${r.target ?? ""}`).join("|");
+        const fixed = targetRequests.fixedTargets.map(f => `${f.type}:${f.rank}:${f.target ?? ""}:${f.link ?? ""}`).join("|");
+        return `${reqs}#${fixed}`;
+    }, [targetRequests]);
+
     useEffect(() => {
         let cancelled = false;
         (async () => {
@@ -212,7 +218,7 @@ function JobView(props: {id: string; embedded?: boolean;}): React.ReactNode {
         return () => {
             cancelled = true;
         };
-    }, [id, job?.id, targetRequests.requestsToMake.length, targetRequests.fixedTargets.length]);
+    }, [id, job?.id, targetRequestsKey]);
 
     useEffect(() => {
         if (useFakeState) {
@@ -544,6 +550,30 @@ interface InterfaceTarget {
     port?: number,
     link?: string,
     defaultName?: string | null,
+    tls?: boolean,
+    removed?: boolean,
+}
+
+function normalizeDynamicTargetKey(rank: number, target?: string): string {
+    const lower = (target ?? "").toLowerCase().trim();
+    let safe = "";
+    let lastWasHyphen = false;
+    for (const ch of lower) {
+        if (ch.charCodeAt(0) > 127) continue;
+        if (/\s/.test(ch)) {
+            if (!lastWasHyphen) {
+                safe += "-";
+                lastWasHyphen = true;
+            }
+        } else if (/[a-z0-9-]/.test(ch)) {
+            safe += ch;
+            lastWasHyphen = false;
+        }
+    }
+    if (lastWasHyphen && safe.endsWith("-")) {
+        safe = safe.slice(0, -1);
+    }
+    return `${rank}/${safe}`;
 }
 
 interface TerminalTarget {
@@ -571,7 +601,8 @@ function findTargetRequests(job: Job, state: JobState): TargetRequests {
     const canShowVnc = (appType === "VNC" || isVirtualMachine) && isSupported(backendType, support, "vnc");
     const canShowWeb = (appType === "WEB") && isSupported(backendType, support, "web");
 
-    // Parse targets from job updates
+    const dynamicTargetsByKey = new Map<string, InterfaceTarget>();
+
     for (let i = 0; i < job.updates.length; i++) {
         const status = job.updates[i].status;
         if (!status) continue;
@@ -579,30 +610,43 @@ function findTargetRequests(job: Job, state: JobState): TargetRequests {
         const messages = status.split("\n");
         for (const message of messages) {
             if (message.startsWith("Target: ")) {
-                const parsedTarget = JSON.parse(message.substring("Target: ".length)) as InterfaceTarget;
-                if (parsedTarget.defaultName != null) {
-                    defaultName = parsedTarget.defaultName;
+                try {
+                    const parsedTarget = JSON.parse(message.substring("Target: ".length)) as InterfaceTarget;
+                    if (parsedTarget.defaultName != null) {
+                        defaultName = parsedTarget.defaultName;
+                        continue;
+                    }
+                    const key = normalizeDynamicTargetKey(parsedTarget.rank, parsedTarget.target);
+                    if (parsedTarget.removed || (parsedTarget.port != null && parsedTarget.port <= 0)) {
+                        dynamicTargetsByKey.delete(key);
+                    } else {
+                        dynamicTargetsByKey.set(key, parsedTarget);
+                    }
+                } catch {
                     continue;
                 }
-                const canShowVnc = (parsedTarget.type === "VNC" || isVirtualMachine) && isSupported(backendType, support, "vnc");
-                const canShowWeb = (parsedTarget.type === "WEB") && isSupported(backendType, support, "web");
-
-                if (canShowWeb && state === "RUNNING") {
-                    requestsToMake.push({
-                        sessionType: "WEB",
-                        id: job.id,
-                        rank: parsedTarget.rank,
-                        target: parsedTarget.target,
-                    });
-                } else if (canShowVnc && state === "RUNNING") {
-                    fixedTargets.push({
-                        target: parsedTarget.target,
-                        rank: parsedTarget.rank,
-                        type: "WEB",
-                        link: `/applications/vnc/${job.id}/${parsedTarget.rank}?hide-frame`
-                    });
-                }
             }
+        }
+    }
+
+    for (const parsedTarget of dynamicTargetsByKey.values()) {
+        const canShowDynVnc = (parsedTarget.type === "VNC" || isVirtualMachine) && isSupported(backendType, support, "vnc");
+        const canShowDynWeb = (parsedTarget.type === "WEB") && isSupported(backendType, support, "web");
+
+        if (canShowDynWeb && state === "RUNNING") {
+            requestsToMake.push({
+                sessionType: "WEB",
+                id: job.id,
+                rank: parsedTarget.rank,
+                target: parsedTarget.target,
+            });
+        } else if (canShowDynVnc && state === "RUNNING") {
+            fixedTargets.push({
+                target: parsedTarget.target,
+                rank: parsedTarget.rank,
+                type: "WEB",
+                link: `/applications/vnc/${job.id}/${parsedTarget.rank}?hide-frame`
+            });
         }
     }
 
@@ -920,6 +964,7 @@ const RunningJobRankWrapper = injectStyle("running-job-rank-wrapper", k => `
     ${k} .term {
         height: var(--termHeight);
         width: 100%;
+        background: var(--backgroundCard);
     }
 
     ${k} .buttons {
@@ -968,7 +1013,12 @@ const RunningJobRank: React.FunctionComponent<{
     rank: number,
     state: React.RefObject<JobUpdates>,
 }> = ({job, rank, state}) => {
-    const {termRef, terminal} = useXTerm({autofit: true});
+    const {termRef, handle: terminal} = useTerminalEngine({
+        autofit: true,
+        readOnly: true,
+        theme: "surface",
+        preventFocusScroll: true,
+    });
 
     useEffect(() => {
         const listener = () => {
@@ -978,8 +1028,8 @@ const RunningJobRank: React.FunctionComponent<{
             const newLogQueue: LogMessage[] = [];
             for (const l of s.logQueue) {
                 if (l.channel == null && l.rank === rank) {
-                    if (l.stderr != null) appendToXterm(terminal, l.stderr);
-                    if (l.stdout != null) appendToXterm(terminal, l.stdout);
+                    if (l.stderr != null) terminal.appendText(l.stderr);
+                    if (l.stdout != null) terminal.appendText(l.stdout);
                 } else {
                     newLogQueue.push(l);
                 }
@@ -989,7 +1039,7 @@ const RunningJobRank: React.FunctionComponent<{
         };
         state.current?.subscriptions?.push(listener);
         listener();
-    }, [job.id, rank]);
+    }, [job.id, rank, terminal]);
 
     const hasMultipleNodes = job.specification.replicas > 1;
 

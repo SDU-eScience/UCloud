@@ -1,5 +1,5 @@
 import * as React from "react";
-import {useXTerm} from "@/Applications/Jobs/XTermLib";
+import {TerminalEngineHandle, useTerminalEngine} from "@/Terminal/Engine";
 import {Client, WSFactory} from "@/Authentication/HttpClientInstance";
 import {useCallback, useEffect, useState} from "react";
 import {useCloudAPI} from "@/Authentication/DataHook";
@@ -12,10 +12,16 @@ import {default as JobsApi, InteractiveSession, isJobStateFinal, JobState} from 
 import {b64EncodeUnicode} from "@/Utilities/XHRUtils";
 import {BulkResponse} from "@/UCloud";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
-import {Terminal} from "@xterm/xterm";
 import {callAPI} from "@/Authentication/DataHook";
 import Icon from "@/ui-components/Icon";
 import {UcxSpinner} from "@/UCX/UcxView";
+import {Feature, hasFeature} from "@/Features";
+import {useBackendFeatures} from "@/Features/backend";
+import TerminalWorkspace from "@/Terminal/Workspace";
+import {TerminalSearchBar} from "@/Terminal/PaneView";
+import Button from "@/ui-components/Button";
+
+export type ShellConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected" | "exited";
 
 export const INTEGRATED_TERMINAL_RECONNECT_ATTEMPTS = 5;
 const JOB_RECONNECT_ATTEMPTS = 1;
@@ -25,6 +31,25 @@ export const Shell: React.FunctionComponent = () => {
     const params = useParams<{jobId: string, rank: string}>();
     const jobId = params.jobId!;
     const rank = params.rank!;
+    const {ready: featuresReady} = useBackendFeatures();
+    const terminalV2Enabled = hasFeature(Feature.TERMINAL_V2);
+
+    if (!featuresReady) {
+        return null;
+    }
+
+    if (terminalV2Enabled) {
+        const parsedRank = Number.parseInt(rank, 10);
+        return <TerminalWorkspace
+            initialJobId={jobId}
+            initialRank={Number.isFinite(parsedRank) ? parsedRank : 0}
+        />;
+    }
+
+    return <LegacyJobShell jobId={jobId} rank={rank} />;
+};
+
+const LegacyJobShell: React.FunctionComponent<{jobId: string; rank: string}> = ({jobId, rank}) => {
     const [sessionResp, openSession] = useCloudAPI<BulkResponse<InteractiveSession>>(
         {noop: true},
         bulkResponseOf()
@@ -56,8 +81,15 @@ export const Shell: React.FunctionComponent = () => {
 export const ShellWithSession: React.FunctionComponent<{
     sessionWithProvider: InteractiveSession | null;
     autofit?: boolean;
-    xtermRef?: React.RefObject<Terminal | null>;
-    focusedTerminalRef?: React.RefObject<Terminal | null>;
+    visible?: boolean;
+    chrome?: "legacy" | "pane";
+    frameTargetRef?: React.RefObject<HTMLElement | null>;
+    keyInterceptor?: (event: KeyboardEvent) => boolean;
+    searchOpen?: boolean;
+    onCloseSearch?: () => void;
+    onConnectionStateChange?: (state: ShellConnectionState) => void;
+    xtermRef?: React.RefObject<TerminalEngineHandle | null>;
+    focusedTerminalRef?: React.RefObject<TerminalEngineHandle | null>;
     reconnect: () => void | Promise<void>;
     connectionError?: string;
     maxReconnectAttempts?: number;
@@ -67,10 +99,37 @@ export const ShellWithSession: React.FunctionComponent<{
     initialCommand?: string;
     clearAfter?: boolean;
     suppressUntil?: string;
-}> = ({sessionWithProvider, connectionError, autofit, xtermRef, focusedTerminalRef, reconnect, maxReconnectAttempts = 0, jobId, onTitleChange, onRequestClose, initialCommand, clearAfter, suppressUntil}) => {
-    const {termRef, terminal, fitAddon} = useXTerm({autofit});
+}> = ({
+    sessionWithProvider,
+    connectionError,
+    autofit,
+    visible = true,
+    chrome = "legacy",
+    frameTargetRef,
+    keyInterceptor,
+    searchOpen = false,
+    onCloseSearch,
+    onConnectionStateChange,
+    xtermRef,
+    focusedTerminalRef,
+    reconnect,
+    maxReconnectAttempts = 0,
+    jobId,
+    onTitleChange,
+    onRequestClose,
+    initialCommand,
+    clearAfter,
+    suppressUntil,
+}) => {
+    const {termRef, handle: terminal} = useTerminalEngine({
+        autofit,
+        visible,
+        frameTargetRef,
+        keyInterceptor,
+    });
     const [closed, setClosed] = useState<boolean>(false);
     const [reconnecting, setReconnecting] = useState(false);
+    const [connected, setConnected] = useState(false);
     const [jobEndedMessage, setJobEndedMessage] = useState<string | null>(null);
     const [shellExitCode, setShellExitCode] = useState<number | null>(null);
     const [retryTick, setRetryTick] = useState(0);
@@ -186,18 +245,35 @@ export const ShellWithSession: React.FunctionComponent<{
 
     useEffect(() => {
         if (!onTitleChange) return;
-
-        const titleChange = terminal.onTitleChange(onTitleChange);
-        const iconTitleChange = terminal.parser.registerOscHandler(1, title => {
-            onTitleChange(title);
-            return true;
-        });
-
-        return () => {
-            titleChange.dispose();
-            iconTitleChange.dispose();
-        };
+        return terminal.onTitleChange(onTitleChange);
     }, [terminal, onTitleChange]);
+
+    useEffect(() => {
+        terminal.setVisible(visible);
+        if (visible && autofit !== false) {
+            window.requestAnimationFrame(() => terminal.fit());
+        }
+    }, [visible, autofit, terminal]);
+
+    useEffect(() => {
+        if (visible) terminal.focus();
+        else terminal.blur();
+    }, [visible, terminal]);
+
+    useEffect(() => {
+        if (!onConnectionStateChange) return;
+        if (shellExitCode !== null || jobEndedMessage !== null) {
+            onConnectionStateChange("exited");
+        } else if (reconnecting) {
+            onConnectionStateChange("reconnecting");
+        } else if (closed) {
+            onConnectionStateChange("disconnected");
+        } else if (connected) {
+            onConnectionStateChange("connected");
+        } else {
+            onConnectionStateChange("connecting");
+        }
+    }, [closed, connected, jobEndedMessage, onConnectionStateChange, reconnecting, shellExitCode]);
 
     useEffect(() => {
         if (sessionIdentifier === null || sessionWithProvider === null) return;
@@ -207,6 +283,7 @@ export const ShellWithSession: React.FunctionComponent<{
             reconnectTimerRef.current = null;
         }
         setClosed(false);
+        setConnected(false);
 
         let disposed = false;
         const outputMarker = initialCommand ? (suppressUntil ?? "") : "";
@@ -220,6 +297,7 @@ export const ShellWithSession: React.FunctionComponent<{
                 init: async conn => {
                     setClosed(false);
                     setReconnecting(false);
+                    setConnected(true);
                     reconnectAttemptRef.current = 0;
                     await conn.subscribe({
                         call: `jobs.compute.${sessionWithProvider.providerId}.shell.open`,
@@ -274,13 +352,14 @@ export const ShellWithSession: React.FunctionComponent<{
                     if (suppressOutput) {
                         terminal.write("\r\nThe connection closed before the shell startup command signaled readiness.\r\n");
                     }
+                    setConnected(false);
                     setClosed(true);
                 },
             });
 
-        const shellExitListener = terminal.parser.registerOscHandler(777, data => {
-            if (!initialCommand || !data.startsWith(SHELL_EXIT_OSC_PREFIX)) return false;
-            if (shellExitedRef.current) return true;
+        const unsubOsc777 = terminal.onOsc777(data => {
+            if (!initialCommand || !data.startsWith(SHELL_EXIT_OSC_PREFIX)) return;
+            if (shellExitedRef.current) return;
 
             const parsed = Number.parseInt(data.slice(SHELL_EXIT_OSC_PREFIX.length), 10);
             const exitCode = Number.isFinite(parsed) ? parsed : 1;
@@ -298,10 +377,9 @@ export const ShellWithSession: React.FunctionComponent<{
             if (exitCode === 0) {
                 onRequestCloseRef.current?.();
             }
-            return true;
         });
 
-        const dataListener = terminal.onData((data) => {
+        const unsubData = terminal.onData((data) => {
             wsConnection.call({
                 call: `jobs.compute.${sessionWithProvider.providerId}.shell.open`,
                 payload: {
@@ -311,7 +389,7 @@ export const ShellWithSession: React.FunctionComponent<{
             });
         });
 
-        const resizeListener = terminal.onResize((dims) => {
+        const unsubResize = terminal.onResize((dims) => {
             wsConnection.call({
                 call: `jobs.compute.${sessionWithProvider.providerId}.shell.open`,
                 payload: {
@@ -321,22 +399,46 @@ export const ShellWithSession: React.FunctionComponent<{
             });
         });
 
-        fitAddon.fit();
+        if (autofit !== false) {
+            terminal.fit();
+        }
 
         const windowResizeListener = (): void => {
-            fitAddon.fit();
+            if (autofit !== false) {
+                terminal.fit();
+            }
         };
         window.addEventListener("resize", windowResizeListener);
 
         return () => {
             disposed = true;
             wsConnection.close();
-            shellExitListener.dispose();
-            dataListener.dispose();
-            resizeListener.dispose();
+            unsubOsc777();
+            unsubData();
+            unsubResize();
             window.removeEventListener("resize", windowResizeListener);
         };
-    }, [sessionIdentifier, sessionWithProvider, terminal, initialCommand, clearAfter, suppressUntil]);
+    }, [sessionIdentifier, sessionWithProvider, terminal, autofit, initialCommand, clearAfter, suppressUntil]);
+
+    if (chrome === "pane") {
+        const showBanner = closed || reconnecting;
+        const canRetry = !reconnecting && !jobEndedMessage && shellExitCode === null;
+        const bannerKind = (jobEndedMessage !== null || shellExitCode !== null) ? "error" : "warning";
+        return <>
+            {showBanner ? <div className={`drawer-banner ${bannerKind}`} role={reconnecting ? "status" : "alert"}>
+                {reconnecting ? <UcxSpinner size={15} /> : <Icon name="heroExclamationTriangle" size={14} />}
+                <span>{reconnecting ? "Reconnecting..." : (shellExitMessage ?? reconnectMessage)}</span>
+                {canRetry ? <Button type="button" color="linkColor" textColor="fixedWhite" height="24px" onClick={retryNow}>
+                    Reconnect
+                </Button> : null}
+            </div> : null}
+
+            <div className="drawer-pane-body">
+                <TerminalSearchBar terminal={terminal} open={searchOpen} onClose={onCloseSearch ?? (() => undefined)} />
+                <div className="drawer-pane-terminal" ref={termRef} />
+            </div>
+        </>;
+    }
 
     return <TermAndShellWrapper addPadding>
         {closed || reconnecting ? (

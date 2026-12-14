@@ -1,8 +1,61 @@
-import {defineConfig, UserConfigExport} from "vite";
+import {defineConfig, Plugin, UserConfigExport} from "vite";
 import react from "@vitejs/plugin-react";
+//@ts-ignore
+import fs from "fs";
 //@ts-ignore
 import path from "path";
 import conf from "./site.config.json" with {type: "json"};
+
+const VIRTUAL_PROCESS_ICONS_ID = "virtual:terminal-process-icons";
+const RESOLVED_VIRTUAL_PROCESS_ICONS_ID = "\0" + VIRTUAL_PROCESS_ICONS_ID;
+
+function terminalProcessIconsPlugin(): Plugin {
+    const mapPath = path.resolve(import.meta.dirname, "./app/Terminal/processIcons.json");
+    const iconsDir = path.resolve(import.meta.dirname, "./node_modules/simple-icons/icons");
+
+    return {
+        name: "terminal-process-icons",
+        resolveId(id) {
+            if (id === VIRTUAL_PROCESS_ICONS_ID) {
+                return RESOLVED_VIRTUAL_PROCESS_ICONS_ID;
+            }
+            return null;
+        },
+        load(id) {
+            if (id !== RESOLVED_VIRTUAL_PROCESS_ICONS_ID) return null;
+            this.addWatchFile(mapPath);
+            const raw = JSON.parse(fs.readFileSync(mapPath, "utf8")) as {
+                slugs: string[];
+                aliases: Record<string, string[]>;
+            };
+            const uniqueSlugs = [...new Set([...raw.slugs, ...Object.keys(raw.aliases)])];
+            const paths: Record<string, string> = {};
+            for (const slug of uniqueSlugs) {
+                const svgPath = path.join(iconsDir, `${slug}.svg`);
+                if (!fs.existsSync(svgPath)) continue;
+                const svg = fs.readFileSync(svgPath, "utf8");
+                const match = svg.match(/<path\s+d="([^"]+)"/);
+                if (match) {
+                    paths[slug] = match[1];
+                }
+            }
+            return {
+                code: `export const processIconPaths = ${JSON.stringify(paths)};`,
+                map: {mappings: ""},
+            };
+        },
+        handleHotUpdate(ctx) {
+            if (ctx.file === mapPath) {
+                const mod = ctx.server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_PROCESS_ICONS_ID);
+                if (mod) {
+                    ctx.server.moduleGraph.invalidateModule(mod);
+                    return [mod];
+                }
+            }
+            return undefined;
+        },
+    };
+}
 
 // https://vitejs.dev/config/
 
@@ -78,7 +131,7 @@ export default ({mode, port, ...rest}: { mode: Mode; port?: number; }): UserConf
             DEVELOPMENT_ENV: mode !== "production",
         },
         mode: mode === "production" ? "production" : "development",
-        plugins: [react()],
+        plugins: [react(), terminalProcessIconsPlugin()],
         resolve: {
             alias: {
                 //@ts-ignore

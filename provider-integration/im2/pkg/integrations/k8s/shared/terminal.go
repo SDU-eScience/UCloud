@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -113,6 +115,9 @@ func (sandbox *IntegratedSandbox) Command(name string, arg ...string) *TerminalC
 }
 
 func TerminalOpen(owner orc.ResourceOwner, folders []string) (*TerminalSandbox, *util.HttpError) {
+	if err := terminalRejectSensitiveFolders(folders); err != nil {
+		return nil, err
+	}
 	if err := TerminalLease(owner, integratedSandboxDefaultLeaseDuration); err != nil {
 		return nil, err
 	}
@@ -157,6 +162,9 @@ func TerminalOpenToJob(jobId string, rank util.Option[int]) (*TerminalSandbox, *
 }
 
 func TerminalSetFolders(owner orc.ResourceOwner, etag util.Option[string], folders []string) (*TerminalSandbox, *util.HttpError) {
+	if err := terminalRejectSensitiveFolders(folders); err != nil {
+		return nil, err
+	}
 	if err := TerminalLease(owner, integratedSandboxDefaultLeaseDuration); err != nil {
 		return nil, err
 	}
@@ -177,6 +185,9 @@ func TerminalSetFolders(owner orc.ResourceOwner, etag util.Option[string], folde
 }
 
 func TerminalAddFolder(owner orc.ResourceOwner, etag util.Option[string], folder string) (*TerminalSandbox, *util.HttpError) {
+	if err := terminalRejectSensitiveFolders([]string{folder}); err != nil {
+		return nil, err
+	}
 	if err := TerminalLease(owner, integratedSandboxDefaultLeaseDuration); err != nil {
 		return nil, err
 	}
@@ -314,7 +325,7 @@ func integratedSandboxMutate(
 
 	needsActivation := current.Present && integratedSandboxNeedsActivation(current.Value)
 	if didUpdate || (current.Present && current.Value.IsDetached()) || needsActivation {
-		validation := integratedSandboxValidateFolders(owner, config.Folders)
+		validation := integratedSandboxValidateFolders(appName, owner, config.Folders)
 		config.Folders = validation.Folders
 
 		data, err := json.Marshal(config)
@@ -470,18 +481,40 @@ func InferenceSandboxSetInternetAccess(owner orc.ResourceOwner, enabled bool) *u
 	return nil
 }
 
+func terminalRejectSensitiveFolders(folders []string) *util.HttpError {
+	for _, folder := range folders {
+		driveId, ok := orc.DriveIdFromUCloudPath(folder)
+		if !ok {
+			continue
+		}
+		drive, ok := controller.DriveRetrieve(driveId)
+		if !ok {
+			continue
+		}
+		if drive.Owner.Project.Present && IsSensitiveProject(drive.Owner.Project.Value) {
+			return util.UserHttpError("Folder shells are not supported for sensitive projects.")
+		}
+	}
+	return nil
+}
+
 func integratedSandboxNormalizeFolders(folders []string) []string {
 	result := make([]string, 0, len(folders))
 	seen := map[string]util.Empty{}
 	for _, folder := range folders {
-		if folder == "" {
+		trimmed := strings.TrimSpace(folder)
+		if trimmed == "" {
 			continue
 		}
-		if _, ok := seen[folder]; ok {
+		normalized := filepath.Clean("/" + strings.TrimLeft(trimmed, "/"))
+		if normalized == "/" {
 			continue
 		}
-		seen[folder] = util.Empty{}
-		result = append(result, folder)
+		if _, ok := seen[normalized]; ok {
+			continue
+		}
+		seen[normalized] = util.Empty{}
+		result = append(result, normalized)
 	}
 	return result
 }
@@ -491,7 +524,7 @@ type integratedSandboxValidateFoldersResult struct {
 	Folders  []string
 }
 
-func integratedSandboxValidateFolders(owner orc.ResourceOwner, folders []string) integratedSandboxValidateFoldersResult {
+func integratedSandboxValidateFolders(appName string, owner orc.ResourceOwner, folders []string) integratedSandboxValidateFoldersResult {
 	sb := integratedSandboxValidateFoldersResult{}
 	newFolders := make([]string, 0, len(folders))
 	for _, folder := range folders {
@@ -504,6 +537,11 @@ func integratedSandboxValidateFolders(owner orc.ResourceOwner, folders []string)
 		drive, ok := controller.DriveRetrieve(driveId)
 		if !ok {
 			sb.Warnings = append(sb.Warnings, fmt.Sprintf("Unable to mount '%s'. The path is invalid.", folder))
+			continue
+		}
+
+		if appName == IntegratedTerminalAppName && drive.Owner.Project.Present && IsSensitiveProject(drive.Owner.Project.Value) {
+			sb.Warnings = append(sb.Warnings, fmt.Sprintf("Unable to mount '%s'. Folder shells are not supported for sensitive projects.", folder))
 			continue
 		}
 

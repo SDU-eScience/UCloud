@@ -97,6 +97,8 @@ func Init() ctrl.JobsService {
 		RetrieveProducts:         nil, // handled by main instance
 		Follow:                   follow,
 		HandleShell:              handleShell,
+		OpenTerminalMux:          kubevirtOpenTerminalMux,
+		KillTerminalHandles:      kubevirtKillTerminalHandles,
 		OpenWebSession:           openWebSession,
 		InspectWebSession:        kubevirtInspectWebSession,
 		RequestDynamicParameters: requestDynamicParameters,
@@ -1252,6 +1254,10 @@ func requestDynamicParameters(_ orc.ResourceOwner, _ *orc.Application) []orc.App
 }
 
 func openWebSession(job *orc.Job, sessionType orc.InteractiveSessionType, rank int, suffix util.Option[string]) (ctrl.ConfiguredWebSessionResult, *util.HttpError) {
+	if suffix.Present {
+		return ctrl.ConfiguredWebSessionResult{}, util.UserHttpError("dynamic web interfaces are not supported for virtual machine jobs")
+	}
+
 	switch sessionType {
 	case orc.InteractiveSessionTypeWeb:
 		result := ctrl.ConfiguredWebSessionResult{
@@ -2287,11 +2293,12 @@ func JobFolder(job *orc.Job) (string, *util.HttpError) {
 	return filepath.Join(internalMemberFiles, "Jobs", "VirtualMachines", job.Id), nil
 }
 
-func attachResource(job *orc.Job, resource orc.AppParameterValue) *util.HttpError {
+func attachResource(job *orc.Job, resource orc.AppParameterValue) (orc.AppParameterValue, *util.HttpError) {
 	if orc.IsNetworkValue(resource) {
-		return vmPrivateNetworkAttach(job, resource)
+		err := vmPrivateNetworkAttach(job, resource)
+		return resource, err
 	}
-	return nil
+	return resource, nil
 }
 
 func detachResource(job *orc.Job, resource orc.AppParameterValue) *util.HttpError {

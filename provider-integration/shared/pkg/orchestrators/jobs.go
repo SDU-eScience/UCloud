@@ -58,6 +58,8 @@ type DynamicTarget struct {
 	Target      string                 `json:"target"`
 	Port        int                    `json:"port"`
 	DefaultName util.Option[string]    `json:"defaultName"`
+	TLS         bool                   `json:"tls,omitempty"`
+	Removed     bool                   `json:"removed,omitempty"`
 }
 
 // JobState describes the outcome of workload execution, rather than merely whether
@@ -449,6 +451,7 @@ type JobSupport struct {
 		UniversalBackendSupport
 		ApplicationVariants bool `json:"applicationVariants,omitempty"`
 		ContainerSnapshots  bool `json:"containerSnapshots,omitempty"`
+		DynamicFolderMounts bool `json:"dynamicFolderMounts,omitempty"`
 	} `json:"docker"`
 	VirtualMachine struct {
 		UniversalBackendSupport
@@ -699,7 +702,7 @@ type JobsAttachResourceRequest struct {
 	Resource AppParameterValue `json:"resource"`
 }
 
-var JobsAttachResource = rpc.Call[JobsAttachResourceRequest, util.Empty]{
+var JobsAttachResource = rpc.Call[JobsAttachResourceRequest, AppParameterValue]{
 	BaseContext: jobNamespace,
 	Convention:  rpc.ConventionUpdate,
 	Roles:       rpc.RolesEndUser,
@@ -993,7 +996,7 @@ type JobsProviderAttachResourceRequest struct {
 	Resource AppParameterValue `json:"resource"`
 }
 
-var JobsProviderAttachResource = rpc.Call[JobsProviderAttachResourceRequest, util.Empty]{
+var JobsProviderAttachResource = rpc.Call[JobsProviderAttachResourceRequest, AppParameterValue]{
 	BaseContext: jobProviderNamespace,
 	Convention:  rpc.ConventionUpdate,
 	Roles:       rpc.RolesPrivileged,

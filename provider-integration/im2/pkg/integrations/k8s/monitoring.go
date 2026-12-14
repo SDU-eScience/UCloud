@@ -828,25 +828,41 @@ func loopMonitoring() {
 		for _, job := range activeJobsAfterBatch {
 			if job.Status.State == orc.JobStateInQueue || job.Status.State == orc.JobStateRunning {
 				if reason := IsJobLocked(job); reason.Present {
-					lockedMessages = append(lockedMessages, controller.JobMessage{
-						JobId:   job.Id,
-						Message: reason.Value.Reason,
-					})
-
-					if backendIsKubevirt(job) {
-						_, _ = vmDetachLockedResources(job)
-
-						shared.RemoveFromQueue(job.Id)
-						vmJobsToRestart = append(vmJobsToRestart, *job)
-						vmSuspendUpdates = append(vmSuspendUpdates, orc.ResourceUpdateAndId[orc.JobUpdate]{
-							Id: job.Id,
-							Update: orc.JobUpdate{
-								State:  util.OptValue(orc.JobStateSuspended),
-								Status: util.OptValue(reason.Value.Reason),
-							},
+					skipCleanupForLiveFolderMount := false
+					isComputeCreditLock := reason.Value.Err != nil && reason.Value.Err.ErrorCode == "NOT_ENOUGH_COMPUTE_CREDITS"
+					if !isComputeCreditLock && job.Specification.Product.Category == shared.IntegratedTerminalAppName {
+						pod, podExists := shared.JobPods.Retrieve(fmt.Sprintf("j-%s-job-0", job.Id))
+						if podExists && pod.DeletionTimestamp == nil && pod.Annotations[containers.FolderMounterAnnotationMountId] != "" {
+							skipCleanupForLiveFolderMount = containers.FolderMounterIsAvailableOnNode(pod.Spec.NodeName)
+						}
+					} else if !isComputeCreditLock && backendIsContainers(job) && len(containers.FolderMounterDynamicResources(job)) > 0 {
+						staticOnlyJob := containers.FolderMounterStripDynamicResources(job)
+						staticLocked := IsJobLockedEx(&staticOnlyJob, map[string]string{})
+						if !staticLocked.Present {
+							skipCleanupForLiveFolderMount = containers.FolderMounterJobCanHotUnmount(job)
+						}
+					}
+					if !skipCleanupForLiveFolderMount {
+						lockedMessages = append(lockedMessages, controller.JobMessage{
+							JobId:   job.Id,
+							Message: reason.Value.Reason,
 						})
-					} else {
-						tracker.RequestCleanup(job.Id)
+
+						if backendIsKubevirt(job) {
+							_, _ = vmDetachLockedResources(job)
+
+							shared.RemoveFromQueue(job.Id)
+							vmJobsToRestart = append(vmJobsToRestart, *job)
+							vmSuspendUpdates = append(vmSuspendUpdates, orc.ResourceUpdateAndId[orc.JobUpdate]{
+								Id: job.Id,
+								Update: orc.JobUpdate{
+									State:  util.OptValue(orc.JobStateSuspended),
+									Status: util.OptValue(reason.Value.Reason),
+								},
+							})
+						} else {
+							tracker.RequestCleanup(job.Id)
+						}
 					}
 				}
 

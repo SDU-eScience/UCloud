@@ -19,14 +19,21 @@ export interface PlaygroundThread {
     id: string;
     title: string;
     updatedAt: number;
+    runState?: string;
+    workspaceJobId?: string;
 }
 
 export interface ListPlaygroundThreadsRequest {
     providerId: string | null;
+    workbenchId?: string | null;
+    itemsPerPage?: number;
+    next?: string | null;
 }
 
 export interface ListPlaygroundThreadsResponse {
     threads: PlaygroundThread[];
+    next?: string | null;
+    itemsInTotal?: number;
 }
 
 export function listPlaygroundThreads(request: ListPlaygroundThreadsRequest): APICallParameters<ListPlaygroundThreadsRequest, ListPlaygroundThreadsResponse> {

@@ -6,6 +6,7 @@ import {Dispatch} from "@reduxjs/toolkit";
 export interface TerminalTab {
     title: string;
     folder: string;
+    displayPath?: string;
     providerId: string;
     uniqueId?: string;
     jobId?: string;
@@ -17,6 +18,7 @@ export interface TerminalTab {
 
 export interface TerminalPageContext {
     folder: string;
+    displayPath?: string;
     providerId: string;
 }
 
@@ -100,7 +102,17 @@ const terminalSlice = createSlice({
     }
 });
 
-export const {terminalClose, terminalCloseTab, terminalOpen, terminalOpenTab, terminalSelectTab, terminalUpdateTabTitle, terminalUpdateTabProviderId, terminalReorderTabs, terminalSetPageContext} = terminalSlice.actions;
+export const {
+    terminalClose,
+    terminalCloseTab,
+    terminalOpen,
+    terminalOpenTab,
+    terminalReorderTabs,
+    terminalSelectTab,
+    terminalSetPageContext,
+    terminalUpdateTabProviderId,
+    terminalUpdateTabTitle,
+} = terminalSlice.actions;
 export const terminalReducer = terminalSlice.reducer;
 
 export function openJobShellTab(dispatch: Dispatch, jobId: string, rank = 0, command?: string, clearAfter = false, suppressUntil?: string): void {
