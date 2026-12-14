@@ -46,6 +46,25 @@ func TestTableWrapsWithinWidth(t *testing.T) {
 	}
 }
 
+func TestTableRowSeparators(t *testing.T) {
+	table := Table{}
+	table.AppendHeader("Name")
+	table.AppendHeader("Description")
+	table.SetRowSeparators(true)
+	table.Cell("first")
+	table.Cell("a long description that wraps")
+	table.Cell("second")
+	table.Cell("another long description that wraps")
+
+	out := table.stringWithWidth(32, false)
+	if !strings.Contains(out, "┼") {
+		t.Fatalf("expected a separator between rows, got:\n%s", out)
+	}
+	if strings.Count(out, "┼") != 2 {
+		t.Fatalf("expected one row separator, got:\n%s", out)
+	}
+}
+
 func TestTableWrapsStyledCell(t *testing.T) {
 	styled := func(s string) string {
 		return Sgr(35) + s + Sgr(0)

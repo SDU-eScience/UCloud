@@ -133,10 +133,10 @@ func generateJobCreateTemplate(app *orcapi.Application, appName string, name str
 	if name != "" {
 		fmt.Fprintf(&builder, "name: %s\n", nameValue)
 	} else {
-		builder.WriteString("# name: my-job\n")
+		builder.WriteString("name: my-job\n")
 	}
 	fmt.Fprintf(&builder, "machine: %s\n", machineValue)
-	builder.WriteString("# duration: 1h30m\n")
+	builder.WriteString("duration: 1h30m\n")
 	builder.WriteString("ssh: false\n")
 	builder.WriteString("# folder: /id/myfolder/\n")
 	builder.WriteString("# publicLink: example-domain\n")

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -137,7 +138,17 @@ func OpenWebsocketShellSession(session *orcapi.OpenSessionWithProvider, username
 	}
 	defer ws.Close()
 
+	interactive := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+	if interactive {
+		oldState, err := term.MakeRaw(os.Stdin.Fd())
+		if err != nil {
+			return err
+		}
+		defer func() { _ = term.Restore(os.Stdin.Fd(), oldState) }()
+	}
+
 	callName := fmt.Sprintf("jobs.compute.%s.shell.open", provider)
+	var sendMu sync.Mutex
 	sendRequest := func(payload WsShellEvent) error {
 		msg, err := json.Marshal(WsShellRequest{
 			Call:     callName,
@@ -147,11 +158,13 @@ func OpenWebsocketShellSession(session *orcapi.OpenSessionWithProvider, username
 		if err != nil {
 			return err
 		}
+		sendMu.Lock()
+		defer sendMu.Unlock()
 		return websocket.Message.Send(ws, string(msg))
 	}
 
 	cols, rows := 80, 24
-	if width, height, err := term.GetSize(os.Stdin.Fd()); err == nil {
+	if width, height, err := term.GetSize(os.Stdout.Fd()); err == nil {
 		cols, rows = width, height
 	}
 	if err := sendRequest(WsShellEvent{
@@ -164,6 +177,7 @@ func OpenWebsocketShellSession(session *orcapi.OpenSessionWithProvider, username
 	}
 
 	doneRead := make(chan struct{})
+	var readErr error
 	go func() {
 		defer close(doneRead)
 
@@ -184,30 +198,44 @@ func OpenWebsocketShellSession(session *orcapi.OpenSessionWithProvider, username
 			}
 
 			if payload.Type == "data" {
-				_, _ = os.Stdout.WriteString(payload.Data)
+				if err := writeTerminalOutput(os.Stdout, payload.Data); err != nil {
+					readErr = err
+					return
+				}
 			}
 		}
 	}()
+	defer func() {
+		_ = ws.Close()
+		<-doneRead
+	}()
 
 	inputDone := make(chan error, 1)
-	if term.IsTerminal(os.Stdin.Fd()) {
-		oldState, err := term.MakeRaw(os.Stdin.Fd())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = term.Restore(os.Stdin.Fd(), oldState) }()
-
+	if interactive {
 		resize := make(chan os.Signal, 1)
 		signal.Notify(resize, syscall.SIGWINCH)
 		defer signal.Stop(resize)
+		resizeDone := make(chan struct{})
+		defer close(resizeDone)
 		go func() {
-			for range resize {
-				if width, height, err := term.GetSize(os.Stdin.Fd()); err == nil {
-					_ = sendRequest(WsShellEvent{
-						Type: "resize",
-						Cols: width,
-						Rows: height,
-					})
+			for {
+				select {
+				case <-resizeDone:
+					return
+				case <-resize:
+					if width, height, err := term.GetSize(os.Stdout.Fd()); err == nil {
+						if err := sendRequest(WsShellEvent{
+							Type: "resize",
+							Cols: width,
+							Rows: height,
+						}); err != nil {
+							select {
+							case inputDone <- fmt.Errorf("failed to send terminal resize: %w", err):
+							default:
+							}
+							return
+						}
+					}
 				}
 			}
 		}()
@@ -253,9 +281,26 @@ func OpenWebsocketShellSession(session *orcapi.OpenSessionWithProvider, username
 	case err := <-inputDone:
 		return err
 	case <-doneRead:
+		if readErr != nil {
+			return fmt.Errorf("failed to write shell output: %w", readErr)
+		}
 		fmt.Fprintf(os.Stderr, "\r\nConnection closed.\r\n")
 		return nil
 	}
+}
+
+func writeTerminalOutput(w io.Writer, data string) error {
+	for len(data) > 0 {
+		n, err := io.WriteString(w, data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func JobLogs(jobId string, workspaceName, provider string, follow bool) error {

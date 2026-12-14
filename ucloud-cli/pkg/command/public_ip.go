@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	accapi "ucloud.dk/shared/pkg/accounting"
 	"ucloud.dk/shared/pkg/cli"
 	fnd "ucloud.dk/shared/pkg/foundation"
 	orcapi "ucloud.dk/shared/pkg/orchestrators"
@@ -25,8 +26,8 @@ type PublicIPGetCommand struct {
 	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
-type PublicIPDeleteCommand struct {
-	Ids       []string `flag:"id" usage:"--id 15 --id 16"`
+type PublicIPRemoveCommand struct {
+	Ids       []string `positional:"id" usage:"Public IP IDs"`
 	IPAddress []string `flag:"ip" usage:"--ip 10.99.0.2 10.99.0.7-10.99.0.8"`
 	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
@@ -35,7 +36,7 @@ type PublicIPCreateCommand struct {
 	// TODO: add named public-ip, when it is supported by the API
 	Rule      []string `flag:"rule" usage:"eg. 1234-2345/tcp" required:"true"`
 	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to create the public-ip in"`
-	Provider  string   `flag:"provider" usage:"Provider name" default:"k8s"`
+	Provider  string   `flag:"provider" usage:"Provider name (required when multiple are available)"`
 	//Internal use
 	Id string
 }
@@ -45,7 +46,6 @@ type PublicIPFirewallCommand struct {
 	IPAddress string   `flag:"ip" usage:"eg. --ip 10.99.0.3"`
 	Rule      []string `flag:"rule" usage:"eg. --rule 1234-2345/tcp" required:"true"`
 	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to create the public-ip in"`
-	Provider  string   `flag:"provider" usage:"Provider name" default:"k8s"`
 }
 
 type PortRange struct {
@@ -58,7 +58,8 @@ var PublicIPCommands = map[string]CommandFunc{
 	"list":     func() Command { return &PublicIPListCommand{} },
 	"ls":       func() Command { return &PublicIPListCommand{} },
 	"get":      func() Command { return &PublicIPGetCommand{} },
-	"delete":   func() Command { return &PublicIPDeleteCommand{} },
+	"remove":   func() Command { return &PublicIPRemoveCommand{} },
+	"rm":       func() Command { return &PublicIPRemoveCommand{} },
 	"create":   func() Command { return &PublicIPCreateCommand{} },
 	"firewall": func() Command { return &PublicIPFirewallCommand{} },
 }
@@ -227,7 +228,7 @@ func validatePublicIpForJob(publicIp *orcapi.PublicIp) error {
 	return nil
 }
 
-func (c PublicIPDeleteCommand) Execute() error {
+func (c PublicIPRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
 	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
 	if err != nil {
@@ -238,38 +239,38 @@ func (c PublicIPDeleteCommand) Execute() error {
 		return err
 	}
 
-	toBeDeleted := make([]orcapi.PublicIp, 0)
+	toBeRemoved := make([]orcapi.PublicIp, 0)
 	if len(c.IPAddress) > 0 {
 		found, err := findPublicIpByIpRange(c.IPAddress, result)
 		if err != nil {
 			return err
 		}
-		toBeDeleted = append(toBeDeleted, found...)
+		toBeRemoved = append(toBeRemoved, found...)
 	}
 	if len(c.Ids) > 0 {
 		found, err := findPublicIpByIds(c.Ids, result)
 		if err != nil {
 			return err
 		}
-		toBeDeleted = append(toBeDeleted, found...)
+		toBeRemoved = append(toBeRemoved, found...)
 	}
 
-	if len(toBeDeleted) == 0 {
+	if len(toBeRemoved) == 0 {
 		return fmt.Errorf("no public ip found")
 	}
 
-	deleteBulk := fnd.BulkRequest[fnd.FindByStringId]{}
-	deleteMessage := ""
-	for _, ip := range toBeDeleted {
-		deleteMessage += fmt.Sprintf("%v\n", ip.Id)
-		deleteBulk.Items = append(deleteBulk.Items, fnd.FindByStringId{Id: ip.Id})
+	removeBulk := fnd.BulkRequest[fnd.FindByStringId]{}
+	removeMessage := ""
+	for _, ip := range toBeRemoved {
+		removeMessage += fmt.Sprintf("%v\n", ip.Id)
+		removeBulk.Items = append(removeBulk.Items, fnd.FindByStringId{Id: ip.Id})
 	}
-	_, httpErr := orcapi.PublicIpsDelete.Invoke(deleteBulk)
+	_, httpErr := orcapi.PublicIpsDelete.Invoke(removeBulk)
 	if httpErr.AsError() != nil {
-		return fmt.Errorf("failed to delete public ip: %s", httpErr.Why)
+		return fmt.Errorf("failed to remove public ip: %s", httpErr.Why)
 	}
-	fmt.Printf("Successfully deleted:\n")
-	fmt.Printf("%v\n", deleteMessage)
+	fmt.Printf("Successfully removed:\n")
+	fmt.Printf("%v\n", removeMessage)
 	return nil
 
 }
@@ -329,6 +330,18 @@ func createPortRangeAndProto(rules []string) ([]orcapi.PortRangeAndProto, error)
 	return portRanges, nil
 }
 
+func publicIPFirewallPortsToString(ports []orcapi.PortRangeAndProto) string {
+	portLines := make([]string, 0, len(ports))
+	for _, port := range ports {
+		if port.Start == port.End {
+			portLines = append(portLines, fmt.Sprintf("%v/%v", port.Start, port.Protocol))
+		} else {
+			portLines = append(portLines, fmt.Sprintf("%v-%v/%v", port.Start, port.End, port.Protocol))
+		}
+	}
+	return strings.Join(portLines, "\n")
+}
+
 func (c *PublicIPCreateCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
 	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
@@ -344,9 +357,25 @@ func (c *PublicIPCreateCommand) Execute() error {
 	if httpErr.AsError() != nil {
 		return fmt.Errorf("failed to retrieve products: %s", httpErr.Why)
 	}
-	supports, ok := products.ProductsByProvider[c.Provider]
-	if !ok || len(supports) == 0 {
-		return fmt.Errorf("provider %s not found", c.Provider)
+
+	wallets, httpErr := accapi.WalletsBrowse.Invoke(accapi.WalletsBrowseRequest{
+		FilterType: util.OptValue(accapi.ProductTypeNetworkIp),
+	})
+	if err := httpErr.AsError(); err != nil {
+		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+	}
+
+	provider, err := chooseWorkspaceProvider(
+		c.Provider,
+		availableProvidersForWorkspace(products, wallets.Items),
+		"public IP",
+	)
+	if err != nil {
+		return err
+	}
+	supports := products.ProductsByProvider[provider]
+	if len(supports) == 0 {
+		return fmt.Errorf("no public IP products are available for provider %s", termio.QuoteName(provider))
 	}
 
 	res, httpErr := orcapi.PublicIpsCreate.Invoke(fnd.BulkRequest[orcapi.PublicIPSpecification]{
@@ -425,19 +454,11 @@ func (c PublicIPFirewallCommand) Execute() error {
 	fmt.Println("Successfully updated public ip")
 	t := termio.Table{}
 	t.AppendHeader("Id")
-	t.Cell(foundPublicIp.Id)
 	t.AppendHeader("IP Address")
-	t.Cell(foundPublicIp.Status.IpAddress.GetOrDefault(""))
 	t.AppendHeader("Ports")
-	portStr := ""
-	for _, port := range ports {
-		if port.Start == port.End {
-			portStr += fmt.Sprintf("%v/%v\n", port.Start, port.Protocol)
-		} else {
-			portStr += fmt.Sprintf("%v-%v/%v\n", port.Start, port.End, port.Protocol)
-		}
-	}
-	t.Cell(portStr)
+	t.Cell(foundPublicIp.Id)
+	t.Cell(foundPublicIp.Status.IpAddress.GetOrDefault(""))
+	t.Cell(publicIPFirewallPortsToString(ports))
 	t.Print()
 	return nil
 }

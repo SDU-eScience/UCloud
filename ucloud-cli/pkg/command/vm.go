@@ -20,7 +20,7 @@ type VMGetCommand struct {
 	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
-type VMDeleteCommand struct {
+type VMRemoveCommand struct {
 	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
 	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
@@ -44,16 +44,16 @@ type VMShellCommand struct {
 
 type VMCreateCommand struct {
 	Image          string `flag:"image" usage:"Image"`
-	Machine        string `flag:"product" usage:"Product"`
+	Machine        string `flag:"machine" usage:"Machine type"`
 	SSH            bool   `flag:"ssh" usage:"Enable SSH"`
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
 	PublicLink     string `flag:"public-link" usage:"Public Link"`
 	PrivateNetwork string `flag:"private-network" usage:"Private Network"`
 	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
 	Wait           bool   `flag:"wait" usage:"Wait until the VM starts running"`
-	File           string `flag:"file" short:"f" usage:"Read the VM from a YAML file, or - for standard input"`
+	File           string `flag:"file" short:"f" usage:"Read the VM from a YAML file, or - for standard input" completion:"file"`
 	Template       bool   `flag:"template" usage:"Write a YAML template instead of creating a VM"`
-	Save           string `flag:"save" usage:"Template file path"`
+	Save           string `flag:"save" usage:"Template file path" completion:"file"`
 	Stdout         bool   `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
 	Force          bool   `flag:"force" usage:"Overwrite the template file if it already exists"`
 
@@ -99,7 +99,8 @@ func vmCommandTree() *CommandNode {
 	return commandGroup(map[string]*CommandNode{
 		"list":         commandLeaf(func() Command { return &VMListCommand{} }),
 		"get":          commandLeaf(func() Command { return &VMGetCommand{} }),
-		"delete":       commandLeaf(func() Command { return &VMDeleteCommand{} }),
+		"remove":       commandLeaf(func() Command { return &VMRemoveCommand{} }),
+		"rm":           commandLeaf(func() Command { return &VMRemoveCommand{} }),
 		"shell":        commandLeaf(func() Command { return &VMShellCommand{} }),
 		"create":       commandLeaf(func() Command { return &VMCreateCommand{} }),
 		"stop":         commandLeaf(func() Command { return &VMStopCommand{} }),
@@ -155,7 +156,7 @@ func (c *VMGetCommand) Execute() error {
 	return printJobs(jobs)
 }
 
-func (c *VMDeleteCommand) Execute() error {
+func (c *VMRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
 	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
 		return err
@@ -165,10 +166,10 @@ func (c *VMDeleteCommand) Execute() error {
 		Id: c.VMId,
 	}))
 	if httpErr != nil {
-		return fmt.Errorf("failed to delete VM: %s", httpErr.Why)
+		return fmt.Errorf("failed to remove VM: %s", httpErr.Why)
 	}
 
-	fmt.Printf("VM deleted: %s\n", c.VMId)
+	fmt.Printf("VM removed: %s\n", c.VMId)
 	return nil
 }
 
@@ -295,9 +296,6 @@ func (c *VMStartCommand) Execute() error {
 }
 
 func (c VMMachineTypeCommand) Execute() error {
-	if c.Provider == "" {
-		return fmt.Errorf("provider is required")
-	}
 	return ListProducts(ComputeProductsCommand{
 		Provider:  c.Provider,
 		Workspace: c.Workspace,

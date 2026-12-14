@@ -24,7 +24,7 @@ import (
 type K8sClusterCreateCommand struct {
 	Name                string `positional:"name" usage:"Cluster name (omit when --file supplies it, or to generate a random name)"`
 	NameFlag            string `flag:"name" usage:"Override the cluster name when a file is used"`
-	File                string `flag:"file" short:"f" usage:"Read the cluster from a YAML file, or - for standard input"`
+	File                string `flag:"file" short:"f" usage:"Read the cluster from a YAML file, or - for standard input" completion:"file"`
 	Workspace           string `flag:"workspace" usage:"Workspace to use"`
 	Provider            string `flag:"provider" usage:"Service provider"`
 	K8sVersion          string `flag:"k8s-version" usage:"Kubernetes release (default: the newest supported release)"`
@@ -32,7 +32,7 @@ type K8sClusterCreateCommand struct {
 	ControlPlaneNodes   int    `flag:"control-plane.nodes" usage:"Control plane node count, odd from 1 to 7 (default 1)"`
 	ControlPlaneDisk    int    `flag:"control-plane.disk" usage:"Control plane disk size in GB, 10 to 1024 (default 50)"`
 	Template            bool   `flag:"template" usage:"Write a YAML template for a simple cluster instead of creating one"`
-	Save                string `flag:"save" usage:"Template file path (default: <name>.yaml)"`
+	Save                string `flag:"save" usage:"Template file path (default: <name>.yaml)" completion:"file"`
 	Stdout              bool   `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
 	Force               bool   `flag:"force" usage:"Overwrite the template file if it already exists"`
 	DryRun              bool   `flag:"dry-run" usage:"Resolve and validate the request without creating a cluster"`
@@ -815,7 +815,7 @@ func k8sCreatePrintRequest(request k8sapi.DeployRequest, output string) error {
 	}
 
 	summary := k8sClusterFrame(request.Name)
-	summary.AppendField("Provider", termio.EscapeName(request.Provider))
+	summary.AppendField("Provider", termio.EscapeName(k8sStatusProviderLabel(request.Provider)))
 	summary.AppendField("Kubernetes", request.K8sVersion)
 	summary.AppendField("Control plane", fmt.Sprintf(
 		"%s (%d node%s, %d GB disk)",

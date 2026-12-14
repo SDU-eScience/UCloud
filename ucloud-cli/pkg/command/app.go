@@ -181,15 +181,16 @@ func (c AppJobListCommand) Execute() error {
 
 func printCategories(categories map[string]orcapi.ApplicationCategory) {
 	t := termio.Table{}
+	t.AppendHeader("Title")
 	t.AppendHeader("Flavor")
 	t.AppendHeader("Category")
-	t.AppendHeader("Title")
 	t.AppendHeader("Description")
+	t.SetRowSeparators(true)
 	for cat, v := range categories {
 		for _, group := range v.Status.Groups {
+			t.Cell("%v", group.Specification.Title)
 			t.Cell("%v", group.Specification.DefaultFlavor)
 			t.Cell("%v", cat)
-			t.Cell("%v", group.Specification.Title)
 			t.Cell("%v", renderMarkdown(group.Specification.Description))
 		}
 	}
@@ -225,6 +226,7 @@ func (c AppSearchCommand) Execute() error {
 	t.AppendHeader("Title")
 	t.AppendHeader("Description")
 	t.AppendHeader("Version")
+	t.SetRowSeparators(true)
 	for _, app := range apps {
 		t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(app.Metadata.NameAndVersion.Name))
 		t.Cell("%v", app.Metadata.Title)

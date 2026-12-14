@@ -39,8 +39,11 @@ func k8sCommandTree() *CommandNode {
 		"pool": commandLeaf(func() Command {
 			return &K8sClusterPoolCommand{Nodes: -1, Disk: -1}
 		}),
-		"delete": commandLeaf(func() Command {
-			return &K8sClusterDeleteCommand{}
+		"remove": commandLeaf(func() Command {
+			return &K8sClusterRemoveCommand{}
+		}),
+		"rm": commandLeaf(func() Command {
+			return &K8sClusterRemoveCommand{}
 		}),
 		"recovery": commandLeaf(func() Command {
 			return &K8sClusterRecoveryCommand{}
@@ -664,7 +667,7 @@ func k8sStatusProviderLabel(providerId string) string {
 		return providerId
 	}
 
-	return fmt.Sprintf("%s (%s)", shortTitle, providerId)
+	return shortTitle
 }
 
 func k8sStatusPhaseCell(phase string) termio.StyledString {

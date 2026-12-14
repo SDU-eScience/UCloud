@@ -19,7 +19,7 @@ type PrivateNetworkListCommand struct {
 type PrivateNetworkCreateCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
 	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
-	Provider  string `flag:"provider" usage:"eg. --provider k8s" default:"k8s"`
+	Provider  string `flag:"provider" usage:"Provider name (required when multiple are available)"`
 	//Internal use
 	Id string
 }
@@ -28,7 +28,7 @@ type PrivateNetworkGetCommand struct {
 	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
 
-type PrivateNetworkDeleteCommand struct {
+type PrivateNetworkRemoveCommand struct {
 	Name      []string `positional:"name" usage:"Private network name" required:"true"`
 	Workspace string   `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
 }
@@ -36,7 +36,7 @@ type PrivateNetworkDeleteCommand struct {
 type PrivateNetworkMembersCommand struct {
 	Name      string `positional:"name" usage:"Private network name" required:"true"`
 	Workspace string `flag:"workspace" short:"ws" usage:"eg. --workspace myworkspace"`
-	Provider  string `flag:"provider" usage:"eg. --provider k8s" default:"k8s"`
+	Provider  string `flag:"provider" usage:"Compute provider (required when multiple are available)"`
 }
 
 var PrivateNetworkCommands = map[string]CommandFunc{
@@ -44,7 +44,8 @@ var PrivateNetworkCommands = map[string]CommandFunc{
 	"ls":      func() Command { return &PrivateNetworkListCommand{} },
 	"create":  func() Command { return &PrivateNetworkCreateCommand{} },
 	"get":     func() Command { return &PrivateNetworkGetCommand{} },
-	"delete":  func() Command { return &PrivateNetworkDeleteCommand{} },
+	"remove":  func() Command { return &PrivateNetworkRemoveCommand{} },
+	"rm":      func() Command { return &PrivateNetworkRemoveCommand{} },
 	"members": func() Command { return &PrivateNetworkMembersCommand{} },
 }
 
@@ -94,17 +95,39 @@ func (c *PrivateNetworkCreateCommand) Execute() error {
 		return err
 	}
 
+	products, httpErr := orcapi.PrivateNetworksRetrieveProducts.Invoke(util.Empty{})
+	if err := httpErr.AsError(); err != nil {
+		return fmt.Errorf("failed to retrieve private network products: %w", err)
+	}
+	products = privateNetworkCreationProducts(products)
+
+	wallets, httpErr := acc.WalletsBrowse.Invoke(acc.WalletsBrowseRequest{
+		FilterType: util.OptValue(acc.ProductTypePrivateNetwork),
+	})
+	if err := httpErr.AsError(); err != nil {
+		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+	}
+
+	provider, err := chooseWorkspaceProvider(
+		c.Provider,
+		availableProvidersForWorkspace(products, wallets.Items),
+		"private network",
+	)
+	if err != nil {
+		return err
+	}
+	supports := products.ProductsByProvider[provider]
+	if len(supports) == 0 {
+		return fmt.Errorf("no private network products are available for provider %s", termio.QuoteName(provider))
+	}
+
 	created, httpErr := orcapi.PrivateNetworksCreate.Invoke(fnd.BulkRequest[orcapi.PrivateNetworkSpecification]{
 		Items: []orcapi.PrivateNetworkSpecification{
 			{
 				Name: c.Name,
 				ResourceSpecification: orcapi.ResourceSpecification{
-					Product: acc.ProductReference{
-						Id:       "private-network",
-						Category: "private-network",
-						Provider: c.Provider,
-					},
-					Labels: map[string]string{},
+					Product: supports[0].Product.ToReference(),
+					Labels:  map[string]string{},
 				},
 			},
 		},
@@ -120,6 +143,23 @@ func (c *PrivateNetworkCreateCommand) Execute() error {
 	printPrivateNetworks(networks)
 	c.Id = created.Responses[0].Id
 	return nil
+}
+
+func privateNetworkCreationProducts(
+	products orcapi.SupportByProvider[orcapi.PrivateNetworkSupport],
+) orcapi.SupportByProvider[orcapi.PrivateNetworkSupport] {
+	result := orcapi.SupportByProvider[orcapi.PrivateNetworkSupport]{
+		ProductsByProvider: make(map[string][]orcapi.ResolvedSupport[orcapi.PrivateNetworkSupport]),
+	}
+	for provider, supports := range products.ProductsByProvider {
+		for _, support := range supports {
+			if support.Product.Name == "private-network" &&
+				support.Support.EffectiveType() == orcapi.NetworkTypeEthernet {
+				result.ProductsByProvider[provider] = append(result.ProductsByProvider[provider], support)
+			}
+		}
+	}
+	return result
 }
 
 func (c PrivateNetworkGetCommand) Execute() error {
@@ -140,7 +180,7 @@ func (c PrivateNetworkGetCommand) Execute() error {
 	return nil
 }
 
-func (c PrivateNetworkDeleteCommand) Execute() error {
+func (c PrivateNetworkRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
 	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
 	if err != nil {
@@ -165,12 +205,12 @@ func (c PrivateNetworkDeleteCommand) Execute() error {
 		Items: util.MapValues(foundNetworks),
 	})
 	if httpDeleteErr.AsError() != nil {
-		return fmt.Errorf("failed to delete private network: %s", httpDeleteErr.Why)
+		return fmt.Errorf("failed to remove private network: %s", httpDeleteErr.Why)
 	}
 	if len(notFoundNetworkNames) > 0 {
 		fmt.Printf("The following private networks were not found: %v\n", notFoundNetworkNames)
 	}
-	fmt.Printf("Successfully deleted private network %v\n", util.MapKeys(foundNetworks))
+	fmt.Printf("Successfully removed private network %v\n", util.MapKeys(foundNetworks))
 
 	return nil
 }
@@ -189,7 +229,26 @@ func (c PrivateNetworkMembersCommand) Execute() error {
 	if !ok {
 		return fmt.Errorf("private network %s not found", c.Name)
 	}
-	privateNetworkJobs, err := privateNetworkJobs(c.Provider)
+
+	products, httpErr := orcapi.JobsRetrieveProducts.Invoke(util.Empty{})
+	if err := httpErr.AsError(); err != nil {
+		return fmt.Errorf("failed to retrieve compute products: %w", err)
+	}
+	wallets, httpErr := acc.WalletsBrowse.Invoke(acc.WalletsBrowseRequest{
+		FilterType: util.OptValue(acc.ProductTypeCompute),
+	})
+	if err := httpErr.AsError(); err != nil {
+		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+	}
+	provider, err := chooseWorkspaceProvider(
+		c.Provider,
+		availableProvidersForWorkspace(products, wallets.Items),
+		"compute",
+	)
+	if err != nil {
+		return err
+	}
+	privateNetworkJobs, err := privateNetworkJobs(provider)
 	if err != nil {
 		return err
 	}

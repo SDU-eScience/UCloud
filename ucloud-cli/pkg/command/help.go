@@ -18,18 +18,27 @@ var commandDescriptions = map[string]string{
 	"folder":          "Open folders",
 	"help":            "Show help",
 	"job":             "Manage jobs",
-	"k8s":             "Manage Kubernetes clusters (alias for k8s-clusters)",
+	"k8s":             "Manage Kubernetes clusters",
 	"k8s-clusters":    "Manage Kubernetes clusters",
 	"private-network": "Manage private networks",
 	"progress-test":   "Show the progress bar test",
 	"public-ip":       "Manage public IPs",
 	"public-link":     "Manage public links",
+	"shell":           "Open a shell in a folder",
 	"ssh-key":         "Manage SSH keys",
 	"update":          "Check for and install updates",
 	"version":         "Print the CLI version",
 	"vm":              "Manage virtual machines",
 	"workspace":       "Manage workspaces",
 
+	"private-network remove":            "Remove one or more private networks",
+	"public-ip remove":                  "Remove one or more public IPs",
+	"public-link remove":                "Remove one or more public links",
+	"ssh-key add":                       "Add a public SSH key",
+	"ssh-key get":                       "Show an SSH key by ID",
+	"ssh-key list":                      "List SSH keys",
+	"ssh-key remove":                    "Remove an SSH key by ID",
+	"vm remove":                         "Remove a virtual machine",
 	"k8s maintenance":                   "Show maintenance, start runs and change the schedule",
 	"k8s maintenance status":            "Show maintenance status",
 	"k8s maintenance run":               "Start a maintenance run",
@@ -45,7 +54,7 @@ var commandDescriptions = map[string]string{
 	"k8s-clusters maintenance schedule": "Change scheduled maintenance",
 	"k8s-clusters maintenance backup":   "Start a cluster backup",
 	"k8s create":                        "Create a Kubernetes cluster, or generate a template with --template",
-	"k8s delete":                        "Delete a Kubernetes cluster",
+	"k8s remove":                        "Remove a Kubernetes cluster",
 	"k8s kubeconfig":                    "Print the kubeconfig of a Kubernetes cluster",
 	"k8s list":                          "List Kubernetes clusters",
 	"k8s pool":                          "Manage worker pools",
@@ -54,7 +63,7 @@ var commandDescriptions = map[string]string{
 	"k8s scale":                         "Change the number of nodes in a pool",
 	"k8s status":                        "Show the status of a Kubernetes cluster",
 	"k8s-clusters create":               "Create a Kubernetes cluster, or generate a template with --template",
-	"k8s-clusters delete":               "Delete a Kubernetes cluster",
+	"k8s-clusters remove":               "Remove a Kubernetes cluster",
 	"k8s-clusters kubeconfig":           "Print the kubeconfig of a Kubernetes cluster",
 	"k8s-clusters list":                 "List Kubernetes clusters",
 	"k8s-clusters pool":                 "Manage worker pools",
@@ -62,6 +71,32 @@ var commandDescriptions = map[string]string{
 	"k8s-clusters releases":             "List supported Kubernetes releases",
 	"k8s-clusters scale":                "Change the number of nodes in a pool",
 	"k8s-clusters status":               "Show the status of a Kubernetes cluster",
+}
+
+var commandAliases = map[string]string{
+	"-v":                 "version",
+	"env":                "environment",
+	"k8s":                "k8s-clusters",
+	"ws":                 "workspace",
+	"k8s rm":             "k8s remove",
+	"k8s-clusters rm":    "k8s-clusters remove",
+	"environment ls":     "environment list",
+	"env ls":             "env list",
+	"job ls":             "job list",
+	"job app ls":         "job app list",
+	"k8s ls":             "k8s list",
+	"k8s-clusters ls":    "k8s-clusters list",
+	"private-network ls": "private-network list",
+	"private-network rm": "private-network remove",
+	"public-ip ls":       "public-ip list",
+	"public-ip rm":       "public-ip remove",
+	"public-link ls":     "public-link list",
+	"public-link rm":     "public-link remove",
+	"ssh-key ls":         "ssh-key list",
+	"ssh-key rm":         "ssh-key remove",
+	"vm app ls":          "vm app list",
+	"vm rm":              "vm remove",
+	"workspace ls":       "workspace list",
 }
 
 var commandGroupNotes = map[string][]string{
@@ -175,7 +210,11 @@ func renderTopLevelHelp(w io.Writer, specs []CommandSpec) {
 	fmt.Fprintln(w, "Commands:")
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, spec := range specs {
-		writeCommandLine(tw, spec.Name, commandDescription([]string{spec.Name}))
+		path := []string{spec.Name}
+		if isCommandAlias(path) {
+			continue
+		}
+		writeCommandLine(tw, commandDisplayName(path, spec.Name), commandDescription(path))
 	}
 	tw.Flush()
 	fmt.Fprintln(w)
@@ -198,7 +237,11 @@ func renderGroupHelp(w io.Writer, spec CommandSpec, path []string) {
 	fmt.Fprintln(w, "Commands:")
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, sub := range spec.SubCommands {
-		writeCommandLine(tw, sub.Name, commandDescription(append(path, sub.Name)))
+		subPath := append(append([]string(nil), path...), sub.Name)
+		if isCommandAlias(subPath) {
+			continue
+		}
+		writeCommandLine(tw, commandDisplayName(subPath, sub.Name), commandDescription(subPath))
 	}
 	tw.Flush()
 	fmt.Fprintln(w)
@@ -206,10 +249,6 @@ func renderGroupHelp(w io.Writer, spec CommandSpec, path []string) {
 }
 
 func writeCommandLine(w io.Writer, name string, description string) {
-	if description == "" {
-		fmt.Fprintf(w, "  %s\n", name)
-		return
-	}
 	fmt.Fprintf(w, "  %s\t%s\n", name, description)
 }
 
@@ -308,11 +347,42 @@ func commandDescription(path []string) string {
 	if description := commandDescriptions[key]; description != "" {
 		return description
 	}
+	if aliasTarget, ok := commandAliases[key]; ok {
+		if description := commandDescriptions[aliasTarget]; description != "" {
+			return description
+		}
+	}
 	if len(path) > 1 && path[0] == "k8s-clusters" {
 		canonical := append([]string{"k8s"}, path[1:]...)
 		return commandDescriptions[strings.Join(canonical, " ")]
 	}
 	return ""
+}
+
+func commandDisplayName(path []string, name string) string {
+	aliases := commandAliasesFor(strings.Join(path, " "))
+	if len(aliases) > 0 {
+		return fmt.Sprintf("%s (%s)", name, strings.Join(aliases, ", "))
+	}
+	return name
+}
+
+func isCommandAlias(path []string) bool {
+	_, ok := commandAliases[strings.Join(path, " ")]
+	return ok
+}
+
+func commandAliasesFor(target string) []string {
+	var aliases []string
+	for alias, aliasTarget := range commandAliases {
+		if aliasTarget != target {
+			continue
+		}
+		parts := strings.Fields(alias)
+		aliases = append(aliases, parts[len(parts)-1])
+	}
+	sort.Strings(aliases)
+	return aliases
 }
 
 func flagLabel(flagSpec FlagSpec) string {

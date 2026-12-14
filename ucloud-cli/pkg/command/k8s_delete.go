@@ -12,7 +12,7 @@ import (
 	"ucloud.dk/shared/pkg/termio"
 )
 
-type K8sClusterDeleteCommand struct {
+type K8sClusterRemoveCommand struct {
 	Name           string `positional:"name" usage:"Cluster name" required:"true"`
 	KeepStateDrive bool   `flag:"keep-state-drive" usage:"Keep the state drive and its files"`
 	Yes            bool   `flag:"yes" short:"y" usage:"Skip the deletion confirmation"`
@@ -26,9 +26,9 @@ type k8sDeleteResult struct {
 	DeleteStateDrive  bool   `json:"deleteStateDrive"`
 }
 
-func (c *K8sClusterDeleteCommand) ParseArguments(args []string) error {
+func (c *K8sClusterRemoveCommand) ParseArguments(args []string) error {
 	parsed, err := ArgsBind(args, c, ArgsBindOptions{
-		FlagSetName:  "k8s delete",
+		FlagSetName:  "k8s remove",
 		FlagsOnly:    true,
 		Interspersed: true,
 		ShortFlags:   true,
@@ -44,16 +44,16 @@ func (c *K8sClusterDeleteCommand) ParseArguments(args []string) error {
 	return nil
 }
 
-func (c *K8sClusterDeleteCommand) HelpNotes() []string {
+func (c *K8sClusterRemoveCommand) HelpNotes() []string {
 	return []string{
-		"The cluster and its state drive are deleted in the background, including backups and persistent data.",
+		"The cluster and its state drive are removed in the background, including backups and persistent data.",
 		"Use --keep-state-drive to keep the state drive and its files.",
 		"Use -y or --yes to skip the confirmation prompt.",
 		"The command does not prompt when standard input is not a terminal.",
 	}
 }
 
-func (c *K8sClusterDeleteCommand) Execute() error {
+func (c *K8sClusterRemoveCommand) Execute() error {
 	name := strings.TrimSpace(c.Name)
 	if name == "" {
 		return fmt.Errorf("a cluster name is required")
@@ -72,10 +72,10 @@ func (c *K8sClusterDeleteCommand) Execute() error {
 	deleteStateDrive := !c.KeepStateDrive
 	if !c.Yes && isTerminal(os.Stdin) {
 		if deleteStateDrive {
-			message := fmt.Sprintf("Delete cluster %s and its state drive, including backups and persistent data? [y/N] ", termio.QuoteName(name))
+			message := fmt.Sprintf("Remove cluster %s and its state drive, including backups and persistent data? [y/N] ", termio.QuoteName(name))
 			fmt.Fprint(os.Stderr, outputQuestionText(os.Stderr, message))
 		} else {
-			message := fmt.Sprintf("Delete cluster %s and keep its state drive? [y/N] ", termio.QuoteName(name))
+			message := fmt.Sprintf("Remove cluster %s and keep its state drive? [y/N] ", termio.QuoteName(name))
 			fmt.Fprint(os.Stderr, outputQuestionText(os.Stderr, message))
 		}
 
@@ -85,7 +85,7 @@ func (c *K8sClusterDeleteCommand) Execute() error {
 		}
 		confirmation := strings.ToLower(strings.TrimSpace(input))
 		if confirmation != "y" && confirmation != "yes" {
-			return fmt.Errorf("cluster deletion cancelled")
+			return fmt.Errorf("cluster removal cancelled")
 		}
 	}
 
@@ -94,7 +94,7 @@ func (c *K8sClusterDeleteCommand) Execute() error {
 		DeleteStateDrive: deleteStateDrive,
 	}))
 	if httpErr.AsError() != nil {
-		return fmt.Errorf("could not request deletion of %s: %s", termio.QuoteName(name), httpErr.Why)
+		return fmt.Errorf("could not request removal of %s: %s", termio.QuoteName(name), httpErr.Why)
 	}
 
 	if output == "json" {
@@ -105,10 +105,10 @@ func (c *K8sClusterDeleteCommand) Execute() error {
 		})
 	}
 
-	message := fmt.Sprintf("Cluster %s deletion requested", termio.QuoteName(name))
+	message := fmt.Sprintf("Cluster %s removal requested", termio.QuoteName(name))
 	fmt.Fprintln(os.Stdout, outputSuccessText(os.Stdout, message))
 	if deleteStateDrive {
-		fmt.Println("  State drive: Deletion requested")
+		fmt.Println("  State drive: Removal requested")
 		warning := termio.Warning("!").Render(termio.ColorEnabled(os.Stdout))
 		fmt.Printf("  %s This removes all cluster backups and persistent data.\n", warning)
 	} else {

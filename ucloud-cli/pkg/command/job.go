@@ -47,7 +47,7 @@ type JobListCommand struct {
 }
 type JobCreateCommand struct {
 	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)"`
-	Machine    string            `flag:"machine" usage:"Product name"`
+	Machine    string            `flag:"machine" usage:"Machine type"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
@@ -56,9 +56,9 @@ type JobCreateCommand struct {
 	Workspace  string            `flag:"workspace" short:"ws" usage:"Workspace to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
 	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
-	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input"`
+	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input" completion:"file"`
 	Template   bool              `flag:"template" usage:"Write a YAML template instead of creating a job"`
-	Save       string            `flag:"save" usage:"Template file path"`
+	Save       string            `flag:"save" usage:"Template file path" completion:"file"`
 	Stdout     bool              `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
 	Force      bool              `flag:"force" usage:"Overwrite the template file if it already exists"`
 
@@ -176,31 +176,27 @@ func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
 }
 
 func printJobs(jobsMap map[string][]orcapi.Job) error {
-	providers := make(map[string]orcapi.ProviderBranding)
-	if len(jobsMap) > 0 {
-		result, httpErr := orcapi.ProviderBrandingBrowse.Invoke(util.Empty{})
-		if httpErr != nil {
-			return fmt.Errorf("failed to retrieve provider branding: %s", httpErr.Why)
-		}
-		providers = result.Providers
-	}
-
 	t := termio.Table{}
 	t.AppendHeader("Provider")
 	t.AppendHeader("Application")
-	t.AppendHeader("Id")
 	t.AppendHeader("Name")
 	t.AppendHeader("Status")
 	t.AppendHeader("Owner")
 	t.AppendHeader("SubmissionTime")
 
+	providerLabels := make(map[string]string)
 	for _, jobMap := range jobsMap {
 		for _, job := range jobMap {
-			t.Cell("%v", jobProviderLabel(job.Specification.Product.Provider, providers))
+			providerId := job.Specification.Product.Provider
+			label, ok := providerLabels[providerId]
+			if !ok {
+				label = k8sStatusProviderLabel(providerId)
+				providerLabels[providerId] = label
+			}
+			t.Cell("%v", label)
 			t.Cell("%v", job.Specification.Application.Name)
-			t.Cell(job.Id)
 			t.Cell("%v", job.Specification.Name)
-			t.Cell("%v", job.Status.State)
+			t.Cell("%v", jobStatusLabel(job.Status.State))
 			t.Cell("%v", job.Owner.Project.GetOrDefault(""))
 			t.Cell("%v", cli.FormatTime(job.CreatedAt))
 		}
@@ -209,22 +205,23 @@ func printJobs(jobsMap map[string][]orcapi.Job) error {
 	return nil
 }
 
-func jobProviderLabel(providerId string, providers map[string]orcapi.ProviderBranding) string {
-	branding, ok := providers[providerId]
-	if !ok {
-		return providerId
+func jobStatusLabel(state orcapi.JobState) string {
+	switch state {
+	case orcapi.JobStateInQueue:
+		return "In queue"
+	case orcapi.JobStateRunning:
+		return "Running"
+	case orcapi.JobStateSuccess:
+		return "Success"
+	case orcapi.JobStateFailure:
+		return "Failure"
+	case orcapi.JobStateExpired:
+		return "Expired"
+	case orcapi.JobStateSuspended:
+		return "Suspended"
+	default:
+		return strings.ToLower(strings.ReplaceAll(string(state), "_", " "))
 	}
-	title := strings.TrimSpace(branding.ShortTitle)
-	if title == "" {
-		title = strings.TrimSpace(branding.Title)
-	}
-	if title == "" {
-		return providerId
-	}
-	if strings.EqualFold(title, providerId) || strings.HasSuffix(strings.ToLower(title), "/"+strings.ToLower(providerId)) {
-		return title
-	}
-	return title + "/" + providerId
 }
 
 func (c JobRenameCommand) Execute() error {
@@ -323,7 +320,9 @@ func (c JobGetCommand) Execute() error {
 
 	switch c.Output {
 	case "", "table":
-		printJobDetails(job)
+		if err := printJobDetails(job); err != nil {
+			return err
+		}
 	case "json":
 		data, err := json.MarshalIndent(job, "", "  ")
 		if err != nil {
@@ -337,31 +336,34 @@ func (c JobGetCommand) Execute() error {
 	return nil
 }
 
-func printJobDetails(job orcapi.Job) {
-	t := termio.Table{}
-	t.AppendHeader("Field")
-	t.AppendHeader("Value")
-	t.Cell("JobId")
-	t.Cell(job.Id)
-	t.Cell("JobName")
-	t.Cell("%v", job.Specification.Name)
-	t.Cell("Application")
-	t.Cell("%v", job.Specification.Application.Name)
-	t.Cell("Version")
-	t.Cell("%v", job.Specification.Application.Version)
-	t.Cell("Provider")
-	t.Cell("%v", job.Specification.Product.Provider)
-	t.Cell("Machine")
-	t.Cell("%v", job.Specification.Product.Id)
-	t.Cell("ProductCategory")
-	t.Cell("%v", job.Specification.Product.Category)
-	t.Cell("State")
-	t.Cell("%v", job.Status.State)
-	t.Cell("Owner")
-	t.Cell("%v", job.Owner.Project.GetOrDefault(""))
-	t.Cell("CreatedAt")
-	t.Cell("%v", cli.FormatTime(job.CreatedAt))
-	t.Print()
+func printJobDetails(job orcapi.Job) error {
+	project := "Personal"
+	if projectId := job.Owner.Project.GetOrDefault(""); projectId != "" {
+		workspace, err := shared.FindWorkspaceById(projectId)
+		if err != nil {
+			return fmt.Errorf("failed to retrieve the job's project: %w", err)
+		}
+		project = workspace.Name
+	}
+
+	jobName := strings.TrimSpace(job.Specification.Name)
+	if jobName == "" {
+		jobName = "-"
+	}
+
+	frame := termio.Frame{}
+	frame.AppendField("Job ID", job.Id)
+	frame.AppendField("Name", jobName)
+	frame.AppendField("Application", job.Specification.Application.Name)
+	frame.AppendField("Version", job.Specification.Application.Version)
+	frame.AppendField("Provider", k8sStatusProviderLabel(job.Specification.Product.Provider))
+	frame.AppendField("Machine type", job.Specification.Product.Id)
+	frame.AppendField("Machine category", job.Specification.Product.Category)
+	frame.AppendField("Status", jobStatusLabel(job.Status.State))
+	frame.AppendField("Project", project)
+	frame.AppendField("Created at", cli.FormatTime(job.CreatedAt))
+	frame.Print()
+	return nil
 }
 
 func (c JobListCommand) Execute() error {

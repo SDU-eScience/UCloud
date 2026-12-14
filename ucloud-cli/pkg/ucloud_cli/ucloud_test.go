@@ -280,6 +280,14 @@ func TestVMCreateTemplateFlags(t *testing.T) {
 	assert.True(t, concrete.Stdout)
 }
 
+func TestVMCreateMachineFlag(t *testing.T) {
+	cmd, err := Parse([]string{"vm", "create", "--image", "vm-ubuntu", "--machine", "cpu-intel-skylake-1"})
+	assert.NoError(t, err)
+	concrete, ok := cmd.(*command.VMCreateCommand)
+	assert.True(t, ok)
+	assert.Equal(t, "cpu-intel-skylake-1", concrete.Machine)
+}
+
 func TestJobList(t *testing.T) {
 	input := []string{"job", "list", "--workspace", "test-workspace", "--provider", "k8s", "--app", "terminal-ubuntu"}
 	cmd, err := Parse(input)
@@ -665,20 +673,57 @@ func TestSshKeyList(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestSshKeyAdd(t *testing.T) {
+func createSshKeyForTest(t *testing.T) (string, func()) {
+	t.Helper()
 	keyPath := filepath.Join(t.TempDir(), "id_test.pub")
 	err := os.WriteFile(keyPath, []byte(testPublicKey), 0o600)
-	assert.NoError(t, err)
-	input := []string{"ssh-key", "add", "myfoobarkey", keyPath}
+	if !assert.NoError(t, err) {
+		return "", func() {}
+	}
+
+	name := fmt.Sprintf("ssh-key-test-%s", util.UUid())
+	input := []string{"ssh-key", "add", name, keyPath}
 	cmd, err := Parse(input)
-	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) {
+		return "", func() {}
+	}
+	concrete := cmd.(*command.SSHKeyAddCommand)
+	if !assert.NoError(t, cmd.Execute()) {
+		return "", func() {}
+	}
+	if !assert.NotEmpty(t, concrete.Id) {
+		return "", func() {}
+	}
+
+	removed := false
+	remove := func() {
+		if removed {
+			return
+		}
+		removeCmd, err := Parse([]string{"ssh-key", "remove", concrete.Id})
+		if !assert.NoError(t, err) || !assert.NotNil(t, removeCmd) {
+			return
+		}
+		if !assert.NoError(t, removeCmd.Execute()) {
+			return
+		}
+		removed = true
+	}
+	t.Cleanup(remove)
+	return concrete.Id, remove
+}
+
+func TestSshKeyAdd(t *testing.T) {
+	id, _ := createSshKeyForTest(t)
+	assert.NotEmpty(t, id)
 }
 
 func TestSshKeyGet(t *testing.T) {
-	input := []string{"ssh-key", "get", "myfoobarkey"}
+	id, _ := createSshKeyForTest(t)
+	if !assert.NotEmpty(t, id) {
+		return
+	}
+	input := []string{"ssh-key", "get", id}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -686,13 +731,36 @@ func TestSshKeyGet(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestSshKeyDelete(t *testing.T) {
-	input := []string{"ssh-key", "delete", "myfoobarkey"}
-	cmd, err := Parse(input)
+func TestSshKeyRemove(t *testing.T) {
+	_, remove := createSshKeyForTest(t)
+	remove()
+}
+
+func TestSshKeyRmAlias(t *testing.T) {
+	cmd, err := Parse([]string{"ssh-key", "rm", "5"})
 	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	assert.IsType(t, &command.SSHKeyRemoveCommand{}, cmd)
+}
+
+func TestRemoveRmAliasesParse(t *testing.T) {
+	tests := []struct {
+		args []string
+		want command.Command
+	}{
+		{args: []string{"vm", "rm", "123"}, want: &command.VMRemoveCommand{}},
+		{args: []string{"private-network", "rm", "test"}, want: &command.PrivateNetworkRemoveCommand{}},
+		{args: []string{"public-ip", "rm", "123"}, want: &command.PublicIPRemoveCommand{}},
+		{args: []string{"public-link", "rm", "test"}, want: &command.PublicLinkRemoveCommand{}},
+		{args: []string{"k8s", "rm", "test"}, want: &command.K8sClusterRemoveCommand{}},
+		{args: []string{"k8s-clusters", "rm", "test"}, want: &command.K8sClusterRemoveCommand{}},
+	}
+
+	for _, test := range tests {
+		cmd, err := Parse(test.args)
+		if assert.NoError(t, err, "Parse(%v)", test.args) {
+			assert.IsType(t, test.want, cmd, "Parse(%v)", test.args)
+		}
+	}
 }
 
 func TestPublicIPList(t *testing.T) {
@@ -728,9 +796,9 @@ func TestPublicIPListByIP(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestPublicIPDelete(t *testing.T) {
+func TestPublicIPRemove(t *testing.T) {
 	createPublicIP(t)
-	input := []string{"public-ip", "delete", "--ip", "10.99.0.4-10.99.0.20", "--ip", "10.99.0.2"}
+	input := []string{"public-ip", "remove", "--ip", "10.99.0.4-10.99.0.20", "--ip", "10.99.0.2"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -738,9 +806,9 @@ func TestPublicIPDelete(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestPublicIPDeleteCidr(t *testing.T) {
+func TestPublicIPRemoveCidr(t *testing.T) {
 	createPublicIP(t)
-	input := []string{"public-ip", "delete", "--ip", "10.99.0.2"}
+	input := []string{"public-ip", "remove", "--ip", "10.99.0.2"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -748,9 +816,9 @@ func TestPublicIPDeleteCidr(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestPublicIPDeleteById(t *testing.T) {
+func TestPublicIPRemoveById(t *testing.T) {
 	id := createPublicIP(t)
-	input := []string{"public-ip", "delete", "--id", id}
+	input := []string{"public-ip", "rm", id}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -831,11 +899,11 @@ func TestPublicLinkGet(t *testing.T) {
 	assert.NoError(t, err)
 
 	// deleting the link to be able to rerun the test
-	deletePublicLink(t, "get-test-link")
+	removePublicLink(t, "get-test-link")
 }
 
-func deletePublicLink(t *testing.T, name string) {
-	input := []string{"public-link", "delete", name, "--workspace", Workspace}
+func removePublicLink(t *testing.T, name string) {
+	input := []string{"public-link", "remove", name, "--workspace", Workspace}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -843,8 +911,8 @@ func deletePublicLink(t *testing.T, name string) {
 	assert.NoError(t, err)
 }
 
-func TestPublicLinkDelete(t *testing.T) {
-	deletePublicLink(t, "foobarlink")
+func TestPublicLinkRemove(t *testing.T) {
+	removePublicLink(t, "foobarlink")
 }
 
 func TestPrivateNetworkList(t *testing.T) {
@@ -865,7 +933,7 @@ func TestPrivateNetworkGet(t *testing.T) {
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
 	assert.NoError(t, err)
-	deletePrivateNetwork(t, name)
+	removePrivateNetwork(t, name)
 }
 
 func createPrivateNetwork(t *testing.T, name string) string {
@@ -883,8 +951,8 @@ func TestPrivateNetworkCreate(t *testing.T) {
 	createPrivateNetwork(t, "mynetwork")
 }
 
-func deletePrivateNetwork(t *testing.T, name ...string) {
-	input := []string{"private-network", "delete"}
+func removePrivateNetwork(t *testing.T, name ...string) {
+	input := []string{"private-network", "remove"}
 	input = append(input, name...)
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
@@ -893,8 +961,8 @@ func deletePrivateNetwork(t *testing.T, name ...string) {
 	assert.NoError(t, err)
 }
 
-func TestPrivateNetworkDelete(t *testing.T) {
-	deletePrivateNetwork(t, "mynetwork", "lolex")
+func TestPrivateNetworkRemove(t *testing.T) {
+	removePrivateNetwork(t, "mynetwork", "lolex")
 }
 
 func TestPrivateNetworkMembers(t *testing.T) {
@@ -906,7 +974,7 @@ func TestPrivateNetworkMembers(t *testing.T) {
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
 	assert.NoError(t, err)
-	deletePrivateNetwork(t, name)
+	removePrivateNetwork(t, name)
 }
 
 func waitForJobState(t *testing.T, jobId string, state orcapi.JobState, timeout time.Duration) orcapi.Job {
@@ -1080,4 +1148,15 @@ func TestVMMachineTypeWithWorkspace(t *testing.T) {
 	assert.Equal(t, Workspace, concrete.Workspace)
 	err = cmd.Execute()
 	assert.NoError(t, err)
+}
+
+func TestVMMachineTypeWithoutProvider(t *testing.T) {
+	input := []string{"vm", "machine-type"}
+	cmd, err := Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+
+	concrete := cmd.(*command.VMMachineTypeCommand)
+	assert.Empty(t, concrete.Provider)
+	assert.NoError(t, cmd.Execute())
 }

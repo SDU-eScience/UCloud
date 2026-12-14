@@ -33,9 +33,9 @@ type PublicLinkCreateCommand struct {
 	Id string
 }
 
-type PublicLinkDeleteCommand struct {
+type PublicLinkRemoveCommand struct {
 	Name      []string `positional:"name" usage:"Public link name"`
-	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to delete link from"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to remove link from"`
 }
 
 var PublicLinkCommands = map[string]CommandFunc{
@@ -45,8 +45,11 @@ var PublicLinkCommands = map[string]CommandFunc{
 	"create": func() Command {
 		return &PublicLinkCreateCommand{}
 	},
-	"delete": func() Command {
-		return &PublicLinkDeleteCommand{}
+	"remove": func() Command {
+		return &PublicLinkRemoveCommand{}
+	},
+	"rm": func() Command {
+		return &PublicLinkRemoveCommand{}
 	},
 }
 
@@ -179,7 +182,7 @@ func (c *PublicLinkCreateCommand) Execute() error {
 	return nil
 }
 
-func (c PublicLinkDeleteCommand) Execute() error {
+func (c PublicLinkRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
 	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
 	if err != nil {
@@ -192,13 +195,13 @@ func (c PublicLinkDeleteCommand) Execute() error {
 		return err
 	}
 
-	deletedLinks := make([]string, 0)
+	removedLinks := make([]string, 0)
 	notFoundLinks := make([]string, 0)
 	for _, name := range c.Name {
 		found, ok := links[name]
 		if ok {
 			request.Items = append(request.Items, fnd.FindByStringId{Id: found.Id})
-			deletedLinks = append(deletedLinks, name)
+			removedLinks = append(removedLinks, name)
 		} else {
 			notFoundLinks = append(notFoundLinks, name)
 		}
@@ -209,9 +212,9 @@ func (c PublicLinkDeleteCommand) Execute() error {
 	}
 	_, httpDeleteErr := orcapi.IngressesDelete.Invoke(request)
 	if httpDeleteErr.AsError() != nil {
-		return fmt.Errorf("failed to delete public link: %s", httpDeleteErr.Why)
+		return fmt.Errorf("failed to remove public link: %s", httpDeleteErr.Why)
 	}
-	fmt.Printf("Successfully deleted public link %v\n", deletedLinks)
+	fmt.Printf("Successfully removed public link %v\n", removedLinks)
 	if len(notFoundLinks) > 0 {
 		fmt.Printf("public link with name %v wasn't found\n", notFoundLinks)
 	}
