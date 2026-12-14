@@ -30,6 +30,7 @@ func k8sCommandTree() *CommandNode {
 		"releases":   commandLeaf(func() Command { return &K8sClusterReleasesCommand{} }),
 		"create":     commandLeaf(func() Command { return &K8sClusterCreateCommand{} }),
 		"list":       commandLeaf(func() Command { return &K8sClusterListCommand{} }),
+		"ls":         commandLeaf(func() Command { return &K8sClusterListCommand{} }),
 		"status":     commandLeaf(func() Command { return &K8sClusterStatusCommand{} }),
 		"kubeconfig": commandLeaf(func() Command { return &K8sClusterKubeconfigCommand{} }),
 		"scale": commandLeaf(func() Command {

@@ -15,17 +15,17 @@ import (
 var linkNameRegex = regexp.MustCompile(`-(.*?)\.`)
 
 type PublicLinkListCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to list links from"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list links from"`
 }
 
 type PublicLinkGetCommand struct {
 	Name      string `positional:"name" usage:"Public link name"`
-	Workspace string `flag:"workspace" usage:"Workspace to get link from"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to get link from"`
 }
 
 type PublicLinkCreateCommand struct {
 	Provider  string `flag:"provider"`
-	Workspace string `flag:"workspace"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to create link in"`
 	Name      string `positional:"name" usage:"Public link name"`
 	Domain    string `flag:"domain" usage:"Domain"`
 	Product   string `flag:"product" usage:"Product"`
@@ -35,11 +35,12 @@ type PublicLinkCreateCommand struct {
 
 type PublicLinkDeleteCommand struct {
 	Name      []string `positional:"name" usage:"Public link name"`
-	Workspace string   `flag:"workspace" usage:"Workspace to delete link from"`
+	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to delete link from"`
 }
 
 var PublicLinkCommands = map[string]CommandFunc{
 	"list": func() Command { return &PublicLinkListCommand{} },
+	"ls":   func() Command { return &PublicLinkListCommand{} },
 	"get":  func() Command { return &PublicLinkGetCommand{} },
 	"create": func() Command {
 		return &PublicLinkCreateCommand{}
@@ -50,10 +51,18 @@ var PublicLinkCommands = map[string]CommandFunc{
 }
 
 func retrievePublicLinks() (map[string]orcapi.Ingress, error) {
-	result, httpErr := orcapi.IngressesBrowse.Invoke(orcapi.IngressesBrowseRequest{})
+	flags := orcapi.ResourceFlags{
+		IncludeOthers:  true,
+		IncludeUpdates: true,
+	}
+	request := orcapi.IngressesBrowseRequest{}
+	request.ResourceFlags = flags
+	result, httpErr := orcapi.IngressesBrowse.Invoke(request)
+
 	links := make(map[string]orcapi.Ingress)
-	if httpErr.AsError() != nil {
-		return nil, fmt.Errorf("failed to list public links: %s", httpErr.Why)
+	err := shared.HandleHttpErr(httpErr)
+	if err != nil {
+		return nil, err
 	}
 	match := ""
 	for _, link := range result.Items {
@@ -72,7 +81,7 @@ func printPublicLinks(links map[string]orcapi.Ingress) {
 	t.AppendHeader("Name")
 	t.AppendHeader("Link")
 	t.AppendHeader("State")
-	t.AppendHeader("CreatedAt")
+	t.AppendHeader("Created")
 	for name, v := range links {
 		t.Cell("%v", name)
 		t.Cell("%v", v.Specification.Domain)
@@ -101,16 +110,28 @@ func (c PublicLinkGetCommand) Execute() error {
 	if err != nil {
 		return err
 	}
-	retreived, err := retrievePublicLinks()
+	retrieved, err := retrievePublicLinks()
 	if err != nil {
 		return err
 	}
-	link, ok := retreived[c.Name]
+	link, ok := retrieved[c.Name]
 	if !ok {
 		return fmt.Errorf("public link %s not found", c.Name)
 	}
 	printPublicLinks(map[string]orcapi.Ingress{c.Name: link})
 	return nil
+}
+
+func FindPublicLinkId(name string) (string, error) {
+	links, err := retrievePublicLinks()
+	if err != nil {
+		return "", err
+	}
+	link, ok := links[name]
+	if !ok {
+		return "", fmt.Errorf("public link %s not found", name)
+	}
+	return link.Id, nil
 }
 
 func (c *PublicLinkCreateCommand) Execute() error {

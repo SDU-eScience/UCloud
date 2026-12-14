@@ -19,6 +19,16 @@ _ucloud() {
     if (( CURRENT >= {{ leaf.FirstWord }} )) && [[ "${(j: :)words[2,{{ leaf.PathEnd }}]}" == "{{ leaf.Path }}" ]]; then
         local -a flags
         flags=()
+{%- if leaf.FileFlags %}
+        case "$words[CURRENT-1]" in
+{%- for fileFlag in leaf.FileFlags %}
+            {{ fileFlag }})
+                _files
+                return
+                ;;
+{%- endfor %}
+        esac
+{%- endif %}
 {%- for positional in leaf.Positionals %}
         if (( CURRENT == {{ positional.Word }} )); then
             flags+=( '{{ positional.Spec }}' '' )

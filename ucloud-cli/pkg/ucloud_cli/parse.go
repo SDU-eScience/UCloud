@@ -11,7 +11,7 @@ func bindCommand(args []string, cmd any) error {
 	if parser, ok := cmd.(com.ArgumentParser); ok {
 		return parser.ParseArguments(args)
 	}
-	_, err := com.ArgsBind(args, cmd, com.ArgsBindOptions{})
+	_, err := com.ArgsBind(args, cmd, com.ArgsBindOptions{ShortFlags: true})
 	return err
 }
 

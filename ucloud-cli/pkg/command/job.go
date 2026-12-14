@@ -3,9 +3,11 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	apm "ucloud.dk/shared/pkg/accounting"
 	"ucloud.dk/shared/pkg/cli"
@@ -16,27 +18,49 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/shared"
 )
 
+func JobAppCommandGroup() *CommandNode {
+	return commandGroup(map[string]*CommandNode{
+		"search": commandLeaf(func() Command {
+			return &AppSearchCommand{}
+		}),
+		"get": commandLeaf(func() Command {
+			return &AppJobGetCommand{}
+		}),
+		"categories": commandLeaf(func() Command {
+			return &AppCategoriesCommand{}
+		}),
+		"list": commandLeaf(func() Command { return &AppJobListCommand{} }),
+		"ls":   commandLeaf(func() Command { return &AppJobListCommand{} }),
+	})
+}
+
 type JobGetCommand struct {
 	JobID  string `positional:"job-id" usage:"Job ID" required:"true"`
 	Output string `flag:"output" usage:"Output format: table or json"`
 }
 
 type JobListCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to list jobs for"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list jobs for"`
 	State     string `flag:"state" usage:"Job state"`
 	App       string `flag:"app" usage:"Application name"`
 	Provider  string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
-	App        string            `flag:"app" usage:"Application name"`
-	Product    string            `flag:"product" usage:"Product name"`
+	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)"`
+	Machine    string            `flag:"machine" usage:"Product name"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
 	Folder     string            `flag:"folder" usage:"Folder path to mount, e.g. /19/mysubdrive/"`
 	PublicLink string            `flag:"public-link" usage:"Public link"`
-	Workspace  string            `flag:"workspace" usage:"Workspace to create the job in"`
+	Workspace  string            `flag:"workspace" short:"ws" usage:"Workspace to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
+	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
+	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input"`
+	Template   bool              `flag:"template" usage:"Write a YAML template instead of creating a job"`
+	Save       string            `flag:"save" usage:"Template file path"`
+	Stdout     bool              `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
+	Force      bool              `flag:"force" usage:"Overwrite the template file if it already exists"`
 
 	// Internal use
 	Id string
@@ -49,7 +73,7 @@ type JobRenameCommand struct {
 
 type JobSearchCommand struct {
 	JobName   string `positional:"job-name" usage:"Job name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to search jobs in"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
 }
 
 type JobExtendCommand struct {
@@ -67,15 +91,21 @@ type JobTerminateCommand struct {
 
 type JobLogsCommand struct {
 	JobID     string `positional:"job-id" usage:"Job ID"`
-	Workspace string `flag:"workspace" usage:"Workspace to search jobs in"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
 	Provider  string `flag:"provider" usage:"Provider"`
 	Follow    bool   `flag:"follow" usage:"Follow logs"`
 }
 
+type JobMachineTypeCommand struct {
+	Provider  string `flag:"provider" usage:"Provider"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+}
+
 type JobShellCommand struct {
-	JobID   string `positional:"job-id" usage:"Job ID"`
-	Rank    int    `flag:"rank" usage:"Rank" default:"0"`
-	Browser bool   `flag:"browser" usage:"Browser to use"`
+	JobID     string `positional:"job-id" usage:"Job ID"`
+	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
+	Browser   bool   `flag:"browser" usage:"Browser to use"`
+	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
 }
 
 // open primary interface to the job, if one eixst (web or VNC in a browser)
@@ -98,22 +128,34 @@ type JobDetachCommand struct {
 	PublicIp string `flag:"public-ip" usage:"Public IP"`
 }
 
-var JobCommands = map[string]CommandFunc{
-	"rename":    func() Command { return &JobRenameCommand{} },
-	"search":    func() Command { return &JobSearchCommand{} },
-	"extend":    func() Command { return &JobExtendCommand{} },
-	"list":      func() Command { return &JobListCommand{} },
-	"get":       func() Command { return &JobGetCommand{} },
-	"create":    func() Command { return &JobCreateCommand{} },
-	"terminate": func() Command { return &JobTerminateCommand{} },
-	"resume":    func() Command { return &JobResumeCommand{} },
-	// Attach and detach
-	"attach": func() Command { return &JobAttachCommand{} },
-	"detach": func() Command { return &JobDetachCommand{} },
-	// Interactive commands
-	"open":  func() Command { return &JobOpenCommand{} },
-	"shell": func() Command { return &JobShellCommand{} },
-	"logs":  func() Command { return &JobLogsCommand{} },
+func jobCommandTree() *CommandNode {
+	return commandGroup(map[string]*CommandNode{
+		"rename":       commandLeaf(func() Command { return &JobRenameCommand{} }),
+		"search":       commandLeaf(func() Command { return &JobSearchCommand{} }),
+		"extend":       commandLeaf(func() Command { return &JobExtendCommand{} }),
+		"list":         commandLeaf(func() Command { return &JobListCommand{} }),
+		"ls":           commandLeaf(func() Command { return &JobListCommand{} }), // alias for "list"
+		"get":          commandLeaf(func() Command { return &JobGetCommand{} }),
+		"create":       commandLeaf(func() Command { return &JobCreateCommand{} }),
+		"terminate":    commandLeaf(func() Command { return &JobTerminateCommand{} }),
+		"resume":       commandLeaf(func() Command { return &JobResumeCommand{} }),
+		"attach":       commandLeaf(func() Command { return &JobAttachCommand{} }),
+		"detach":       commandLeaf(func() Command { return &JobDetachCommand{} }),
+		"open":         commandLeaf(func() Command { return &JobOpenCommand{} }),
+		"shell":        commandLeaf(func() Command { return &JobShellCommand{} }),
+		"logs":         commandLeaf(func() Command { return &JobLogsCommand{} }),
+		"machine-type": commandLeaf(func() Command { return &JobMachineTypeCommand{} }),
+		"app":          JobAppCommandGroup(),
+	})
+}
+
+func (c *JobCreateCommand) HelpNotes() []string {
+	return []string{
+		"Use --app name:version to pin an application version, for example --app terminal-ubuntu:1.0.1.",
+		"Use app get <name> to list the application's parameters.",
+		"Use --template to generate a YAML job template. Use --save to change the path, --stdout to print it, and --force to overwrite.",
+		"Use --file to create a job from YAML, or - to read from standard input.",
+	}
 }
 
 func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
@@ -121,8 +163,8 @@ func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
 		JobFlags: filter,
 	})
 
-	if httpErr.AsError() != nil {
-		return map[string][]orcapi.Job{}, fmt.Errorf("failed to list jobs: %s", httpErr.Why)
+	if err := shared.HandleHttpErrCtx("failed to list jobs", httpErr); err != nil {
+		return map[string][]orcapi.Job{}, err
 	}
 	jobs := make(map[string][]orcapi.Job)
 	for _, job := range result.Items {
@@ -133,19 +175,28 @@ func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
 	return jobs, nil
 }
 
-func printJobs(jobsMap map[string][]orcapi.Job) {
+func printJobs(jobsMap map[string][]orcapi.Job) error {
+	providers := make(map[string]orcapi.ProviderBranding)
+	if len(jobsMap) > 0 {
+		result, httpErr := orcapi.ProviderBrandingBrowse.Invoke(util.Empty{})
+		if httpErr != nil {
+			return fmt.Errorf("failed to retrieve provider branding: %s", httpErr.Why)
+		}
+		providers = result.Providers
+	}
+
 	t := termio.Table{}
 	t.AppendHeader("Provider")
 	t.AppendHeader("Application")
-	t.AppendHeader("JobId")
-	t.AppendHeader("JobName")
-	t.AppendHeader("JobStatus")
+	t.AppendHeader("Id")
+	t.AppendHeader("Name")
+	t.AppendHeader("Status")
 	t.AppendHeader("Owner")
-	t.AppendHeader("JobStartTime")
+	t.AppendHeader("SubmissionTime")
 
 	for _, jobMap := range jobsMap {
 		for _, job := range jobMap {
-			t.Cell("%v", job.Specification.Product.Provider)
+			t.Cell("%v", jobProviderLabel(job.Specification.Product.Provider, providers))
 			t.Cell("%v", job.Specification.Application.Name)
 			t.Cell(job.Id)
 			t.Cell("%v", job.Specification.Name)
@@ -155,6 +206,25 @@ func printJobs(jobsMap map[string][]orcapi.Job) {
 		}
 	}
 	t.Print()
+	return nil
+}
+
+func jobProviderLabel(providerId string, providers map[string]orcapi.ProviderBranding) string {
+	branding, ok := providers[providerId]
+	if !ok {
+		return providerId
+	}
+	title := strings.TrimSpace(branding.ShortTitle)
+	if title == "" {
+		title = strings.TrimSpace(branding.Title)
+	}
+	if title == "" {
+		return providerId
+	}
+	if strings.EqualFold(title, providerId) || strings.HasSuffix(strings.ToLower(title), "/"+strings.ToLower(providerId)) {
+		return title
+	}
+	return title + "/" + providerId
 }
 
 func (c JobRenameCommand) Execute() error {
@@ -206,8 +276,7 @@ func (c JobSearchCommand) Execute() error {
 		jobs[repoName] = append(jobs[repoName], job)
 	}
 	fmt.Printf("Jobs of %v\n", wsName)
-	printJobs(jobs)
-	return nil
+	return printJobs(jobs)
 }
 
 func (c JobExtendCommand) Execute() error {
@@ -282,7 +351,7 @@ func printJobDetails(job orcapi.Job) {
 	t.Cell("%v", job.Specification.Application.Version)
 	t.Cell("Provider")
 	t.Cell("%v", job.Specification.Product.Provider)
-	t.Cell("Product")
+	t.Cell("Machine")
 	t.Cell("%v", job.Specification.Product.Id)
 	t.Cell("ProductCategory")
 	t.Cell("%v", job.Specification.Product.Category)
@@ -302,19 +371,25 @@ func (c JobListCommand) Execute() error {
 		return err
 	}
 
-	filter := orcapi.JobFlags{
-		FilterType:        util.OptValue(orcapi.JobTypeFilterJobsOnly),
-		FilterState:       util.OptValue(orcapi.JobState(c.State)),
-		FilterApplication: util.OptValue(c.App),
-	}
-	filter.FilterProvider = util.OptValue(c.Provider)
+	filter := jobListFilter(c)
 	jobs, err := retrieveJobs(filter)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Jobs of %v\n", currentWs)
-	printJobs(jobs)
-	return nil
+	return printJobs(jobs)
+}
+
+func jobListFilter(command JobListCommand) orcapi.JobFlags {
+	filter := orcapi.JobFlags{
+		FilterType:        util.OptValue(orcapi.JobTypeFilterJobsOnly),
+		FilterApplication: util.OptValue(command.App),
+	}
+	if command.State != "" {
+		filter.FilterState = util.OptValue(orcapi.JobState(command.State))
+	}
+	filter.FilterProvider = util.OptValue(command.Provider)
+	return filter
 }
 
 // looks up an application by its name (e.g. "terminal-ubuntu").
@@ -341,7 +416,7 @@ func findApp(appName string) (*orcapi.Application, error) {
 		if request.AppVersion.Present {
 			return nil, appVersionNotFoundError(request.AppName, request.AppVersion.Value, httpErr.Why)
 		}
-		return nil, fmt.Errorf("no application found with name %s: %s", appName, httpErr.Why)
+		return nil, shared.HandleHttpErrCtx(fmt.Sprintf("no application found with name %s", appName), httpErr)
 	}
 	return &app, nil
 }
@@ -502,13 +577,22 @@ func validatePublicLinkForJob(link *orcapi.Ingress, productProvider string) erro
 }
 
 func buildParameters(app *orcapi.Application, userParams map[string]string) (map[string]orcapi.AppParameterValue, error) {
-	if len(userParams) == 0 {
-		return map[string]orcapi.AppParameterValue{}, nil
-	}
-
 	declared := make(map[string]orcapi.ApplicationParameter)
 	for _, p := range app.Invocation.Parameters {
 		declared[p.Name] = p
+	}
+
+	missing := make([]string, 0)
+	for _, p := range app.Invocation.Parameters {
+		if !p.Optional {
+			if _, supplied := userParams[p.Name]; !supplied {
+				missing = append(missing, p.Name)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("missing required parameter(s) for application %s: %s", app.Metadata.Name, strings.Join(missing, ", "))
 	}
 
 	result := make(map[string]orcapi.AppParameterValue, len(userParams))
@@ -562,7 +646,7 @@ func parseParameterValue(param orcapi.ApplicationParameter, rawValue string) (or
 }
 
 func createApp(job *JobCreateCommand, app *orcapi.Application, extraResources ...orcapi.AppParameterValue) error {
-	product, err := findProductForApp(app, job.Product)
+	product, err := findProductForApp(app, job.Machine)
 	if err != nil {
 		return err
 	}
@@ -629,11 +713,40 @@ func createApp(job *JobCreateCommand, app *orcapi.Application, extraResources ..
 }
 
 func (c *JobCreateCommand) Execute() error {
-	cfg := shared.InitializeUCloudClient()
-
-	if c.App == "" {
-		return fmt.Errorf("this command requires an application, use --app <name>")
+	if c.File != "" && c.Template {
+		return fmt.Errorf("--file cannot be combined with --template")
 	}
+	if c.Template {
+		return c.executeTemplate()
+	}
+	if c.Save != "" {
+		return fmt.Errorf("--save requires --template")
+	}
+	if c.Stdout {
+		return fmt.Errorf("--stdout requires --template")
+	}
+	if c.Force {
+		return fmt.Errorf("--force requires --template")
+	}
+
+	if c.File != "" {
+		spec, err := c.readTemplateFile()
+		if err != nil {
+			return err
+		}
+		c.App = spec.App
+		c.Machine = spec.Machine
+		c.Name = spec.Name
+		c.Duration = spec.Duration
+		c.SSH = spec.SSH
+		c.Folder = spec.Folder
+		c.PublicLink = spec.PublicLink
+		c.Parameters = spec.Parameters
+	} else if c.App == "" {
+		return fmt.Errorf("this command requires an application, use --app <name> or --file <file>")
+	}
+
+	cfg := shared.InitializeUCloudClient()
 
 	// Jobs are created in the context of a workspace (defaults to the
 	// personal workspace if none is active).
@@ -647,7 +760,101 @@ func (c *JobCreateCommand) Execute() error {
 		return appErr
 	}
 
-	return createApp(c, foundApp)
+	if err := createApp(c, foundApp); err != nil {
+		return err
+	}
+	if c.Wait {
+		return waitForJobStart(c.Id)
+	}
+	return nil
+}
+
+const (
+	jobWaitTimeout      = 30 * time.Minute
+	jobWaitPollInterval = 2 * time.Second
+)
+
+func waitForJobStart(jobId string) error {
+	progress := termio.NewProgressList(os.Stdout, fmt.Sprintf("Waiting for job %s", jobId))
+	progress.SetItem(termio.ProgressItem{
+		Key:    "job",
+		Label:  "Job",
+		Status: "Waiting for the job to start",
+		State:  termio.ProgressRunning,
+	})
+	progress.Start()
+	defer progress.Stop()
+
+	deadline := time.Now().Add(jobWaitTimeout)
+	for {
+		job, httpErr := orcapi.JobsRetrieve.Invoke(orcapi.JobsRetrieveRequest{Id: jobId})
+		if httpErr != nil {
+			progress.SetItem(termio.ProgressItem{
+				Key:    "job",
+				Label:  "Job",
+				Status: "Failed to retrieve job status",
+				State:  termio.ProgressFailure,
+			})
+			return fmt.Errorf("failed to wait for job %s: %s", jobId, httpErr.Why)
+		}
+
+		switch job.Status.State {
+		case orcapi.JobStateRunning:
+			progress.SetItem(termio.ProgressItem{
+				Key:    "job",
+				Label:  "Job",
+				Status: "Job is running",
+				State:  termio.ProgressSuccess,
+			})
+			return nil
+		case orcapi.JobStateSuccess:
+			progress.SetItem(termio.ProgressItem{
+				Key:    "job",
+				Label:  "Job",
+				Status: "Job completed",
+				State:  termio.ProgressSuccess,
+			})
+			return nil
+		case orcapi.JobStateFailure, orcapi.JobStateExpired:
+			progress.SetItem(termio.ProgressItem{
+				Key:    "job",
+				Label:  "Job",
+				Status: fmt.Sprintf("Job ended with state %s", job.Status.State),
+				State:  termio.ProgressFailure,
+			})
+			return fmt.Errorf("job %s ended with state %s before it started running", jobId, job.Status.State)
+		case orcapi.JobStateSuspended:
+			progress.SetItem(termio.ProgressItem{
+				Key:    "job",
+				Label:  "Job",
+				Status: "Job is suspended",
+				State:  termio.ProgressWarning,
+			})
+			return fmt.Errorf("job %s was suspended before it started running", jobId)
+		}
+
+		status := "Waiting for the job to start"
+		if job.Status.State != "" {
+			status = fmt.Sprintf("Waiting for the job to start (%s)", job.Status.State)
+		}
+		progress.SetItem(termio.ProgressItem{
+			Key:    "job",
+			Label:  "Job",
+			Status: status,
+			State:  termio.ProgressRunning,
+		})
+
+		if time.Until(deadline) <= 0 {
+			progress.SetItem(termio.ProgressItem{
+				Key:    "job",
+				Label:  "Job",
+				Status: "Timed out waiting for the job to start",
+				State:  termio.ProgressFailure,
+			})
+			return fmt.Errorf("job %s did not start within %s (last state: %s)", jobId, jobWaitTimeout, job.Status.State)
+		}
+		time.Sleep(jobWaitPollInterval)
+	}
 }
 
 func (c JobTerminateCommand) Execute() error {
@@ -702,10 +909,17 @@ func (c JobOpenCommand) Execute() error {
 }
 
 func (c JobShellCommand) Execute() error {
-	return shared.JobShell(c.JobID, c.Rank, c.Browser)
+	return shared.JobShell(c.JobID, c.Rank, c.Browser, c.Workspace)
 }
 
 func (c JobLogsCommand) Execute() error {
 	shared.InitializeUCloudClient()
 	return shared.JobLogs(c.JobID, c.Workspace, c.Provider, c.Follow)
+}
+
+func (c JobMachineTypeCommand) Execute() error {
+	return ListProducts(ComputeProductsCommand{
+		Provider:  c.Provider,
+		Workspace: c.Workspace,
+	}, MachineTypeSupportJob)
 }

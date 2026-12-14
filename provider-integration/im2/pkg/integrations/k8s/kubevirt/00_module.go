@@ -1603,6 +1603,7 @@ func StartScheduledJob(job *orc.Job, rank int, node string, cpuMillis int) *util
 				CPU: &kvcore.CPU{
 					Cores:   max(1, uint32(machine.Cpu/2)),
 					Threads: 2, // NOTE(Dan): This is threads-per core, not threads in total. Learned that the hard way.
+					Model:   kvcore.CPUModeHostPassthrough,
 				},
 				Memory: &kvcore.Memory{
 					Guest: k8sresource.NewScaledQuantity(int64(machine.MemoryInGigs), k8sresource.Giga),

@@ -99,8 +99,15 @@ func retrieveInteractiveSession(jobId string, rank int, targetName string, openD
 	return &session.Responses[0], nil
 }
 
-func JobShell(jobId string, rank int, browser bool) error {
+func JobShell(jobId string, rank int, browser bool, workspaceName ...string) error {
 	cfg := InitializeUCloudClient()
+	workspace := ""
+	if len(workspaceName) > 0 {
+		workspace = workspaceName[0]
+	}
+	if _, err := SetOrUseDefaultWorkspace(cfg, workspace); err != nil {
+		return err
+	}
 	job, err := findJobById(jobId)
 	if err != nil {
 		return err

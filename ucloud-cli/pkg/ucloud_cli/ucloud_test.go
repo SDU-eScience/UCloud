@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestComputeProductCommand(t *testing.T) {
-	input := []string{"compute", "products", "--provider", "ucloud"}
+	input := []string{"job", "machine-type", "--provider", "ucloud"}
 
 	cmd, err := Parse(input)
 
@@ -72,11 +72,11 @@ func TestWorkspaceUse(t *testing.T) {
 }
 
 func TestWorkspaceCreate(t *testing.T) {
-	input := []string{"workspace", "create", "test-juju"}
-	cmd, err := Parse(input)
-	assert.NoError(t, err)
+	cmd := command.WorkspaceCreateCommand{
+		Name: "test-juju",
+	}
 	assert.NotNil(t, cmd)
-	err = cmd.Execute()
+	err := cmd.Execute()
 	assert.NoError(t, err)
 }
 
@@ -165,12 +165,77 @@ func TestEnvironmentAdd(t *testing.T) {
 }
 
 func TestEnvironmentRemove(t *testing.T) {
-	input := []string{"environment", "remove", "foo"}
+	name := "remove-test-" + util.UUid()
+	remainingName := "remaining-test-" + util.UUid()
+	originalConfig, err := shared.ReadConfig()
+	if !assert.NoError(t, err) {
+		return
+	}
+	t.Cleanup(func() {
+		_, saveErr := shared.SaveConfig(originalConfig)
+		assert.NoError(t, saveErr)
+	})
+
+	input := []string{"environment", "add", name, "--url", "https://example.test"}
 	cmd, err := Parse(input)
-	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) || !assert.NoError(t, cmd.Execute()) {
+		return
+	}
+
+	input = []string{"environment", "add", remainingName, "--url", "https://example.test"}
+	cmd, err = Parse(input)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) || !assert.NoError(t, cmd.Execute()) {
+		return
+	}
+
+	input = []string{"environment", "use", name}
+	cmd, err = Parse(input)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) || !assert.NoError(t, cmd.Execute()) {
+		return
+	}
+
+	input = []string{"environment", "remove", name}
+	cmd, err = Parse(input)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) || !assert.NoError(t, cmd.Execute()) {
+		return
+	}
+
+	cfg, err := shared.ReadConfig()
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Empty(t, cfg.DefaultEnvironment, "removing the active environment should not select a fallback")
+	_, remainingExists := cfg.Environments[remainingName]
+	assert.True(t, remainingExists, "other environments should remain configured")
+
+	names := make([]string, 0, len(cfg.Environments))
+	for environment := range cfg.Environments {
+		names = append(names, environment)
+	}
+	for _, environment := range names {
+		input = []string{"environment", "remove", environment}
+		cmd, err = Parse(input)
+		if !assert.NoError(t, err) || !assert.NotNil(t, cmd) || !assert.NoError(t, cmd.Execute()) {
+			return
+		}
+	}
+
+	cfg, err = shared.ReadConfig()
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Empty(t, cfg.Environments, "all environments should be removable")
+	assert.Empty(t, cfg.DefaultEnvironment, "default should be empty when no environments remain")
+
+	input = []string{"environment", "add", name, "--url", "https://example.test"}
+	cmd, err = Parse(input)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) || !assert.NoError(t, cmd.Execute()) {
+		return
+	}
+	cfg, err = shared.ReadConfig()
+	if assert.NoError(t, err) {
+		assert.Equal(t, name, cfg.DefaultEnvironment, "adding the first environment should make it the default")
+	}
 }
 
 func TestEnvironmentList(t *testing.T) {
@@ -183,7 +248,7 @@ func TestEnvironmentList(t *testing.T) {
 }
 
 func TestJobCreateParams(t *testing.T) {
-	input := []string{"job", "create", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
+	input := []string{"job", "create", "--app", "terminal-ubuntu", "--param", "image=ubuntu", "--param", "cpu=1", "--param", "memory=1024"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -192,6 +257,27 @@ func TestJobCreateParams(t *testing.T) {
 	assert.NotNil(t, cmd)
 	var params = map[string]string{"image": "ubuntu", "cpu": "1", "memory": "1024"}
 	assert.Equal(t, concrete.Parameters, params)
+}
+
+func TestJobCreateTemplateFlags(t *testing.T) {
+	cmd, err := Parse([]string{"job", "create", "--app", "terminal-ubuntu", "--template", "--save", "job.yaml", "--force"})
+	assert.NoError(t, err)
+	concrete, ok := cmd.(*command.JobCreateCommand)
+	assert.True(t, ok)
+	assert.Equal(t, "terminal-ubuntu", concrete.App)
+	assert.True(t, concrete.Template)
+	assert.Equal(t, "job.yaml", concrete.Save)
+	assert.True(t, concrete.Force)
+}
+
+func TestVMCreateTemplateFlags(t *testing.T) {
+	cmd, err := Parse([]string{"vm", "create", "--image", "vm-ubuntu", "--template", "--stdout"})
+	assert.NoError(t, err)
+	concrete, ok := cmd.(*command.VMCreateCommand)
+	assert.True(t, ok)
+	assert.Equal(t, "vm-ubuntu", concrete.Image)
+	assert.True(t, concrete.Template)
+	assert.True(t, concrete.Stdout)
 }
 
 func TestJobList(t *testing.T) {
@@ -229,22 +315,33 @@ func TestJobCreateWithVersion(t *testing.T) {
 	t.Cleanup(func() { cleanupTestJob(t, concrete.Id) })
 }
 
+func TestJobCreateFromFileRejectsFlags(t *testing.T) {
+	jobFile := filepath.Join(t.TempDir(), "terminal_app_params.yaml")
+	err := os.WriteFile(jobFile, []byte("app: terminal-ubuntu\n"), 0o600)
+	assert.NoError(t, err)
+
+	cmd, err := Parse([]string{"job", "create", "--file", jobFile, "--app", "terminal-ubuntu"})
+	assert.NoError(t, err)
+	assert.Error(t, cmd.Execute(), "--file should not be combinable with --app")
+}
+
 func TestJobCreateWithProviderProduct(t *testing.T) {
 	computeProduct := FindCompute()
 	productStr := fmt.Sprintf("k8s/%s", computeProduct.Name)
 	input := []string{
 		"job", "create",
 		"--app", "terminal-almalinux",
-		"--product", productStr,
+		"--machine", productStr,
 		"--folder", "/5/",
 		"--workspace", "test-workspace",
 		"--name", "test-job",
+		"--wait",
 	}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.JobCreateCommand)
-	assert.Equal(t, productStr, concrete.Product)
+	assert.Equal(t, productStr, concrete.Machine)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 	t.Cleanup(func() { cleanupTestJob(t, concrete.Id) })
@@ -267,7 +364,7 @@ func TestJobCreateWithPublicLink(t *testing.T) {
 	input = []string{
 		"job", "create",
 		"--app", "terminal-almalinux",
-		"--product", productStr,
+		"--machine", productStr,
 		"--workspace", "test-workspace",
 		"--public-link", fullLink,
 		"--name", "test-job",
@@ -287,7 +384,7 @@ func TestJobCreateWithInvalidPublicLink(t *testing.T) {
 	input := []string{
 		"job", "create",
 		"--app", "terminal-almalinux",
-		"--product", productStr,
+		"--machine", productStr,
 		"--workspace", "test-workspace",
 		"--public-link", "no-such-link-exists",
 		"--name", "test-invalid-public-link-job",
@@ -515,7 +612,7 @@ func TestCompletion(t *testing.T) {
 }
 
 func TestAppList(t *testing.T) {
-	input := []string{"app", "list", "--category", "slurm-hpc"}
+	input := []string{"job", "app", "ls", "--category", "slurm-hpc"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -524,7 +621,7 @@ func TestAppList(t *testing.T) {
 }
 
 func TestAppCategories(t *testing.T) {
-	input := []string{"app", "categories"}
+	input := []string{"job", "app", "categories"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -533,7 +630,7 @@ func TestAppCategories(t *testing.T) {
 }
 
 func TestAppSearch(t *testing.T) {
-	input := []string{"app", "search"}
+	input := []string{"job", "app", "search"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -542,7 +639,7 @@ func TestAppSearch(t *testing.T) {
 }
 
 func TestAppGet(t *testing.T) {
-	input := []string{"app", "get", "coder"}
+	input := []string{"job", "app", "get", "coder"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -551,7 +648,7 @@ func TestAppGet(t *testing.T) {
 }
 
 func TestComputeProducts(t *testing.T) {
-	input := []string{"compute", "products", "--provider", "k8s", "--verbose"}
+	input := []string{"job", "machine-type", "--provider", "k8s"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -608,7 +705,7 @@ func TestPublicIPList(t *testing.T) {
 }
 
 func createPublicIP(t *testing.T) string {
-	input := []string{"public-ip", "create", "--rule", "1234-2345/tcp", "--rule", "12344/udp", "--workspace", Workspace}
+	input := []string{"public-ip", "create", "--rule", "1234-2345/tcp", "--rule", "12344/udp", "--ws", Workspace}
 	cmd, err := Parse(input)
 	concrete := cmd.(*command.PublicIPCreateCommand)
 	assert.NoError(t, err)
@@ -623,7 +720,7 @@ func TestPublicIPCreate(t *testing.T) {
 }
 
 func TestPublicIPListByIP(t *testing.T) {
-	input := []string{"public-ip", "list", "--ip", "10.99.0.2-10.99.0.4", "--workspace", Workspace}
+	input := []string{"public-ip", "list", "--ip", "10.99.0.2-10.99.0.4", "--ws", Workspace}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -943,7 +1040,7 @@ func TestFolderShell(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		_ = w.Close()
 	}()
-	input := []string{"folder", "shell", path, "--provider", "k8s"}
+	input := []string{"shell", path, "--provider", "k8s"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -957,6 +1054,30 @@ func TestVMList(t *testing.T) {
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
+	concrete := cmd.(*command.VMListCommand)
+	assert.Equal(t, "", concrete.Workspace)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMListWithWorkspace(t *testing.T) {
+	input := []string{"vm", "list", "--workspace", Workspace}
+	cmd, err := Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	concrete := cmd.(*command.VMListCommand)
+	assert.Equal(t, Workspace, concrete.Workspace)
+	err = cmd.Execute()
+	assert.NoError(t, err)
+}
+
+func TestVMMachineTypeWithWorkspace(t *testing.T) {
+	input := []string{"vm", "machine-type", "--provider", "K8", "--workspace", Workspace}
+	cmd, err := Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+	concrete := cmd.(*command.VMMachineTypeCommand)
+	assert.Equal(t, Workspace, concrete.Workspace)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }

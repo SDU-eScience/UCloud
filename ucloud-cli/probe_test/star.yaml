@@ -1,0 +1,210 @@
+# Create the job with: ucloud job create --file <file>
+app: star
+# name: my-job
+machine: cpu-amd-zen5-1
+# duration: 1h30m
+ssh: false
+# folder: /id/myfolder/
+# publicLink: example-domain
+parameters:
+  # Application parameters: uncomment the ones you want to use
+  # interactive: true # optional
+  # parametersFiles_var: <path> # optional, file parameters are not supported by the CLI yet
+  # runMode_var1: alignReads # optional
+  # runMode_var2: <value> # optional
+  # runThreadN_var: 2 # optional
+  # runRNGseed_var: 2 # optional
+  # genomeDir_var: <path> # optional, directory parameters are not supported by the CLI yet
+  # genomeLoad_var: LoadAndKeep # optional
+  # genomeFastaDir_var: <path> # optional, directory parameters are not supported by the CLI yet
+  # genomeChainDir_var: <path> # optional, directory parameters are not supported by the CLI yet
+  # genomeFileSizes_var: 2 # optional
+  # genomeTransformOutput_var: <value> # optional
+  # genomeChrSetMitochondrial_var: <value> # optional
+  # genomeChrBinNbits_var: 2 # optional
+  # genomeSAindexNbases_var: 2 # optional
+  # genomeSAsparseD_var: 2 # optional
+  # genomeSuffixLengthMax_var: 2 # optional
+  # genomeTransformType_var: Haploid # optional
+  # genomeTransformVCF_var: <path> # optional, file parameters are not supported by the CLI yet
+  # sjdbFileDir_var: <path> # optional, directory parameters are not supported by the CLI yet
+  # sjdbGTFfile_var: <path> # optional, file parameters are not supported by the CLI yet
+  # sjdbGTFchrPrefix_var: <value> # optional
+  # sjdbGTFfeatureExon_var: <value> # optional
+  # sjdbGTFtagExonParentTranscript_var: <value> # optional
+  # sjdbGTFtagExonParentGene_var: <value> # optional
+  # sjdbGTFtagExonParentGeneName_var: <value> # optional
+  # sjdbGTFtagExonParentGeneType_var: <value> # optional
+  # sjdbOverhang_var: 2 # optional
+  # sjdbScore_var: 2 # optional
+  # sjdbInsertSave_var: <value> # optional
+  # varVCFfile_var: <path> # optional, file parameters are not supported by the CLI yet
+  # inputBAMfile_var: <path> # optional, file parameters are not supported by the CLI yet
+  # readFilesType_var: Fastx # optional
+  # readFilesSAMattrKeep_var: <value> # optional
+  # readFilesManifest_var: <path> # optional, file parameters are not supported by the CLI yet
+  # readFilesPrefix_var: <value> # optional
+  # readFilesCommand_var: <value> # optional
+  # readMapNumber_var: 2 # optional
+  # readMatesLengthsIn_var: Equal # optional
+  # readNameSeparator_var: <value> # optional
+  # readQualityScoreBase_var: 2 # optional
+  # clipAdapterType_var: Hamming # optional
+  # clip3pNbases_var: 2 # optional
+  # clip3pAdapterSeq_var: <value> # optional
+  # clip3pAdapterMMp_var: 1.5 # optional
+  # clip3pAfterAdapterNbases_var: 2 # optional
+  # clip5pNbases_var: 2 # optional
+  # clip5pAdapterSeq_var: <value> # optional
+  # clip5pAdapterMMp_var: 1.5 # optional
+  # clip5pAfterAdapterNbases_var: 2 # optional
+  # limitGenomeGenerateRAM_var: 2 # optional
+  # limitIObufferSize_var: <value> # optional
+  # limitOutSAMoneReadBytes_var: 2 # optional
+  # limitOutSJoneRead_var: 2 # optional
+  # limitOutSJcollapsed_var: 2 # optional
+  # limitBAMsortRAM_var: 2 # optional
+  # limitSjdbInsertNsj_var: 2 # optional
+  # limitNreadsSoft_var: 2 # optional
+  # outFileNamePrefix_var: <value> # optional
+  # outTmpDir_var: <value> # optional
+  # outTmpKeep_var: None # optional
+  # outStd_var: Log # optional
+  # outReadsUnmapped_var: None # optional
+  # outQSconversionAdd_var: 2 # optional
+  # outMultimapperOrder_var: <value> # optional
+  # outSAMtype_var: <value> # optional
+  # outSAMmode_var: None # optional
+  # outSAMstrandField_var: None # optional
+  # outSAMattributes_var: <value> # optional
+  # outSAMattrIHstart_var: 2 # optional
+  # outSAMunmapped_var: <value> # optional
+  # outSAMorder_var: Paired # optional
+  # outSAMprimaryFlag_var: OneBestScore # optional
+  # outSAMreadID_var: Standard # optional
+  # outSAMmapqUnique_var: 2 # optional
+  # outSAMflagOR_var: 2 # optional
+  # outSAMflagAND_var: 2 # optional
+  # outSAMattrRGline_var: <value> # optional
+  # outSAMheaderHD_var: <value> # optional
+  # outSAMheaderPG_var: <value> # optional
+  # outSAMheaderCommentFile_var: <path> # optional, file parameters are not supported by the CLI yet
+  # outSAMfilter_var: <value> # optional
+  # outSAMmultNmax_var: 2 # optional
+  # outBAMcompression_var: 2 # optional
+  # outBAMsortingThreadN_var: 2 # optional
+  # outBAMsortingBinsN_var: 2 # optional
+  # bamRemoveDuplicatesType_var: UniqueIdentical # optional
+  # bamRemoveDuplicatesMate2basesN_var: 2 # optional
+  # outWigType_var: <value> # optional
+  # outWigStrand_var: Stranded # optional
+  # outWigReferencesPrefix_var: <value> # optional
+  # outWigNorm_var: RPM # optional
+  # outFilterType_var: Normal # optional
+  # outFilterMultimapScoreRange_var: 2 # optional
+  # outFilterMultimapNmax_var: 2 # optional
+  # outFilterMismatchNmax_var: 2 # optional
+  # outFilterMismatchNoverLmax_var: 1.5 # optional
+  # outFilterMismatchNoverReadLmax_var: 1.5 # optional
+  # outFilterScoreMin_var: 2 # optional
+  # outFilterScoreMinOverLread_var: 1.5 # optional
+  # outFilterMatchNmin_var: 2 # optional
+  # outFilterMatchNminOverLread_var: 1.5 # optional
+  # outFilterIntronMotifs_var: None # optional
+  # outFilterIntronStrands_var: RemoveInconsistentStrands # optional
+  # outSJtype_var: Standard # optional
+  # outSJfilterReads_var: All # optional
+  # outSJfilterOverhangMin_var: <value> # optional
+  # outSJfilterCountUniqueMin_var: <value> # optional
+  # outSJfilterCountTotalMin_var: <value> # optional
+  # outSJfilterDistToOtherSJmin_var: <value> # optional
+  # outSJfilterIntronMaxVsReadN_var: <value> # optional
+  # scoreGap_var: 2 # optional
+  # scoreGapNoncan_var: 2 # optional
+  # scoreGapGCAG_var: 2 # optional
+  # scoreGapATAC_var: 2 # optional
+  # scoreGenomicLengthLog2scale_var: 1.5 # optional
+  # scoreDelOpen_var: 2 # optional
+  # scoreDelBase_var: 2 # optional
+  # scoreInsOpen_var: 2 # optional
+  # scoreInsBase_var: 2 # optional
+  # scoreStitchSJshift_var: 2 # optional
+  # seedSearchStartLmax_var: 2 # optional
+  # seedSearchStartLmaxOverLread_var: 1.5 # optional
+  # seedSearchLmax_var: 2 # optional
+  # seedMultimapNmax_var: 2 # optional
+  # seedPerReadNmax_var: 2 # optional
+  # seedPerWindowNmax_var: 2 # optional
+  # seedNoneLociPerWindow_var: 2 # optional
+  # seedSplitMin_var: 2 # optional
+  # seedMapMin_var: 2 # optional
+  # alignIntronMin_var: 2 # optional
+  # alignIntronMax_var: 2 # optional
+  # alignMatesGapMax_var: 2 # optional
+  # alignSJoverhangMin_var: 2 # optional
+  # alignSJstitchMismatchNmax_var: <value> # optional
+  # alignSJDBoverhangMin_var: 2 # optional
+  # alignSplicedMateMapLmin_var: 2 # optional
+  # alignSplicedMateMapLminOverLmate_var: 1.5 # optional
+  # alignWindowsPerReadNmax_var: 2 # optional
+  # alignTranscriptsPerWindowNmax_var: 2 # optional
+  # alignTranscriptsPerReadNmax_var: 2 # optional
+  # alignEndsType_var: Local # optional
+  # alignEndsProtrude_var: <value> # optional
+  # alignSoftClipAtReferenceEnds_var: Yes # optional
+  # alignInsertionFlush_var: None # optional
+  # peOverlapNbasesMin_var: 2 # optional
+  # peOverlapMMp_var: 1.5 # optional
+  # winAnchorMultimapNmax_var: 2 # optional
+  # winBinNbits_var: 2 # optional
+  # winAnchorDistNbins_var: 2 # optional
+  # winFlankNbins_var: 2 # optional
+  # winReadCoverageRelativeMin_var: 1.5 # optional
+  # winReadCoverageBasesMin_var: 2 # optional
+  # chimOutType_var: <value> # optional
+  # chimSegmentMin_var: 2 # optional
+  # chimScoreMin_var: 2 # optional
+  # chimScoreDropMax_var: 2 # optional
+  # chimScoreSeparation_var: 2 # optional
+  # chimScoreJunctionNonGTAG_var: 2 # optional
+  # chimJunctionOverhangMin_var: 2 # optional
+  # chimSegmentReadGapMax_var: 2 # optional
+  # chimFilter_var: <value> # optional
+  # chimMainSegmentMultNmax_var: 2 # optional
+  # chimMultimapNmax_var: 2 # optional
+  # chimMultimapScoreRange_var: 2 # optional
+  # chimNonchimScoreDropMin_var: 2 # optional
+  # chimOutJunctionFormat_var: 0 # optional
+  # quantMode_var: <value> # optional
+  # quantTranscriptomeBAMcompression_var: <value> # optional
+  # quantTranscriptomeSAMoutput_var: BanSingleEnd_BanIndels_ExtendSoftclip # optional
+  # twopassMode_var: None # optional
+  # twopass1readsN_var: 2 # optional
+  # waspOutputMode_var: <value> # optional
+  # soloType_var: <value> # optional
+  # soloCBtype_var: <value> # optional
+  # soloCBwhitelist_dir_var: <value> # optional
+  # soloCBstart_var: 2 # optional
+  # soloCBlen_var: 2 # optional
+  # soloUMIstart_var: 2 # optional
+  # soloUMIlen_var: 2 # optional
+  # soloBarcodeReadLength_var: 1 # optional
+  # soloBarcodeMate_var: 0 # optional
+  # soloCBposition_var: <value> # optional
+  # soloUMIposition_var: <value> # optional
+  # soloAdapterSequence_var: <value> # optional
+  # soloAdapterMismatchesNmax_var: 2 # optional
+  # soloCBmatchWLtype_var: Exact # optional
+  # soloInputSAMattrBarcodeSeq_var: <value> # optional
+  # soloInputSAMattrBarcodeQual_var: <value> # optional
+  # soloStrand_var: Unstranded # optional
+  # soloFeatures_var: <value> # optional
+  # soloMultiMappers_var: <value> # optional
+  # soloUMIdedup_var: <value> # optional
+  # soloUMIfiltering_var: <value> # optional
+  # soloOutFileNames_var: <value> # optional
+  # soloCellFilter_var: <value> # optional
+  # soloOutFormatFeaturesGeneField3_var: <value> # optional
+  # soloCellReadStats_var: <value> # optional
+  # readFilesDir1_var: <path> # optional, directory parameters are not supported by the CLI yet
+  # readFilesDir2_var: <path> # optional, directory parameters are not supported by the CLI yet

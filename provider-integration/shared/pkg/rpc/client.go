@@ -284,7 +284,7 @@ func (c *Client) RetrieveAccessTokenOrRefresh() string {
 
 	if !isOkay(resp.StatusCode) {
 		if !ClientAllowSilentAuthTokenRenewalErrors.Load() {
-			log.Warn("Failed to refresh authentication token: status=%v. We are returning an invalid access token!", resp.StatusCode)
+			log.Debug("Failed to refresh authentication token: status=%v. We are returning an invalid access token!", resp.StatusCode)
 		}
 		return ""
 	}

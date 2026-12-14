@@ -17,14 +17,16 @@ type EnvironmentAddCommand struct {
 }
 
 type EnvironmentRemoveCommand struct {
-	Name string `positional:"name" usage:"Environment name" required:"true"`
+	Name []string `positional:"name" usage:"Environment name" required:"true"`
 }
 
 var EnvironmentCommands = map[string]CommandFunc{
 	"use":    func() Command { return &EnvironmentUseCommand{} },
 	"list":   func() Command { return &EnvironmentListCommand{} },
+	"ls":     func() Command { return &EnvironmentListCommand{} },
 	"add":    func() Command { return &EnvironmentAddCommand{} },
 	"remove": func() Command { return &EnvironmentRemoveCommand{} },
+	"rm":     func() Command { return &EnvironmentRemoveCommand{} },
 }
 
 func (c EnvironmentUseCommand) Execute() error {
@@ -81,6 +83,9 @@ func (c EnvironmentAddCommand) Execute() error {
 			URL: c.URL,
 		}
 	}
+	if cfg.DefaultEnvironment == "" {
+		cfg.DefaultEnvironment = c.Name
+	}
 	updateCfg, updateErr := shared.UpdateConfig(cfg)
 	if updateErr != nil {
 		return updateErr
@@ -94,12 +99,18 @@ func (c EnvironmentRemoveCommand) Execute() error {
 	if err != nil {
 		return err
 	}
-	_, ok := cfg.Environments[c.Name]
-	if !ok {
-		return fmt.Errorf("environment %s was not found", c.Name)
+	for _, name := range c.Name {
+
+		_, ok := cfg.Environments[name]
+		if !ok {
+			return fmt.Errorf("environment %s was not found", c.Name)
+		}
+		delete(cfg.Environments, name)
+		if cfg.DefaultEnvironment == name {
+			cfg.DefaultEnvironment = ""
+		}
 	}
-	delete(cfg.Environments, c.Name)
-	_, updateErr := shared.UpdateConfig(cfg)
+	_, updateErr := shared.SaveConfig(cfg)
 	if updateErr != nil {
 		return updateErr
 	}

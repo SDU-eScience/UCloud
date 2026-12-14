@@ -15,7 +15,7 @@ type FolderShellCommand struct {
 }
 
 type FolderCreateCommand struct {
-	Path string `positional:"path" usage:"Folder path" required:"true"`
+	Path string `positional:"path" usage:"Folder path" required:"true" visibility:"hidden"`
 }
 
 var FolderCommands = map[string]CommandFunc{

@@ -2,10 +2,13 @@ package termio
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+var ansiRegex = regexp.MustCompile("\x1b\\[[0-9;:?]*[a-zA-Z]")
 
 func TestTable(t *testing.T) {
 	table := Table{}
@@ -39,6 +42,40 @@ func TestTableWrapsWithinWidth(t *testing.T) {
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		if utf8.RuneCountInString(line) > 50 {
 			t.Fatalf("line exceeds width: %q", line)
+		}
+	}
+}
+
+func TestTableWrapsStyledCell(t *testing.T) {
+	styled := func(s string) string {
+		return Sgr(35) + s + Sgr(0)
+	}
+
+	table := Table{}
+	table.AppendHeader("Name")
+	table.AppendHeader("Description")
+
+	table.Cell("ucloud info")
+	table.Cell(styled("[ucloud](https://ucloud.sdu.dk). is found here"))
+
+	out := table.stringWithWidth(60, true)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+
+	// All lines must have equal printable width despite escapes.
+	expected := -1
+	for _, line := range lines {
+		width := PrintableWidth(line)
+		if expected == -1 {
+			expected = width
+		} else if width != expected {
+			t.Fatalf("line printable width mismatch: %d != %d in %q", width, expected, line)
+		}
+	}
+
+	// Escape sequences must not be split across lines.
+	for _, line := range lines {
+		if introducers := strings.Count(line, "\x1b["); introducers != len(ansiRegex.FindAllString(line, -1)) {
+			t.Fatalf("escape sequence split across lines in %q", line)
 		}
 	}
 }

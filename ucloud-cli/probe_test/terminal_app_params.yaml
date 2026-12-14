@@ -1,0 +1,18 @@
+# Create the job with: ucloud job create --file <file>
+app: terminal-ubuntu
+name: probe-terminal-params
+machine: cpu-amd-zen5-1
+duration: 45m
+ssh: false
+# folder: /id/myfolder/
+# publicLink: example-domain
+parameters:
+  # Application parameters: uncomment the ones you want to use
+  # shell: bash # optional
+  enableTmux: true # optional
+  # modules: <path> # optional, directory parameters are not supported by the CLI yet
+  # initScript: <path> # optional, file parameters are not supported by the CLI yet
+  # batchScript: <path> # optional, file parameters are not supported by the CLI yet
+  extraArgs: --probe-run # optional
+  # slurm: false # optional
+  numWeb: 2 # optional
