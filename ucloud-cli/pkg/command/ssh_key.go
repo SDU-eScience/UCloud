@@ -81,7 +81,7 @@ func readSshKey(path string) (string, error) {
 	return string(key), nil
 }
 
-func (c SSHKeyAddCommand) Execute() error {
+func (c *SSHKeyAddCommand) Execute() error {
 	key, err := readSshKey(c.Path)
 	if err != nil {
 		return err
