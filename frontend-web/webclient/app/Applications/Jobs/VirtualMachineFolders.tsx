@@ -154,14 +154,14 @@ export const JobFolders: React.FunctionComponent<{
         <TabbedCardTab icon="heroFolderOpen" name="Folders">
             <div className={VmFoldersBody}>
                 {folders.length === 0 ? (
-                    <Box color="textSecondary">No folders are currently attached to this job.</Box>
+                    <Box color="textSecondary">No folders are {!readonly ? "currently" : null} attached to this job.</Box>
                 ) : (
                     <div className={VmFolderList}>
                         {folders.map((folder, idx) => <FolderRow
                             key={`${folder.path}-${idx}`}
                             folder={folder}
                             onRemoveFolder={() => onRemoveFolder(idx)}
-                            readonly
+                            readonly={readonly}
                         />)}
                     </div>
                 )}

@@ -49,7 +49,6 @@ import {isVmNetworkValue, JobHeader, useResourcesById, VirtualMachineStatus, VmC
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
-import {useJobVizProperties} from "./JobViz/StreamProcessor";
 import ReactModal from "react-modal";
 import { CardClass } from "@/ui-components/Card";
 import {largeModalStyle} from "@/Utilities/ModalUtilities";
