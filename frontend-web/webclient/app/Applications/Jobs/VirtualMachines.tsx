@@ -833,7 +833,6 @@ export const VmDetails = injectStyle("vm-details", k => `
     }
 
     ${k} dd {
-        margin: -5px 0 0 0;
         overflow-wrap: anywhere;
     }
 `);

@@ -32,7 +32,7 @@ import {ResolvedSupport} from "@/UCloud/ResourceApi";
 import PublicLinkApi, {PublicLink} from "@/UCloud/PublicLinkApi";
 import {SillyParser} from "@/Utilities/SillyParser";
 import {getProviderTitle} from "@/Providers/ProviderTitle";
-import {injectStyle} from "@/Unstyled";
+import {classConcat, injectStyle} from "@/Unstyled";
 import {ButtonClass} from "@/ui-components/Button";
 import FileBrowse from "@/Files/FileBrowse";
 import {addStandardDialog, LogOutput} from "@/UtilityComponents";
@@ -802,7 +802,7 @@ const RunningContent: React.FunctionComponent<{
             </>}>
             <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
                 <div className={VmTabBody}>
-                    <div className={VmDetails}>
+                    <div className={classConcat(VmDetails, TimeRemainingHeight)}>
                         <dt>Job submitted at</dt>
                         <dd>{dateToString(job.createdAt)}</dd>
                         <dt>Job
@@ -1004,6 +1004,12 @@ const RunningJobRankWrapper = injectStyle("running-job-rank-wrapper", k => `
         ${k} .expand-btn {
             display: none;
         }
+    }
+`);
+
+const TimeRemainingHeight = injectStyle(`time-remaining-height`, k => `
+    ${k} dd, ${k} dt {
+        height: 27px;
     }
 `);
 
