@@ -45,7 +45,7 @@ import {WebSession} from "./Web";
 import {RichSelect, RichSelectChildComponent} from "@/ui-components/RichSelect";
 import {useDidUnmount} from "@/Utilities/ReactUtilities";
 import * as JobViz from "@/Applications/Jobs/JobViz"
-import {isVmNetworkValue, JobHeader, useResourcesById, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
+import {isVmNetworkValue, JobHeader, UNKNOWN_APP_NAME, useResourcesById, VirtualMachineStatus, VmContentGrid, VmDetails, VmLayout, VmNetworkValue, VmTabBody} from "@/Applications/Jobs/VirtualMachines";
 import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicationVariant";
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
@@ -64,6 +64,8 @@ import {PrivateNetworkBrowse} from "../PrivateNetwork/PrivateNetworkBrowse";
 import {NetworkIPBrowse} from "../NetworkIP/NetworkIPBrowse";
 import Warning from "@/ui-components/Warning";
 import {TooltipV2} from "@/ui-components/Tooltip";
+import {sendInformationNotification} from "@/Notifications";
+import {NormalizedToolDescription} from "../AppStoreApi";
 
 export const jobCache = new class extends ExternalStoreBase {
     private cache: PageV2<Job> = {items: [], itemsPerPage: 100};
@@ -155,7 +157,7 @@ interface JobUpdates {
     subscriptions: (() => void)[];
 }
 
-function getBackend(job?: Job): string {
+export function getBackend(job?: Job): NormalizedToolDescription["backend"] | "" {
     return job?.status.resolvedApplication?.invocation.tool.tool?.description.backend ?? "";
 }
 
@@ -443,12 +445,6 @@ function PublicLinkEntry({id}: {id: string}): React.ReactNode {
 
     const httpDomain = domain.startsWith("https://") ? domain : "https://" + domain;
     return <a target={"_blank"} title={domain} href={httpDomain}>{domain}</a>;
-}
-
-function jobApplicationTitle(job: Job): string {
-    return job.status.resolvedApplication?.metadata?.flavorName ??
-        job.status.resolvedApplication?.metadata?.title ??
-        job.specification.application.name;
 }
 
 function isSupported(jobBackend: string | undefined, support: ComputeSupport | undefined, flag: keyof DockerSupport | keyof NativeSupport | keyof VirtualMachineSupport): boolean {
@@ -1053,48 +1049,6 @@ const RunningJobRank: React.FunctionComponent<{
             <div ref={termRef} className="term" />
         </div>
     </TabbedCardTab>
-};
-
-function jobStateToText(state: JobState) {
-    switch (state) {
-        case "EXPIRED":
-            return "reached its time limit";
-        case "FAILURE":
-            return "failed"
-        case "SUCCESS":
-            return "completed";
-        case "SUSPENDED":
-            return "been suspended";
-        default:
-            return "";
-    }
-}
-
-const UNKNOWN_APP_NAME = "unknown";
-
-const CompletedText: React.FunctionComponent<{job: Job, state: JobState}> = ({job, state}) => {
-    const app = job.specification.application;
-    const isUnknownApp = app.name === UNKNOWN_APP_NAME;
-    return <Flex flexDirection={"column"} flexGrow={1}>
-        <Heading.h2>Your job has {jobStateToText(state)}</Heading.h2>
-        {state === "FAILURE" ?
-            <Heading.h3>
-                UCloud might be operating at full capacity at the moment.
-                See <ExternalLink href={"https://status.cloud.sdu.dk"}>status.cloud.sdu.dk</ExternalLink> for more
-                information.
-            </Heading.h3> :
-            null
-        }
-        <Heading.h3>
-            {isUnknownApp ? null : <>
-                {jobApplicationTitle(job)}
-                {" "}{job.specification.application.version}{" "}
-                {job.specification.name ? <>for <i>{job.specification.name}</i></> : null}
-            </>}
-            {" "}(ID: {shortUUID(job.id)})
-        </Heading.h3>
-        <Box flexGrow={1} />
-    </Flex>;
 };
 
 function OutputFiles({job}: React.PropsWithChildren<{job: Job}>): React.ReactNode {
@@ -1896,7 +1850,12 @@ export function Access({
                                 </a>
                             : sshAccess.command ?  <code
                                     style={{ cursor: "pointer" }}
-                                    onClick={() => sshAccess.command ? copyToClipboard(sshAccess.command) : undefined}
+                                        onClick={() => {
+                                            if (sshAccess.command) {
+                                                copyToClipboard(sshAccess.command);
+                                                sendInformationNotification("Command copied to clipboard.")
+                                            }
+                                        }}
                                     title={sshAccess.command ?? undefined}
                                 >
                                     {sshAccess.command}
@@ -1993,7 +1952,10 @@ function accessResourceLabel(
 }
 
 function IpAddressWithCopy({ipAddress}: {ipAddress: string}) {
-    return <Box width="fit-content" cursor="pointer" onClick={() => copyToClipboard(ipAddress)}><TooltipV2 tooltip="Click to copy IP address">{ipAddress}</TooltipV2></Box>
+    return <Box width="fit-content" cursor="pointer" onClick={async () => {
+        copyToClipboard(ipAddress);
+        sendInformationNotification("Address copied to clipboard.")
+    }}><TooltipV2 tooltip="Click to copy IP address">{ipAddress}</TooltipV2></Box>
 }
 
 export interface ParsedSshAccess {

@@ -34,7 +34,7 @@ import AppParameterValue = compute.AppParameterValue;
 import Warning from "@/ui-components/Warning";
 import {sendFailureNotification} from "@/Notifications";
 import {dialogStore} from "@/Dialog/DialogStore";
-import {Access, accessResourceKey, FixedDescriptionsHeight} from "./View";
+import {Access, accessResourceKey, FixedDescriptionsHeight, getBackend} from "./View";
 
 interface InterfaceTarget {
     rank: number;
@@ -589,7 +589,6 @@ export const VirtualMachineStatus: React.FunctionComponent<{
                     sshAccess={{
                         message: sshCommand ? "" : "Not announced by provider yet",
                         command: sshCommand,
-                        url: sshCommand,
                         success: true
                     }}
                     job={job}
@@ -905,25 +904,41 @@ export function JobHeader<T extends string>({
     </Card>
 }
 
-function AppLogo({job}: {job: Job}) {
-    const appTitle = job.status.resolvedApplication?.metadata?.title ?? "Virtual machine";
-    const appVersion = job.status.resolvedApplication?.metadata?.version ?? "";
 
+
+function jobApplicationInfo(job: Job): { title: string; name: string;  version: string, groupId?: number} {
+    let title = job.status.resolvedApplication?.metadata?.flavorName ??
+        job.status.resolvedApplication?.metadata?.title ?? job.specification.application.name;
+    const backend = getBackend(job);
+    if (!title && backend === "VIRTUAL_MACHINE") title = "Virtual machine"
+    return {
+        name: job.specification.name ?? "",
+        title,
+        version: job.status.resolvedApplication?.metadata.version ?? "",
+        groupId: job?.status.resolvedApplication?.metadata.groupId ??
+            job?.status.resolvedApplication?.metadata.group?.metadata.id
+    }
+}
+
+export const UNKNOWN_APP_NAME = "unknown";
+function AppLogo({job}: {job: Job}) {
+    const app = job.specification.application;
+    const isUnknownApp = app.name === UNKNOWN_APP_NAME;
+    const {title, name, version, groupId} = jobApplicationInfo(job);
 
     return <Box>
         <Flex gap={"8px"} alignItems={"center"}>
-
             <SafeLogo name={job?.specification?.application?.name ?? "unknown"}
                 type={"APPLICATION"}
-                groupId={job?.status.resolvedApplication?.metadata.groupId ?? job?.status.resolvedApplication?.metadata.group?.metadata.id}
+                groupId={groupId}
                 size={"32px"} />
 
-            {job.specification.name ?
+            {isUnknownApp ? null : name ?
                 <Box mt="-4px">
-                    <Box mb="-6px"><Heading.h3><i>{job.specification.name}</i></Heading.h3></Box>
-                    <Heading.h3>{appTitle} {appVersion}</Heading.h3>
+                    <Box mb="-6px"><Heading.h3><i>{name}</i></Heading.h3></Box>
+                    <Heading.h3>{title} {version}</Heading.h3>
                 </Box> :
-                <Heading.h2>{appTitle} {appVersion}</Heading.h2>}
+                <Heading.h2>{title} {version}</Heading.h2>}
         </Flex>
     </Box>
 }
