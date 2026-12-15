@@ -50,7 +50,7 @@ import {openCreateApplicationVariant} from "@/Applications/Jobs/CreateApplicatio
 import {BackgroundTask} from "@/Services/BackgroundTasks/BackgroundTask";
 import {JobFolders} from "./VirtualMachineFolders";
 import ReactModal from "react-modal";
-import { CardClass } from "@/ui-components/Card";
+import {CardClass} from "@/ui-components/Card";
 import {largeModalStyle} from "@/Utilities/ModalUtilities";
 import PrivateNetworkApi, {PrivateNetwork} from "@/UCloud/PrivateNetworkApi";
 import NetworkIPApi, {NetworkIP} from "@/UCloud/NetworkIPApi";
@@ -802,7 +802,7 @@ const RunningContent: React.FunctionComponent<{
             </>}>
             <TabbedCardTab icon={"heroClock"} name={"Time allocation"}>
                 <div className={VmTabBody}>
-                    <div className={classConcat(VmDetails, TimeRemainingHeight)}>
+                    <div className={classConcat(VmDetails, FixedDescriptionsHeight)}>
                         <dt>Job submitted at</dt>
                         <dd>{dateToString(job.createdAt)}</dd>
                         <dt>Job
@@ -1007,7 +1007,7 @@ const RunningJobRankWrapper = injectStyle("running-job-rank-wrapper", k => `
     }
 `);
 
-const TimeRemainingHeight = injectStyle(`time-remaining-height`, k => `
+export const FixedDescriptionsHeight = injectStyle("fixed-descriptions-height", k => `
     ${k} dd, ${k} dt {
         height: 27px;
     }

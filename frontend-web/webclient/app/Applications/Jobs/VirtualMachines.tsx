@@ -1,7 +1,7 @@
 import * as React from "react";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import * as Heading from "@/ui-components/Heading";
-import {Box, Button, Card, Divider, ExternalLink, Flex, Icon, Input, Link} from "@/ui-components";
+import {Box, Button, Card, Divider, Flex, Icon, Input, Link} from "@/ui-components";
 import {classConcat, injectStyle} from "@/Unstyled";
 import {dateToString} from "@/Utilities/DateUtilities";
 import {displayErrorMessageOrDefault, doNothing, shortUUID} from "@/UtilityFunctions";
@@ -34,7 +34,7 @@ import AppParameterValue = compute.AppParameterValue;
 import Warning from "@/ui-components/Warning";
 import {sendFailureNotification} from "@/Notifications";
 import {dialogStore} from "@/Dialog/DialogStore";
-import {Access, accessResourceKey} from "./View";
+import {Access, accessResourceKey, FixedDescriptionsHeight} from "./View";
 
 interface InterfaceTarget {
     rank: number;
@@ -950,7 +950,7 @@ export function SystemInformation({job, streamProperties}: {job: Job;  streamPro
     return <TabbedCard style={{minHeight: "240px"}}>
         <TabbedCardTab icon="heroCpuChip" name="System information">
             <div className={VmTabBody}>
-                <div className={VmDetails}>
+                <div className={classConcat(VmDetails, FixedDescriptionsHeight)}>
                     <dt>Specs</dt>
                     <dd>
                         {hardware.cpu}x {hardware.cpuModel ?? "vCPU"}
