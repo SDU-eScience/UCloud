@@ -40,7 +40,7 @@ type JobGetCommand struct {
 }
 
 type JobListCommand struct {
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list jobs for"`
+	Workspace string `flag:"project" usage:"Project to list jobs for"`
 	State     string `flag:"state" usage:"Job state"`
 	App       string `flag:"app" usage:"Application name"`
 	Provider  string `flag:"provider" usage:"Provider name"`
@@ -53,7 +53,7 @@ type JobCreateCommand struct {
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
 	Folder     string            `flag:"folder" usage:"Folder path to mount, e.g. /19/mysubdrive/"`
 	PublicLink string            `flag:"public-link" usage:"Public link"`
-	Workspace  string            `flag:"workspace" short:"ws" usage:"Workspace to create the job in"`
+	Workspace  string            `flag:"project" usage:"Project to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
 	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
 	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input" completion:"file"`
@@ -73,7 +73,7 @@ type JobRenameCommand struct {
 
 type JobSearchCommand struct {
 	JobName   string `positional:"job-name" usage:"Job name" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
+	Workspace string `flag:"project" usage:"Project to search jobs in"`
 }
 
 type JobExtendCommand struct {
@@ -91,21 +91,21 @@ type JobTerminateCommand struct {
 
 type JobLogsCommand struct {
 	JobID     string `positional:"job-id" usage:"Job ID"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
+	Workspace string `flag:"project" usage:"Project to search jobs in"`
 	Provider  string `flag:"provider" usage:"Provider"`
 	Follow    bool   `flag:"follow" usage:"Follow logs"`
 }
 
 type JobMachineTypeCommand struct {
 	Provider  string `flag:"provider" usage:"Provider"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Workspace string `flag:"project" usage:"Project"`
 }
 
 type JobShellCommand struct {
 	JobID     string `positional:"job-id" usage:"Job ID"`
 	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
 	Browser   bool   `flag:"browser" usage:"Browser to use"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Workspace string `flag:"project" usage:"Project"`
 }
 
 // open primary interface to the job, if one eixst (web or VNC in a browser)
@@ -253,8 +253,8 @@ func (c JobSearchCommand) Execute() error {
 		return fmt.Errorf("this command requires a job name, use: ucloud job search <job-name>")
 	}
 
-	// Jobs are searched in the context of a workspace (defaults to the
-	// active workspace if none is given).
+	// Jobs are searched in the context of a project (defaults to the
+	// active project if none is given).
 	wsName, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
 	if err != nil {
 		return err
@@ -452,7 +452,7 @@ func appVersionNotFoundError(name, version, why string) error {
 }
 
 // Picks a compute product capable of running the given application.
-// Only products in categories the active workspace has allocations for are considered.
+// Only products in categories the active project has allocations for are considered.
 // productName may be given as "name" or "provider/name"; when empty the first
 // supported product is used.
 func findProductForApp(app *orcapi.Application, productName string) (apm.ProductReference, error) {
@@ -470,7 +470,7 @@ func findProductForApp(app *orcapi.Application, productName string) (apm.Product
 		return apm.ProductReference{}, fmt.Errorf("failed to retrieve products: %s", httpErr.Why)
 	}
 
-	// Categories the active workspace has allocations for.
+	// Categories the active project has allocations for.
 	wallets, httpErr := apm.WalletsBrowse.Invoke(apm.WalletsBrowseRequest{})
 	if httpErr != nil {
 		return apm.ProductReference{}, fmt.Errorf("failed to retrieve wallets: %s", httpErr.Why)
@@ -750,8 +750,8 @@ func (c *JobCreateCommand) Execute() error {
 
 	cfg := shared.InitializeUCloudClient()
 
-	// Jobs are created in the context of a workspace (defaults to the
-	// personal workspace if none is active).
+	// Jobs are created in the context of a project (defaults to the
+	// personal project if none is active).
 	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
 	if err != nil {
 		return err

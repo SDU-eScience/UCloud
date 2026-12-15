@@ -14,7 +14,7 @@ import (
 
 type ComputeProductsCommand struct {
 	Provider  string `flag:"provider" usage:"Provider name"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Workspace string `flag:"project" usage:"Project"`
 	Verbose   bool   `flag:"verbose" usage:"Show verbose output"`
 }
 

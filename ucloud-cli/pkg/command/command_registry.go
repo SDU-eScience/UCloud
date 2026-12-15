@@ -5,8 +5,7 @@ func CommandTree() map[string]*CommandNode {
 	jobs := jobCommandTree()
 	vms := vmCommandTree()
 	return map[string]*CommandNode{
-		"workspace":       commandRoute("workspace", WorkspaceCommands),
-		"ws":              commandRoute("workspace", WorkspaceCommands),
+		"project":         commandRoute("project", ProjectCommands),
 		"environment":     commandRoute("environment", EnvironmentCommands),
 		"env":             commandRoute("environment", EnvironmentCommands), // alias
 		"ssh-key":         commandRoute("ssh-key", SSHKeyCommands),

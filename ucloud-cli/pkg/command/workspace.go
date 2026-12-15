@@ -10,31 +10,31 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/shared"
 )
 
-type WorkspaceListCommand struct {
+type ProjectListCommand struct {
 }
-type WorkspaceUseCommand struct {
-	Name string `positional:"name" usage:"Workspace name" required:"true"`
+type ProjectUseCommand struct {
+	Name string `positional:"name" usage:"Project name" required:"true"`
 }
-type WorkspaceGetCommand struct {
-	Name string `positional:"name" usage:"Workspace name" required:"true"`
+type ProjectGetCommand struct {
+	Name string `positional:"name" usage:"Project name" required:"true"`
 }
-type WorkspaceRenameCommand struct {
-	FromName string `positional:"from" usage:"Workspace name" required:"true"`
-	ToName   string `positional:"to" usage:"Workspace name" required:"true"`
+type ProjectRenameCommand struct {
+	FromName string `positional:"from" usage:"Project name" required:"true"`
+	ToName   string `positional:"to" usage:"Project name" required:"true"`
 }
-type WorkspaceCreateCommand struct {
-	Name string `positional:"name" usage:"Workspace name" required:"true"`
-}
-
-var WorkspaceCommands = map[string]CommandFunc{
-	"list":   func() Command { return &WorkspaceListCommand{} },
-	"ls":     func() Command { return &WorkspaceListCommand{} },
-	"use":    func() Command { return &WorkspaceUseCommand{} },
-	"get":    func() Command { return &WorkspaceGetCommand{} },
-	"rename": func() Command { return &WorkspaceRenameCommand{} },
+type ProjectCreateCommand struct {
+	Name string `positional:"name" usage:"Project name" required:"true"`
 }
 
-func (c WorkspaceCreateCommand) Execute() error {
+var ProjectCommands = map[string]CommandFunc{
+	"list":   func() Command { return &ProjectListCommand{} },
+	"ls":     func() Command { return &ProjectListCommand{} },
+	"use":    func() Command { return &ProjectUseCommand{} },
+	"get":    func() Command { return &ProjectGetCommand{} },
+	"rename": func() Command { return &ProjectRenameCommand{} },
+}
+
+func (c ProjectCreateCommand) Execute() error {
 	shared.InitializeUCloudClient()
 	_, httpErr := fndapi.ProjectCreate.Invoke(fndapi.BulkRequest[fndapi.ProjectSpecification]{
 		Items: []fndapi.ProjectSpecification{
@@ -45,20 +45,20 @@ func (c WorkspaceCreateCommand) Execute() error {
 		},
 	})
 	if httpErr.AsError() != nil {
-		return fmt.Errorf("failed to create workspace with name %s: %s", c.Name, httpErr.Why)
+		return fmt.Errorf("failed to create project with name %s: %s", c.Name, httpErr.Why)
 	}
-	fmt.Printf("Successfully created workspace %v\n", c.Name)
+	fmt.Printf("Successfully created project %v\n", c.Name)
 	return nil
 }
 
-func (c WorkspaceListCommand) Execute() error {
+func (c ProjectListCommand) Execute() error {
 	shared.InitializeUCloudClient()
 	workspaces, err := shared.RetrieveWorkspaces()
 	if err != nil {
 		return err
 	}
 	t := termio.Table{}
-	t.AppendHeader("Workspaces")
+	t.AppendHeader("Projects")
 	t.AppendHeader("Id")
 	t.AppendHeader("Created")
 
@@ -83,7 +83,7 @@ func checkIfEnviromentExists(name string) bool {
 	return ok
 }
 
-func (c WorkspaceUseCommand) Execute() error {
+func (c ProjectUseCommand) Execute() error {
 	shared.InitializeUCloudClient()
 	workspaceName := c.Name
 	if workspaceName == shared.PersonalWorkspaceName {
@@ -102,17 +102,17 @@ func (c WorkspaceUseCommand) Execute() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Workspace updated to ", workspaceName)
+	fmt.Println("Project updated to ", workspaceName)
 	shared.PrintConfig(cfg)
 	return nil
 
 }
 
-func (c WorkspaceGetCommand) Execute() error {
+func (c ProjectGetCommand) Execute() error {
 	shared.InitializeUCloudClient()
 	if c.Name == shared.PersonalWorkspaceName {
 		t := termio.Table{}
-		t.AppendHeader("Workspace")
+		t.AppendHeader("Project")
 		t.AppendHeader("Id")
 		t.AppendHeader("Parent")
 		t.AppendHeader("CreatedAt")
@@ -131,11 +131,11 @@ func (c WorkspaceGetCommand) Execute() error {
 	}
 	found, ok := workspaces[c.Name]
 	if !ok {
-		return fmt.Errorf("workspace %s not found", c.Name)
+		return fmt.Errorf("project %s not found", c.Name)
 	}
 	t := termio.Table{}
 
-	t.AppendHeader("Workspace")
+	t.AppendHeader("Project")
 	t.AppendHeader("Id")
 	t.AppendHeader("Parent")
 	t.AppendHeader("CreatedAt")
@@ -169,12 +169,12 @@ func (c WorkspaceGetCommand) Execute() error {
 	return nil
 }
 
-func (c WorkspaceRenameCommand) Execute() error {
+func (c ProjectRenameCommand) Execute() error {
 	if c.FromName == shared.PersonalWorkspaceName {
-		return fmt.Errorf("the personal workspace cannot be renamed")
+		return fmt.Errorf("the personal project cannot be renamed")
 	}
 	if shared.RepositoryProjectName(c.ToName) == shared.PersonalWorkspaceName {
-		return fmt.Errorf("workspace name %s is reserved", shared.PersonalWorkspaceName)
+		return fmt.Errorf("project name %s is reserved", shared.PersonalWorkspaceName)
 	}
 
 	shared.InitializeUCloudClient()
@@ -184,7 +184,7 @@ func (c WorkspaceRenameCommand) Execute() error {
 	}
 	w, ok := workspaces[c.FromName]
 	if !ok {
-		return fmt.Errorf("workspace %s not found", c.FromName)
+		return fmt.Errorf("project %s not found", c.FromName)
 	}
 
 	requestBulk := fndapi.BulkRequest[fndapi.ProjectRenameRequest]{
@@ -201,7 +201,7 @@ func (c WorkspaceRenameCommand) Execute() error {
 		return fmt.Errorf("failed to rename project: %s", httpErr.Why)
 	}
 	t := termio.Table{}
-	fmt.Println("Workspace successfully renamed")
+	fmt.Println("Project successfully renamed")
 	t.AppendHeader("From")
 	t.AppendHeader("To")
 	t.Cell("%v", c.FromName)

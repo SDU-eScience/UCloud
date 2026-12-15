@@ -16,7 +16,7 @@ type K8sClusterRemoveCommand struct {
 	Name           string `positional:"name" usage:"Cluster name" required:"true"`
 	KeepStateDrive bool   `flag:"keep-state-drive" usage:"Keep the state drive and its files"`
 	Yes            bool   `flag:"yes" short:"y" usage:"Skip the deletion confirmation"`
-	Workspace      string `flag:"workspace" usage:"Workspace to use"`
+	Workspace      string `flag:"project" usage:"Project to use"`
 	Output         string `flag:"output" usage:"Output format: table or json"`
 }
 

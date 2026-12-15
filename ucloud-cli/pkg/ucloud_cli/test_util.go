@@ -98,7 +98,7 @@ func allocateRoot(grantId string) error {
 	if err != nil {
 		return err
 	}
-	err = createGrantForNewWorkspace(grantId, computeProduct.Category.Name, "test-workspace")
+	err = createGrantForNewWorkspace(grantId, computeProduct.Category.Name, "test-project")
 	if err != nil {
 		return err
 	}
@@ -227,14 +227,14 @@ func CreateAllocationsForTesting() error {
 		return fmt.Errorf("failed to list workspaces: %s", wsErr.Why)
 	}
 	for _, ws := range wss.Items {
-		if ws.Specification.Title == "test-workspace" {
+		if ws.Specification.Title == "test-project" {
 			shared.SetActiveWorkspace(ws.Id)
-			fmt.Println("test-workspace is already made, skipping creation.")
+			fmt.Println("test-project is already made, skipping creation.")
 			return nil
 		}
 	}
 	// allocate root resources and getting grants for
-	// test-workspace and personal workspace
+	// test-project and personal workspace
 	allocateErr := allocateRoot(rootWs.Id)
 
 	if allocateErr != nil {
@@ -255,7 +255,7 @@ func CleanupTestWorkspace() error {
 }
 
 func CleanupTestJobs() error {
-	ws, err := shared.FindWorkspaceByName("test-workspace")
+	ws, err := shared.FindWorkspaceByName("test-project")
 	if err != nil {
 		return err
 	}

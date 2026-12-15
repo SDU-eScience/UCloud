@@ -133,7 +133,7 @@ func k8sTemplateRetrieveWallets() ([]accapi.WalletV2, error) {
 		FilterType: util.OptValue(accapi.ProductTypeCompute),
 	})
 	if httpErr != nil {
-		return nil, fmt.Errorf("could not retrieve the workspace wallets: %s", httpErr.Why)
+		return nil, fmt.Errorf("could not retrieve the project wallets: %s", httpErr.Why)
 	}
 
 	return response.Items, nil
@@ -188,14 +188,14 @@ func k8sTemplateChooseProvider(
 	sort.Strings(providers)
 
 	if len(providers) == 0 {
-		return "", fmt.Errorf("no service providers with usable VM products are available for the active workspace")
+		return "", fmt.Errorf("no service providers with usable VM products are available for the active project")
 	}
 
 	requested = strings.TrimSpace(requested)
 	if requested != "" {
 		if _, ok := byProvider[requested]; !ok {
 			return "", fmt.Errorf(
-				"service provider %s is not available for the active workspace; available providers:%s",
+				"service provider %s is not available for the active project; available providers:%s",
 				termio.QuoteName(requested),
 				k8sTemplateProviderList(providers),
 			)

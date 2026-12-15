@@ -32,7 +32,7 @@ type K8sClusterRecoveryCommand struct {
 	Backup          string `flag:"backup" usage:"Backup id to restore (default: active or newest)"`
 	AcknowledgeRisk bool   `flag:"acknowledge-risk" usage:"Accept a backup with different cluster credentials"`
 	Wait            bool   `flag:"wait" usage:"Wait until verification finishes"`
-	Workspace       string `flag:"workspace" usage:"Workspace to use"`
+	Workspace       string `flag:"project" usage:"Project to use"`
 	Output          string `flag:"output" usage:"Output format: table or json"`
 }
 

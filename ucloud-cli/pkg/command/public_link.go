@@ -15,17 +15,17 @@ import (
 var linkNameRegex = regexp.MustCompile(`-(.*?)\.`)
 
 type PublicLinkListCommand struct {
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list links from"`
+	Workspace string `flag:"project" usage:"Project to list links from"`
 }
 
 type PublicLinkGetCommand struct {
 	Name      string `positional:"name" usage:"Public link name"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to get link from"`
+	Workspace string `flag:"project" usage:"Project to get link from"`
 }
 
 type PublicLinkCreateCommand struct {
 	Provider  string `flag:"provider"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to create link in"`
+	Workspace string `flag:"project" usage:"Project to create link in"`
 	Name      string `positional:"name" usage:"Public link name"`
 	Domain    string `flag:"domain" usage:"Domain"`
 	Product   string `flag:"product" usage:"Product"`
@@ -35,7 +35,7 @@ type PublicLinkCreateCommand struct {
 
 type PublicLinkRemoveCommand struct {
 	Name      []string `positional:"name" usage:"Public link name"`
-	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to remove link from"`
+	Workspace string   `flag:"project" usage:"Project to remove link from"`
 }
 
 var PublicLinkCommands = map[string]CommandFunc{

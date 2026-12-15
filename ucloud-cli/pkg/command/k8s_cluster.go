@@ -53,12 +53,12 @@ func k8sCommandTree() *CommandNode {
 }
 
 type K8sClusterReleasesCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 }
 
 type K8sClusterListCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 	Limit     int    `flag:"limit" usage:"Maximum number of clusters to return"`
 	Next      string `flag:"next" usage:"Continuation cursor for the next batch"`
@@ -68,13 +68,13 @@ type K8sClusterListCommand struct {
 
 type K8sClusterStatusCommand struct {
 	Name      string `positional:"name" usage:"Cluster name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 }
 
 type K8sClusterKubeconfigCommand struct {
 	Name      string `positional:"name" usage:"Cluster name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 }
 
 type k8sClusterListEntry struct {
@@ -512,7 +512,7 @@ func k8sPrintClusters(stacks []orcapi.Stack, next util.Option[string], limit int
 	fmt.Printf("\nShowing %d result%s.\n", len(stacks), k8sCreatePlural(len(stacks)))
 	if next.Present {
 		fmt.Printf(
-			"Next: ucloud k8s list --workspace %s --output table --limit %d --next %s\n",
+			"Next: ucloud k8s list --project %s --output table --limit %d --next %s\n",
 			orcapi.EscapeBash(workspace),
 			limit,
 			orcapi.EscapeBash(next.Value),

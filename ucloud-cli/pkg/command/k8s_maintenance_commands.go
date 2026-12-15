@@ -7,7 +7,7 @@ import (
 
 type K8sMaintenanceStatusCommand struct {
 	Name      string `positional:"cluster" usage:"Cluster name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
@@ -28,7 +28,7 @@ type K8sMaintenanceRunCommand struct {
 	MaxParallel             int      `flag:"max-parallel" usage:"Maximum parallel nodes per group (default 1)"`
 	Wait                    bool     `flag:"wait" usage:"Wait until the run finishes"`
 	Yes                     bool     `flag:"yes" short:"y" usage:"Skip the run confirmation"`
-	Workspace               string   `flag:"workspace" usage:"Workspace to use"`
+	Workspace               string   `flag:"project" usage:"Project to use"`
 	Output                  string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
@@ -39,7 +39,7 @@ type K8sMaintenanceCancelCommand struct {
 	RunUid    string   `flag:"run" usage:"Maintenance run uid (defaults to the active update run)"`
 	Nodes     []string `flag:"node" usage:"Target node"`
 	Wait      bool     `flag:"wait" usage:"Wait until cancellation finishes"`
-	Workspace string   `flag:"workspace" usage:"Workspace to use"`
+	Workspace string   `flag:"project" usage:"Project to use"`
 	Output    string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
@@ -50,7 +50,7 @@ type K8sMaintenanceRetryCommand struct {
 	RunUid    string   `flag:"run" usage:"Maintenance run uid (defaults to the active update run)"`
 	Nodes     []string `flag:"node" usage:"Target node"`
 	Wait      bool     `flag:"wait" usage:"Wait until the run finishes"`
-	Workspace string   `flag:"workspace" usage:"Workspace to use"`
+	Workspace string   `flag:"project" usage:"Project to use"`
 	Output    string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
@@ -62,7 +62,7 @@ type K8sMaintenanceScheduleCommand struct {
 	OsEnabled  bool   `flag:"os-enabled" usage:"Include operating-system updates in scheduled maintenance"`
 	Day        string `flag:"day" usage:"Maintenance day: mon, tue, wed, thu, fri, sat or sun"`
 	Hour       int    `flag:"hour" usage:"Maintenance period start hour UTC, 0 to 23"`
-	Workspace  string `flag:"workspace" usage:"Workspace to use"`
+	Workspace  string `flag:"project" usage:"Project to use"`
 	Output     string `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
@@ -71,7 +71,7 @@ type K8sMaintenanceScheduleCommand struct {
 type K8sMaintenanceBackupCommand struct {
 	Name      string `positional:"cluster" usage:"Cluster name" required:"true"`
 	Wait      bool   `flag:"wait" usage:"Wait until the backup finishes"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool

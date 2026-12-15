@@ -51,7 +51,7 @@ func TestSSHKeyRemoveAndRmAliasesProbe(t *testing.T) {
 }
 
 func TestJobListProbe(t *testing.T) {
-	input := []string{"job", "list", "--workspace", "personal"}
+	input := []string{"job", "list", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -344,7 +344,7 @@ func waitForVmState(t *testing.T, vmId string, state orcapi.JobState, timeout ti
 }
 
 func TestJobListProbeWithWorkspace(t *testing.T) {
-	input := []string{"job", "list", "--workspace", "test-workspace"}
+	input := []string{"job", "list", "--project", "test-project"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -415,7 +415,7 @@ func TestAppVMGetProbe(t *testing.T) {
 }
 
 func TestVMAttachProbe(t *testing.T) {
-	input := []string{"vm", "attach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	input := []string{"vm", "attach", "3971", "--public-link", "testinglink", "--port", "1234", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -424,7 +424,7 @@ func TestVMAttachProbe(t *testing.T) {
 }
 
 func TestPublicLinkListProbe(t *testing.T) {
-	input := []string{"public-link", "list", "--ws", "personal"}
+	input := []string{"public-link", "list", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -433,7 +433,7 @@ func TestPublicLinkListProbe(t *testing.T) {
 }
 
 func TestVMDeAttachProbe(t *testing.T) {
-	input := []string{"vm", "detach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	input := []string{"vm", "detach", "3971", "--public-link", "testinglink", "--port", "1234", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -442,7 +442,7 @@ func TestVMDeAttachProbe(t *testing.T) {
 }
 
 func TestVMAttachWithPublicIpProbe(t *testing.T) {
-	input := []string{"vm", "attach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	input := []string{"vm", "attach", "3971", "--public-ip", "10.44.17.10", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -450,7 +450,7 @@ func TestVMAttachWithPublicIpProbe(t *testing.T) {
 }
 
 func TestVMDetachWithPublicIpProbe(t *testing.T) {
-	input := []string{"vm", "detach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	input := []string{"vm", "detach", "3971", "--public-ip", "10.44.17.10", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -467,7 +467,7 @@ func createTestYaml(t *testing.T) {
 
 func TestJobCreateFromFileProbe(t *testing.T) {
 	createTestYaml(t)
-	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "star.yaml", "--ws", "personal"})
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "star.yaml", "--project", "personal"})
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
@@ -476,7 +476,7 @@ func TestJobCreateFromFileProbe(t *testing.T) {
 
 func TestJobCreateFromFileWithParamsProbe(t *testing.T) {
 	createTestYaml(t)
-	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--ws", "personal"})
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--project", "personal"})
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()

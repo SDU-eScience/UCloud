@@ -25,7 +25,7 @@ type K8sClusterCreateCommand struct {
 	Name                string `positional:"name" usage:"Cluster name (omit when --file supplies it, or to generate a random name)"`
 	NameFlag            string `flag:"name" usage:"Override the cluster name when a file is used"`
 	File                string `flag:"file" short:"f" usage:"Read the cluster from a YAML file, or - for standard input" completion:"file"`
-	Workspace           string `flag:"workspace" usage:"Workspace to use"`
+	Workspace           string `flag:"project" usage:"Project to use"`
 	Provider            string `flag:"provider" usage:"Service provider"`
 	K8sVersion          string `flag:"k8s-version" usage:"Kubernetes release (default: the newest supported release)"`
 	ControlPlaneMachine string `flag:"control-plane.machine" usage:"Control plane machine type"`
@@ -73,7 +73,7 @@ func (c *K8sClusterCreateCommand) ParseArguments(args []string) error {
 	stringFlags := map[string]*string{
 		"file":                  &c.File,
 		"name":                  &c.NameFlag,
-		"workspace":             &c.Workspace,
+		"project":               &c.Workspace,
 		"provider":              &c.Provider,
 		"k8s-version":           &c.K8sVersion,
 		"control-plane.machine": &c.ControlPlaneMachine,
@@ -207,7 +207,7 @@ func (c *K8sClusterCreateCommand) ParseArguments(args []string) error {
 func (c *K8sClusterCreateCommand) HelpNotes() []string {
 	return []string{
 		"-f is an alias for --file. Use -f - to read from standard input.",
-		"--file cannot be combined with cluster flags. --name, --workspace, --dry-run, --wait and --output are allowed.",
+		"--file cannot be combined with cluster flags. --name, --project, --dry-run, --wait and --output are allowed.",
 		"Set worker pool fields with quoted bracketed flags, for example '--worker-pools[0].name' workers-1.",
 		"The worker pool fields are name, machine, nodes and disk.",
 		"The service provider is required. Use --provider, or set provider in the file. With --template, --provider is optional when the workspace has access to exactly one provider.",
@@ -376,7 +376,7 @@ func (c *K8sClusterCreateCommand) readInput() (k8sCreateSpec, error) {
 	if c.File != "" {
 		if c.clusterFlagsSet {
 			return input, fmt.Errorf(
-				"--file cannot be combined with --provider, --k8s-version or control-plane/worker-pool flags; --name, --workspace, --dry-run, --wait and --output are allowed",
+				"--file cannot be combined with --provider, --k8s-version or control-plane/worker-pool flags; --name, --project, --dry-run, --wait and --output are allowed",
 			)
 		}
 		if c.Name != "" {

@@ -29,7 +29,7 @@ var commandDescriptions = map[string]string{
 	"update":          "Check for and install updates",
 	"version":         "Print the CLI version",
 	"vm":              "Manage virtual machines",
-	"workspace":       "Manage workspaces",
+	"project":         "Manage projects",
 
 	"private-network remove":            "Remove one or more private networks",
 	"public-ip remove":                  "Remove one or more public IPs",
@@ -76,8 +76,8 @@ var commandDescriptions = map[string]string{
 var commandAliases = map[string]string{
 	"-v":                 "version",
 	"env":                "environment",
+	"project ls":         "project list",
 	"k8s":                "k8s-clusters",
-	"ws":                 "workspace",
 	"k8s rm":             "k8s remove",
 	"k8s-clusters rm":    "k8s-clusters remove",
 	"environment ls":     "environment list",
@@ -96,7 +96,6 @@ var commandAliases = map[string]string{
 	"ssh-key rm":         "ssh-key remove",
 	"vm app ls":          "vm app list",
 	"vm rm":              "vm remove",
-	"workspace ls":       "workspace list",
 }
 
 var commandGroupNotes = map[string][]string{

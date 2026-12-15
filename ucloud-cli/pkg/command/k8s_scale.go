@@ -19,7 +19,7 @@ type K8sClusterScaleCommand struct {
 	Nodes     int    `flag:"nodes" usage:"Target number of nodes in the pool (required; 0 removes the pool)"`
 	Disk      int    `flag:"disk" usage:"Disk size in GB for new nodes (default: the pool disk)"`
 	Wait      bool   `flag:"wait" usage:"Wait until the scale operation finishes"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 }
 
@@ -32,7 +32,7 @@ type K8sClusterPoolCommand struct {
 	Nodes     int    `flag:"nodes" usage:"Number of nodes in the new pool (default 1)"`
 	Disk      int    `flag:"disk" usage:"Disk size in GB for each node (default 50)"`
 	Wait      bool   `flag:"wait" usage:"Wait until the new nodes finish bootstrap and are ready"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Workspace string `flag:"project" usage:"Project to use"`
 	Output    string `flag:"output" usage:"Output format: table or json"`
 }
 
