@@ -29,8 +29,8 @@ test("Apply for resources, approve (from admin user), verify resources are in al
     if (!newUserPage) throw Error("Couldn't create page-instance for new user. Exiting");
     await User.login(newUserPage, {username, password}, true);
 
-    await Accounting.goTo(newUserPage, "Allocations");
-    await newUserPage.getByText("You do not have any allocations at the moment.").waitFor();
+    await Accounting.goTo(newUserPage, "AllocationsReceived");
+    await newUserPage.getByText("No received allocations yet.").waitFor();
     await Components.projectSwitcher(newUserPage, "click");
     await newUserPage.getByText("No projects found").waitFor();
 
@@ -44,17 +44,17 @@ test("Apply for resources, approve (from admin user), verify resources are in al
 
     const id = await Accounting.GrantApplication.submit(newUserPage);
 
-    await Accounting.goTo(adminUserPage, "Grant applications");
-    await adminUserPage.getByText("Show applications received").click();
+    await Accounting.goTo(adminUserPage, "GrantApplicationReceived");
     await Rows.actionByRowTitle(adminUserPage, `${id}: ${projectName}`, "dblclick");
     await Accounting.GrantApplication.approve(adminUserPage);
 
-    await Accounting.goTo(newUserPage, "Allocations");
-    await newUserPage.getByText("You do not have any allocations at the moment.").waitFor();
+    await Accounting.goTo(newUserPage, "AllocationsReceived");
+    await newUserPage.getByText("No received allocations yet.").waitFor();
     await Project.changeTo(newUserPage, projectName);
 
-    await newUserPage.getByText("0K / 1K Core-hours (0%)").first().hover();
-    await newUserPage.getByText("0 TB / 1 TB (0%)").first().hover();
+    // We want to ensure we get the compute row, but number and text are on different lines, so:
+    await newUserPage.getByText("0Core-hours").first().hover();
+    await newUserPage.getByText("0GB").first().hover();
 });
 
 test("Project membership - invite, accept, change role", async ({page: adminPage, context}) => {

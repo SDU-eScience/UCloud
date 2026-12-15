@@ -233,10 +233,18 @@ export function extensionType(ext: string): ExtensionType {
  * Calculates if status number is in a given range.
  * @param params: { status, min, max } (both inclusive)
  */
-export const inRange = ({status, min, max}: {status: number; min: number; max: number}): boolean =>
-    status >= min && status <= max;
-export const inSuccessRange = (status: number): boolean => inRange({status, min: 200, max: 299});
-export const removeTrailingSlash = (path: string): string => path.endsWith("/") ? path.slice(0, path.length - 1) : path;
+export function inRange({status, min, max}: {status: number; min: number; max: number}): boolean {
+    return status >= min && status <= max;
+}
+
+export function inSuccessRange(status: number): boolean {
+   return inRange({status, min: 200, max: 299});
+}
+
+export function removeTrailingSlash(path: string): string {
+    return path.endsWith("/") ? path.slice(0, path.length - 1) : path;
+}
+
 export function addTrailingSlash(path: string): string {
     if (!path) return path;
     else return path.endsWith("/") ? path : `${path}/`;

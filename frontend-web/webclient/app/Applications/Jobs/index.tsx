@@ -19,7 +19,7 @@ export const stateToTitle = (state: JobState): string => {
         case "RUNNING":
             return "Running";
         case "SUCCESS":
-            return "Success";
+            return "Terminated";
         case "CANCELING":
             return "Canceling";
         case "EXPIRED":
@@ -33,12 +33,4 @@ export const stateToTitle = (state: JobState): string => {
 
 export function jobTitle(job: Job): string {
     return job.specification.name ?? shortUUID(job.id)
-}
-
-export function jobAppTitle(job: Job): string {
-    return job.specification.resolvedApplication?.metadata?.title ?? job.specification.application.name;
-}
-
-export function jobAppVersion(job: Job): string {
-    return job.specification.application.version;
 }

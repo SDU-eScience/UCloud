@@ -332,7 +332,7 @@ const JobSubmitButtonClass = injectStyle("job-submit-button", key => `
     }
 `);
 
-const PARAMETER_TYPE_FILTER = ["input_directory", "input_file", "ingress", "peer", "license_server", "network_ip"];
+const PARAMETER_TYPE_FILTER = ["input_directory", "input_file", "ingress", "license_server", "network_ip"];
 
 const initialState: UserDetailsState = {
     settings: defaultEmailSettings
@@ -615,8 +615,6 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
         (name) => ({type: "ingress", description: "", title: "", optional: true, name}));
     const folders = useResource("resourceFolder", provider,
         (name) => ({type: "input_directory", description: "", title: "", optional: true, name}));
-    const peers = useResource("resourcePeer", provider,
-        (name) => ({type: "peer", description: "", title: "", optional: true, name}));
     const privateNetworks = useResource("resourcePrivateNetwork", provider,
         (name) => ({type: "ucloud_network", description: "", title: "", optional: true, name}));
 
@@ -821,13 +819,11 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
         const parameterValues = filterUnsetOptionalParameters(parameters, values, activeOptParams);
         const foldersResources = validateWidgets(folders.params);
         // TODO(Jonas): This should preferably not validate, but just get the values (e.g. one field could be missing)
-        const peersResources = validateWidgets(peers.params);
         const networkResources = validateWidgets(networks.params);
         const ingressResources = validateWidgets(ingress.params);
         const privateNetworkResources = validateWidgets(privateNetworks.params);
         for (const err of [
             ...Object.values(foldersResources.errors).map(it => "Folders: " + it),
-            ...Object.values(peersResources.errors).map(it => "Connected jobs: " + it),
             ...Object.values(networkResources.errors).map(it => "IPs: " + it),
             ...Object.values(ingressResources.errors).map(it => "Public link: " + it),
             ...Object.values(privateNetworkResources.errors).map(it => "Network: " + it)
@@ -841,7 +837,6 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
                 ...reservationOptions,
                 parameters: parameterValues,
                 resources: Object.values(foldersResources.values)
-                    .concat(Object.values(peersResources.values))
                     .concat(Object.values(ingressResources.values))
                     .concat(Object.values(networkResources.values))
                     .concat(Object.values(privateNetworkResources.values)),
@@ -858,7 +853,7 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
             );
 
             findProviderMismatches(
-                provider, {errors, params, setErrors}, networks, folders, peers, ingress, privateNetworks
+                provider, {errors, params, setErrors}, networks, folders, ingress, privateNetworks
             );
         }
     }, [provider, application]);
@@ -927,10 +922,6 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
             const newSpace = createSpaceForLoadedResources(folders, resources, "file", true);
             setTimeout(() => injectResources(newSpace, resources, "file"), 0);
         }
-        if (peerResourceAllowed(application)) {
-            const newSpace = createSpaceForLoadedResources(peers, resources, "peer");
-            setTimeout(() => injectResources(newSpace, resources, "peer"), 0);
-        }
         if (ingressResourceAllowed(application, bindLinkToPort)) {
             const newSpace = createSpaceForLoadedResources(ingress, resources, "ingress", true);
             setTimeout(() => injectResources(newSpace, resources, "ingress"), 0);
@@ -945,11 +936,10 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
         folders.setErrors({});
         ingress.setErrors({});
         networks.setErrors({});
-        peers.setErrors({});
         privateNetworks.setErrors({});
         setErrors({});
         setReservationErrors({});
-    }, [application, activeOptParams, folders, peers, networks, ingress, privateNetworks, parameters, bindLinkToPort]);
+    }, [application, activeOptParams, folders, networks, ingress, privateNetworks, parameters, bindLinkToPort]);
 
     const reloadCount = 3;
     const onLoadParameters = useCallback((importedJob: Partial<JobSpecification>) => {
@@ -981,9 +971,6 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
         const foldersValidation = validateWidgets(folders.params);
         folders.setErrors(foldersValidation.errors);
 
-        const peersValidation = validateWidgets(peers.params);
-        peers.setErrors(peersValidation.errors);
-
         const networkValidation = validateWidgets(networks.params);
         networks.setErrors(networkValidation.errors);
 
@@ -996,7 +983,6 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
         if (Object.keys(errors).length === 0 &&
             reservationValidation.options !== undefined &&
             Object.keys(foldersValidation.errors).length === 0 &&
-            Object.keys(peersValidation.errors).length === 0 &&
             Object.keys(networkValidation.errors).length === 0 &&
             Object.keys(ingressValidation.errors).length === 0 &&
             Object.keys(privateNetworkValidation.errors).length === 0
@@ -1012,7 +998,6 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
                 application: application?.metadata,
                 parameters: parameterValues,
                 resources: Object.values(foldersValidation.values)
-                    .concat(Object.values(peersValidation.values))
                     .concat(Object.values(ingressValidation.values))
                     .concat(Object.values(networkValidation.values))
                     .concat(Object.values(privateNetworkValidation.values)),
@@ -1060,14 +1045,14 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
                 }
             }
         }
-    }, [application, folders, peers, ingress, networks, privateNetworks, navigate, hasCustomDnsHostname, dnsHostname,
+    }, [application, folders, ingress, networks, privateNetworks, navigate, hasCustomDnsHostname, dnsHostname,
         parameters, activeOptParams, previewMode, props.onPreviewScript]);
 
     const isMissingConnection = estimatedCost.product != null &&
         connectionState.canConnectToProvider(estimatedCost.product.category.provider);
     const errorCount = countMandatoryAndOptionalErrors(parameters.filter(it =>
         PARAMETER_TYPE_FILTER.includes(it.type)
-    ).map(it => it.name), errors) + countErrors(folders.errors, ingress.errors, networks.errors, peers.errors, privateNetworks.errors);
+    ).map(it => it.name), errors) + countErrors(folders.errors, ingress.errors, networks.errors, privateNetworks.errors);
     const anyError = errorCount > 0;
 
     useSubmitShortcut(() => submitJob(false), anyError || isLoading || !sshValid || isMissingConnection);
@@ -1175,7 +1160,7 @@ export const Create: React.FunctionComponent<JobCreateProps> = props => {
     const hasParameters = mandatoryParameters.length + optionalParameters.length > 0;
     const sshMode = application.invocation.ssh?.mode ?? "DISABLED";
     const hasConnectivity = sshMode !== "DISABLED" ||
-        ingressResourceAllowed(application, bindLinkToPort) || peerResourceAllowed(application) ||
+        ingressResourceAllowed(application, bindLinkToPort) ||
         networkIPResourceAllowed(application);
     const connectivityEnabled = sshEnabled || ingress.params.length > 1 || privateNetworks.params.length > 1 ||
         networks.params.length > 1;

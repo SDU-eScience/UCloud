@@ -50,6 +50,6 @@ test("Docs link on login page", async ({page}) => {
 
 test("Help button on login page", async ({page}) => {
     await User.toLoginPage(page);
-    await page.locator("svg[data-component=icon-suggestion]").click();
+    await page.locator("svg[data-component=icon-heroChatBubbleLeftEllipsis]").click();
     await expect(page.getByText("Need help?")).toBeVisible();
 });
