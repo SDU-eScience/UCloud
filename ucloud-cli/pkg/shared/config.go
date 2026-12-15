@@ -14,7 +14,7 @@ import (
 
 type Config struct {
 	Username           string                 `yaml:"username"`
-	CurrentWorkspace   util.Option[string]    `yaml:"currentWorkspace"`
+	CurrentProject     util.Option[string]    `yaml:"currentWorkspace"`
 	DefaultEnvironment string                 `yaml:"defaultEnvironment"`
 	Environments       map[string]Environment `yaml:"environments"`
 	Defaults           Defaults               `yaml:"defaults"`
@@ -27,7 +27,7 @@ type Environment struct {
 	TokenRef string `yaml:"tokenRef,omitempty"`
 }
 
-type Workspace struct {
+type Project struct {
 	Id   string `yaml:"Id"`
 	Name string `yaml:"name"`
 }
@@ -145,8 +145,8 @@ func UpdateConfig(config *Config) (*Config, error) {
 		return nil, err
 	}
 	cfg.Username = selectChange(cfg.Username, config.Username)
-	if cfg.CurrentWorkspace != config.CurrentWorkspace {
-		cfg.CurrentWorkspace = config.CurrentWorkspace
+	if cfg.CurrentProject != config.CurrentProject {
+		cfg.CurrentProject = config.CurrentProject
 	}
 	cfg.DefaultEnvironment = selectChange(cfg.DefaultEnvironment, config.DefaultEnvironment)
 	if config.Environments != nil {
@@ -207,20 +207,20 @@ func InitializeUCloudClient() *Config {
 	return cfg
 }
 
-func GetActiveWorkspace(cfg *Config) string {
-	if cfg.CurrentWorkspace.Present {
-		return cfg.CurrentWorkspace.Value
+func GetActiveProject(cfg *Config) string {
+	if cfg.CurrentProject.Present {
+		return cfg.CurrentProject.Value
 	}
-	return PersonalWorkspaceName
+	return PersonalProjectName
 }
 
 func PrintConfig(cfg *Config) {
 	t := termio.Table{}
 	t.AppendHeader("Username")
-	t.AppendHeader("CurrentWorkspace")
+	t.AppendHeader("CurrentProject")
 	t.AppendHeader("DefaultEnvironment")
 	t.Cell("%v", cfg.Username)
-	t.Cell("%v", cfg.CurrentWorkspace.GetOrDefault(""))
+	t.Cell("%v", cfg.CurrentProject.GetOrDefault(""))
 	t.Cell("%v", cfg.DefaultEnvironment)
 	t.Print()
 }

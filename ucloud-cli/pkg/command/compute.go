@@ -13,9 +13,9 @@ import (
 )
 
 type ComputeProductsCommand struct {
-	Provider  string `flag:"provider" usage:"Provider name"`
-	Workspace string `flag:"project" usage:"Project"`
-	Verbose   bool   `flag:"verbose" usage:"Show verbose output"`
+	Provider string `flag:"provider" usage:"Provider name"`
+	Project  string `flag:"project" usage:"Project"`
+	Verbose  bool   `flag:"verbose" usage:"Show verbose output"`
 }
 
 type MachineTypeSupport string
@@ -91,7 +91,7 @@ func productsHeader(t *termio.Table) {
 
 func ListProducts(c ComputeProductsCommand, machineType MachineTypeSupport) error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 	products, httpErr := orcapi.JobsRetrieveProducts.Invoke(util.Empty{})
@@ -103,7 +103,7 @@ func ListProducts(c ComputeProductsCommand, machineType MachineTypeSupport) erro
 		FilterType: util.OptValue(accapi.ProductTypeCompute),
 	})
 	if err := httpErr.AsError(); err != nil {
-		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+		return fmt.Errorf("failed to retrieve project allocations: %w", err)
 	}
 	allocatedCategories := make(map[string]bool)
 	for _, wallet := range wallets.Items {

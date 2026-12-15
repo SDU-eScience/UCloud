@@ -92,13 +92,13 @@ func allocateRoot(grantId string) error {
 		},
 	})
 	if httpErr.AsError() != nil {
-		return fmt.Errorf("failed to allocate test workspace: %s", httpErr.Why)
+		return fmt.Errorf("failed to allocate test project: %s", httpErr.Why)
 	}
-	err := createGrantForPersonalWorkspace(grantId, computeProduct.Category.Name)
+	err := createGrantForPersonalProject(grantId, computeProduct.Category.Name)
 	if err != nil {
 		return err
 	}
-	err = createGrantForNewWorkspace(grantId, computeProduct.Category.Name, "test-project")
+	err = createGrantForNewProject(grantId, computeProduct.Category.Name, "test-project")
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func createTestGrant(grantGiverId string, computeName string, recipient accapi.R
 	return grant
 }
 
-func createGrantForPersonalWorkspace(grantId string, computeName string) error {
+func createGrantForPersonalProject(grantId string, computeName string) error {
 	grant, httpErr := accapi.GrantsSubmitRevision.Invoke(accapi.GrantsSubmitRevisionRequest{
 		Comment: "Submitted the application",
 		Revision: createTestGrant(grantId, computeName, accapi.Recipient{
@@ -185,16 +185,16 @@ func createGrantForPersonalWorkspace(grantId string, computeName string) error {
 	if httpErr.AsError() != nil {
 		return fmt.Errorf("failed to update grants: %s", httpErr.Why)
 	}
-	fmt.Println("Successfully approved grant for Personal workspace")
+	fmt.Println("Successfully approved grant for Personal project")
 
 	return nil
 }
 
-func createGrantForNewWorkspace(grantId string, computeName string, newWorkspaceName string) error {
+func createGrantForNewProject(grantId string, computeName string, newProjectName string) error {
 	grant, httpErr := accapi.GrantsSubmitRevision.Invoke(accapi.GrantsSubmitRevisionRequest{
 		Comment: "Submitted the application",
 		Revision: createTestGrant(grantId, computeName, accapi.Recipient{
-			Title: util.OptValue(newWorkspaceName),
+			Title: util.OptValue(newProjectName),
 			Type:  accapi.RecipientTypeNewProject,
 		}),
 	})
@@ -208,7 +208,7 @@ func createGrantForNewWorkspace(grantId string, computeName string, newWorkspace
 	if httpErr.AsError() != nil {
 		return fmt.Errorf("failed to update grants: %s", httpErr.Why)
 	}
-	fmt.Printf("Successfully approved grant for %s\n", newWorkspaceName)
+	fmt.Printf("Successfully approved grant for %s\n", newProjectName)
 	return nil
 
 }
@@ -216,25 +216,25 @@ func createGrantForNewWorkspace(grantId string, computeName string, newWorkspace
 func CreateAllocationsForTesting() error {
 	shared.InitializeUCloudClient()
 
-	rootWs, err := shared.FindWorkspaceByName("provider-k8s")
+	rootWs, err := shared.FindProjectByName("provider-k8s")
 	if err != nil {
 		return err
 	}
-	shared.SetActiveWorkspace(rootWs.Id)
+	shared.SetActiveProject(rootWs.Id)
 
 	wss, wsErr := fndapi.ProjectBrowse.Invoke(fndapi.ProjectBrowseRequest{})
 	if wsErr.AsError() != nil {
-		return fmt.Errorf("failed to list workspaces: %s", wsErr.Why)
+		return fmt.Errorf("failed to list projects: %s", wsErr.Why)
 	}
 	for _, ws := range wss.Items {
 		if ws.Specification.Title == "test-project" {
-			shared.SetActiveWorkspace(ws.Id)
+			shared.SetActiveProject(ws.Id)
 			fmt.Println("test-project is already made, skipping creation.")
 			return nil
 		}
 	}
 	// allocate root resources and getting grants for
-	// test-project and personal workspace
+	// test-project and personal project
 	allocateErr := allocateRoot(rootWs.Id)
 
 	if allocateErr != nil {
@@ -243,23 +243,23 @@ func CreateAllocationsForTesting() error {
 	return nil
 }
 
-func CleanupTestWorkspace() error {
+func CleanupTestProject() error {
 	_, httpErr := accapi.RootAllocate.Invoke(fndapi.BulkRequest[accapi.RootAllocateRequest]{
 		Items: []accapi.RootAllocateRequest{},
 	})
 	if httpErr.AsError() != nil {
-		return fmt.Errorf("failed to cleanup test workspace: %s", httpErr.Why)
+		return fmt.Errorf("failed to cleanup test project: %s", httpErr.Why)
 	}
 
 	return nil
 }
 
 func CleanupTestJobs() error {
-	ws, err := shared.FindWorkspaceByName("test-project")
+	ws, err := shared.FindProjectByName("test-project")
 	if err != nil {
 		return err
 	}
-	shared.SetActiveWorkspace(ws.Id)
+	shared.SetActiveProject(ws.Id)
 
 	page, httpErr := orcapi.JobsBrowse.Invoke(orcapi.JobsBrowseRequest{
 		ItemsPerPage: 100,

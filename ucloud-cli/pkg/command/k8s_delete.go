@@ -16,7 +16,7 @@ type K8sClusterRemoveCommand struct {
 	Name           string `positional:"name" usage:"Cluster name" required:"true"`
 	KeepStateDrive bool   `flag:"keep-state-drive" usage:"Keep the state drive and its files"`
 	Yes            bool   `flag:"yes" short:"y" usage:"Skip the deletion confirmation"`
-	Workspace      string `flag:"project" usage:"Project to use"`
+	Project        string `flag:"project" usage:"Project to use"`
 	Output         string `flag:"output" usage:"Output format: table or json"`
 }
 
@@ -59,7 +59,7 @@ func (c *K8sClusterRemoveCommand) Execute() error {
 		return fmt.Errorf("a cluster name is required")
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}

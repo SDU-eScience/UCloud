@@ -15,27 +15,27 @@ import (
 var linkNameRegex = regexp.MustCompile(`-(.*?)\.`)
 
 type PublicLinkListCommand struct {
-	Workspace string `flag:"project" usage:"Project to list links from"`
+	Project string `flag:"project" usage:"Project to list links from"`
 }
 
 type PublicLinkGetCommand struct {
-	Name      string `positional:"name" usage:"Public link name"`
-	Workspace string `flag:"project" usage:"Project to get link from"`
+	Name    string `positional:"name" usage:"Public link name"`
+	Project string `flag:"project" usage:"Project to get link from"`
 }
 
 type PublicLinkCreateCommand struct {
-	Provider  string `flag:"provider"`
-	Workspace string `flag:"project" usage:"Project to create link in"`
-	Name      string `positional:"name" usage:"Public link name"`
-	Domain    string `flag:"domain" usage:"Domain"`
-	Product   string `flag:"product" usage:"Product"`
+	Provider string `flag:"provider"`
+	Project  string `flag:"project" usage:"Project to create link in"`
+	Name     string `positional:"name" usage:"Public link name"`
+	Domain   string `flag:"domain" usage:"Domain"`
+	Product  string `flag:"product" usage:"Product"`
 	//Internal use
 	Id string
 }
 
 type PublicLinkRemoveCommand struct {
-	Name      []string `positional:"name" usage:"Public link name"`
-	Workspace string   `flag:"project" usage:"Project to remove link from"`
+	Name    []string `positional:"name" usage:"Public link name"`
+	Project string   `flag:"project" usage:"Project to remove link from"`
 }
 
 var PublicLinkCommands = map[string]CommandFunc{
@@ -95,7 +95,7 @@ func printPublicLinks(links map[string]orcapi.Ingress) {
 }
 func (c PublicLinkListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func (c PublicLinkListCommand) Execute() error {
 
 func (c PublicLinkGetCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ func FindPublicLinkId(name string) (string, error) {
 
 func (c *PublicLinkCreateCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (c *PublicLinkCreateCommand) Execute() error {
 
 func (c PublicLinkRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}

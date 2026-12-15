@@ -13,30 +13,30 @@ import (
 )
 
 type PrivateNetworkListCommand struct {
-	Workspace string `flag:"project" usage:"eg. --project myproject"`
+	Project string `flag:"project" usage:"eg. --project myproject"`
 }
 
 type PrivateNetworkCreateCommand struct {
-	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"project" usage:"eg. --project myproject"`
-	Provider  string `flag:"provider" usage:"Provider name (required when multiple are available)"`
+	Name     string `positional:"name" usage:"Private network name" required:"true"`
+	Project  string `flag:"project" usage:"eg. --project myproject"`
+	Provider string `flag:"provider" usage:"Provider name (required when multiple are available)"`
 	//Internal use
 	Id string
 }
 type PrivateNetworkGetCommand struct {
-	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"project" usage:"eg. --project myproject"`
+	Name    string `positional:"name" usage:"Private network name" required:"true"`
+	Project string `flag:"project" usage:"eg. --project myproject"`
 }
 
 type PrivateNetworkRemoveCommand struct {
-	Name      []string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string   `flag:"project" usage:"eg. --project myproject"`
+	Name    []string `positional:"name" usage:"Private network name" required:"true"`
+	Project string   `flag:"project" usage:"eg. --project myproject"`
 }
 
 type PrivateNetworkMembersCommand struct {
-	Name      string `positional:"name" usage:"Private network name" required:"true"`
-	Workspace string `flag:"project" usage:"eg. --project myproject"`
-	Provider  string `flag:"provider" usage:"Compute provider (required when multiple are available)"`
+	Name     string `positional:"name" usage:"Private network name" required:"true"`
+	Project  string `flag:"project" usage:"eg. --project myproject"`
+	Provider string `flag:"provider" usage:"Compute provider (required when multiple are available)"`
 }
 
 var PrivateNetworkCommands = map[string]CommandFunc{
@@ -76,7 +76,7 @@ func printPrivateNetworks(networks map[string]orcapi.PrivateNetwork) {
 
 func (c PrivateNetworkListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func (c PrivateNetworkListCommand) Execute() error {
 
 func (c *PrivateNetworkCreateCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -105,12 +105,12 @@ func (c *PrivateNetworkCreateCommand) Execute() error {
 		FilterType: util.OptValue(acc.ProductTypePrivateNetwork),
 	})
 	if err := httpErr.AsError(); err != nil {
-		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+		return fmt.Errorf("failed to retrieve project allocations: %w", err)
 	}
 
-	provider, err := chooseWorkspaceProvider(
+	provider, err := chooseProjectProvider(
 		c.Provider,
-		availableProvidersForWorkspace(products, wallets.Items),
+		availableProvidersForProject(products, wallets.Items),
 		"private network",
 	)
 	if err != nil {
@@ -164,7 +164,7 @@ func privateNetworkCreationProducts(
 
 func (c PrivateNetworkGetCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (c PrivateNetworkGetCommand) Execute() error {
 
 func (c PrivateNetworkRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -217,7 +217,7 @@ func (c PrivateNetworkRemoveCommand) Execute() error {
 
 func (c PrivateNetworkMembersCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -238,11 +238,11 @@ func (c PrivateNetworkMembersCommand) Execute() error {
 		FilterType: util.OptValue(acc.ProductTypeCompute),
 	})
 	if err := httpErr.AsError(); err != nil {
-		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+		return fmt.Errorf("failed to retrieve project allocations: %w", err)
 	}
-	provider, err := chooseWorkspaceProvider(
+	provider, err := chooseProjectProvider(
 		c.Provider,
-		availableProvidersForWorkspace(products, wallets.Items),
+		availableProvidersForProject(products, wallets.Items),
 		"compute",
 	)
 	if err != nil {

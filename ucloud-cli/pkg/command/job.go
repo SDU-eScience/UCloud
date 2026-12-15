@@ -40,10 +40,10 @@ type JobGetCommand struct {
 }
 
 type JobListCommand struct {
-	Workspace string `flag:"project" usage:"Project to list jobs for"`
-	State     string `flag:"state" usage:"Job state"`
-	App       string `flag:"app" usage:"Application name"`
-	Provider  string `flag:"provider" usage:"Provider name"`
+	Project  string `flag:"project" usage:"Project to list jobs for"`
+	State    string `flag:"state" usage:"Job state"`
+	App      string `flag:"app" usage:"Application name"`
+	Provider string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
 	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)"`
@@ -53,7 +53,7 @@ type JobCreateCommand struct {
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
 	Folder     string            `flag:"folder" usage:"Folder path to mount, e.g. /19/mysubdrive/"`
 	PublicLink string            `flag:"public-link" usage:"Public link"`
-	Workspace  string            `flag:"project" usage:"Project to create the job in"`
+	Project    string            `flag:"project" usage:"Project to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
 	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
 	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input" completion:"file"`
@@ -72,8 +72,8 @@ type JobRenameCommand struct {
 }
 
 type JobSearchCommand struct {
-	JobName   string `positional:"job-name" usage:"Job name" required:"true"`
-	Workspace string `flag:"project" usage:"Project to search jobs in"`
+	JobName string `positional:"job-name" usage:"Job name" required:"true"`
+	Project string `flag:"project" usage:"Project to search jobs in"`
 }
 
 type JobExtendCommand struct {
@@ -90,22 +90,22 @@ type JobTerminateCommand struct {
 }
 
 type JobLogsCommand struct {
-	JobID     string `positional:"job-id" usage:"Job ID"`
-	Workspace string `flag:"project" usage:"Project to search jobs in"`
-	Provider  string `flag:"provider" usage:"Provider"`
-	Follow    bool   `flag:"follow" usage:"Follow logs"`
+	JobID    string `positional:"job-id" usage:"Job ID"`
+	Project  string `flag:"project" usage:"Project to search jobs in"`
+	Provider string `flag:"provider" usage:"Provider"`
+	Follow   bool   `flag:"follow" usage:"Follow logs"`
 }
 
 type JobMachineTypeCommand struct {
-	Provider  string `flag:"provider" usage:"Provider"`
-	Workspace string `flag:"project" usage:"Project"`
+	Provider string `flag:"provider" usage:"Provider"`
+	Project  string `flag:"project" usage:"Project"`
 }
 
 type JobShellCommand struct {
-	JobID     string `positional:"job-id" usage:"Job ID"`
-	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
-	Browser   bool   `flag:"browser" usage:"Browser to use"`
-	Workspace string `flag:"project" usage:"Project"`
+	JobID   string `positional:"job-id" usage:"Job ID"`
+	Rank    int    `flag:"rank" usage:"Rank" default:"0"`
+	Browser bool   `flag:"browser" usage:"Browser to use"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 // open primary interface to the job, if one eixst (web or VNC in a browser)
@@ -255,7 +255,7 @@ func (c JobSearchCommand) Execute() error {
 
 	// Jobs are searched in the context of a project (defaults to the
 	// active project if none is given).
-	wsName, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	projectName, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -272,7 +272,7 @@ func (c JobSearchCommand) Execute() error {
 		repoName := shared.RepositoryProjectName(job.Specification.Name)
 		jobs[repoName] = append(jobs[repoName], job)
 	}
-	fmt.Printf("Jobs of %v\n", wsName)
+	fmt.Printf("Jobs of %v\n", projectName)
 	return printJobs(jobs)
 }
 
@@ -339,11 +339,11 @@ func (c JobGetCommand) Execute() error {
 func printJobDetails(job orcapi.Job) error {
 	project := "Personal"
 	if projectId := job.Owner.Project.GetOrDefault(""); projectId != "" {
-		workspace, err := shared.FindWorkspaceById(projectId)
+		proj, err := shared.FindProjectById(projectId)
 		if err != nil {
 			return fmt.Errorf("failed to retrieve the job's project: %w", err)
 		}
-		project = workspace.Name
+		project = proj.Name
 	}
 
 	jobName := strings.TrimSpace(job.Specification.Name)
@@ -368,7 +368,7 @@ func printJobDetails(job orcapi.Job) error {
 
 func (c JobListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	currentWs, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	currentWs, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -752,7 +752,7 @@ func (c *JobCreateCommand) Execute() error {
 
 	// Jobs are created in the context of a project (defaults to the
 	// personal project if none is active).
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -911,17 +911,17 @@ func (c JobOpenCommand) Execute() error {
 }
 
 func (c JobShellCommand) Execute() error {
-	return shared.JobShell(c.JobID, c.Rank, c.Browser, c.Workspace)
+	return shared.JobShell(c.JobID, c.Rank, c.Browser, c.Project)
 }
 
 func (c JobLogsCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	return shared.JobLogs(c.JobID, c.Workspace, c.Provider, c.Follow)
+	return shared.JobLogs(c.JobID, c.Project, c.Provider, c.Follow)
 }
 
 func (c JobMachineTypeCommand) Execute() error {
 	return ListProducts(ComputeProductsCommand{
-		Provider:  c.Provider,
-		Workspace: c.Workspace,
+		Provider: c.Provider,
+		Project:  c.Project,
 	}, MachineTypeSupportJob)
 }

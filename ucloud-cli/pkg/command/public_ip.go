@@ -16,27 +16,27 @@ import (
 )
 
 type PublicIPListCommand struct {
-	Workspace string   `flag:"project" usage:"Project to list public-ips"`
+	Project   string   `flag:"project" usage:"Project to list public-ips"`
 	IPAddress []string `flag:"ip" usage:"eg. --ip 10.99.0.7-10.99.0.8 --ip 10.99.0.0/24"`
 }
 
 type PublicIPGetCommand struct {
 	//using id for now, since named public-ip is not supported yet
-	Id        []string `flag:"id" usage:"eg. --id 15 --id 13" required:"true"`
-	Workspace string   `flag:"project" usage:"eg. --project myproject"`
+	Id      []string `flag:"id" usage:"eg. --id 15 --id 13" required:"true"`
+	Project string   `flag:"project" usage:"eg. --project myproject"`
 }
 
 type PublicIPRemoveCommand struct {
 	Ids       []string `positional:"id" usage:"Public IP IDs"`
 	IPAddress []string `flag:"ip" usage:"--ip 10.99.0.2 10.99.0.7-10.99.0.8"`
-	Workspace string   `flag:"project" usage:"eg. --project myproject"`
+	Project   string   `flag:"project" usage:"eg. --project myproject"`
 }
 
 type PublicIPCreateCommand struct {
 	// TODO: add named public-ip, when it is supported by the API
-	Rule      []string `flag:"rule" usage:"eg. 1234-2345/tcp" required:"true"`
-	Workspace string   `flag:"project" usage:"Project to create the public-ip in"`
-	Provider  string   `flag:"provider" usage:"Provider name (required when multiple are available)"`
+	Rule     []string `flag:"rule" usage:"eg. 1234-2345/tcp" required:"true"`
+	Project  string   `flag:"project" usage:"Project to create the public-ip in"`
+	Provider string   `flag:"provider" usage:"Provider name (required when multiple are available)"`
 	//Internal use
 	Id string
 }
@@ -45,7 +45,7 @@ type PublicIPFirewallCommand struct {
 	Id        string   `positional:"id" usage:"Public IP ID"`
 	IPAddress string   `flag:"ip" usage:"eg. --ip 10.99.0.3"`
 	Rule      []string `flag:"rule" usage:"eg. --rule 1234-2345/tcp" required:"true"`
-	Workspace string   `flag:"project" usage:"Project to create the public-ip in"`
+	Project   string   `flag:"project" usage:"Project to create the public-ip in"`
 }
 
 type PortRange struct {
@@ -67,7 +67,7 @@ var PublicIPCommands = map[string]CommandFunc{
 func makeHeader(t *termio.Table) {
 	t.AppendHeader("Id")
 	t.AppendHeader("Owner")
-	t.AppendHeader("Workspace")
+	t.AppendHeader("Project")
 	t.AppendHeader("IpAddress")
 	t.AppendHeader("State")
 	t.AppendHeader("Ports")
@@ -86,10 +86,10 @@ func portsToStr(ports []orcapi.PortRangeAndProto) string {
 	return s
 }
 
-func printPublicIpCells(t *termio.Table, workspaceName string, p orcapi.PublicIp) {
+func printPublicIpCells(t *termio.Table, projectName string, p orcapi.PublicIp) {
 	t.Cell(p.Id)
 	t.Cell("%v", p.Owner.CreatedBy)
-	t.Cell("%v", workspaceName)
+	t.Cell("%v", projectName)
 	t.Cell("%v", p.Status.IpAddress.GetOrDefault(""))
 	t.Cell("%v", p.Status.State)
 	t.Cell("%v", portsToStr(p.Specification.Firewall.GetOrDefault(orcapi.Firewall{}).OpenPorts))
@@ -114,18 +114,18 @@ func retrievePublicIps(ids []string) ([]orcapi.PublicIp, error) {
 	return result.Items, nil
 }
 
-func printPublicIps(wsName string, publicIps []orcapi.PublicIp) {
+func printPublicIps(projectName string, publicIps []orcapi.PublicIp) {
 	t := termio.Table{}
 	makeHeader(&t)
 	for _, ip := range publicIps {
-		printPublicIpCells(&t, wsName, ip)
+		printPublicIpCells(&t, projectName, ip)
 	}
 	t.Print()
 }
 
 func (c PublicIPListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	wsName, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	projectName, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -142,13 +142,13 @@ func (c PublicIPListCommand) Execute() error {
 		}
 		foundIps = found
 	}
-	printPublicIps(wsName, foundIps)
+	printPublicIps(projectName, foundIps)
 	return nil
 }
 
 func (c PublicIPGetCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	wsName, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	projectName, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func (c PublicIPGetCommand) Execute() error {
 	if err != nil {
 		return err
 	}
-	printPublicIps(wsName, foundIps)
+	printPublicIps(projectName, foundIps)
 	return nil
 }
 
@@ -230,7 +230,7 @@ func validatePublicIpForJob(publicIp *orcapi.PublicIp) error {
 
 func (c PublicIPRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -344,7 +344,7 @@ func publicIPFirewallPortsToString(ports []orcapi.PortRangeAndProto) string {
 
 func (c *PublicIPCreateCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -362,12 +362,12 @@ func (c *PublicIPCreateCommand) Execute() error {
 		FilterType: util.OptValue(accapi.ProductTypeNetworkIp),
 	})
 	if err := httpErr.AsError(); err != nil {
-		return fmt.Errorf("failed to retrieve workspace allocations: %w", err)
+		return fmt.Errorf("failed to retrieve project allocations: %w", err)
 	}
 
-	provider, err := chooseWorkspaceProvider(
+	provider, err := chooseProjectProvider(
 		c.Provider,
-		availableProvidersForWorkspace(products, wallets.Items),
+		availableProvidersForProject(products, wallets.Items),
 		"public IP",
 	)
 	if err != nil {
@@ -400,7 +400,7 @@ func (c *PublicIPCreateCommand) Execute() error {
 
 func (c PublicIPFirewallCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}

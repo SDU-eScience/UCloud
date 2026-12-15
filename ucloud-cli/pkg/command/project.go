@@ -53,7 +53,7 @@ func (c ProjectCreateCommand) Execute() error {
 
 func (c ProjectListCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	workspaces, err := shared.RetrieveWorkspaces()
+	projects, err := shared.RetrieveProjects()
 	if err != nil {
 		return err
 	}
@@ -62,10 +62,10 @@ func (c ProjectListCommand) Execute() error {
 	t.AppendHeader("Id")
 	t.AppendHeader("Created")
 
-	t.Cell("%v", shared.PersonalWorkspaceName)
+	t.Cell("%v", shared.PersonalProjectName)
 	t.Cell("%v", "-")
 	t.Cell("%v", "-")
-	for key, v := range workspaces {
+	for key, v := range projects {
 		t.Cell("%v", key)
 		t.Cell("%v", v.Id)
 		t.Cell("%v", cli.FormatTime(v.CreatedAt))
@@ -85,24 +85,24 @@ func checkIfEnviromentExists(name string) bool {
 
 func (c ProjectUseCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	workspaceName := c.Name
-	if workspaceName == shared.PersonalWorkspaceName {
-		shared.SetActiveWorkspace("")
+	projectName := c.Name
+	if projectName == shared.PersonalProjectName {
+		shared.SetActiveProject("")
 	} else {
-		ws, err := shared.FindWorkspaceByName(workspaceName)
+		ws, err := shared.FindProjectByName(projectName)
 		if err != nil {
 			return err
 		}
-		workspaceName = ws.Name
-		shared.SetActiveWorkspace(ws.Id)
+		projectName = ws.Name
+		shared.SetActiveProject(ws.Id)
 	}
 	cfg, err := shared.UpdateConfig(&shared.Config{
-		CurrentWorkspace: util.OptValue(workspaceName),
+		CurrentProject: util.OptValue(projectName),
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Println("Project updated to ", workspaceName)
+	fmt.Println("Project updated to ", projectName)
 	shared.PrintConfig(cfg)
 	return nil
 
@@ -110,14 +110,14 @@ func (c ProjectUseCommand) Execute() error {
 
 func (c ProjectGetCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	if c.Name == shared.PersonalWorkspaceName {
+	if c.Name == shared.PersonalProjectName {
 		t := termio.Table{}
 		t.AppendHeader("Project")
 		t.AppendHeader("Id")
 		t.AppendHeader("Parent")
 		t.AppendHeader("CreatedAt")
 		t.AppendHeader("CanConsumeResources")
-		t.Cell("%v", shared.PersonalWorkspaceName)
+		t.Cell("%v", shared.PersonalProjectName)
 		t.Cell("%v", "-")
 		t.Cell("%v", "-")
 		t.Cell("%v", "-")
@@ -125,11 +125,11 @@ func (c ProjectGetCommand) Execute() error {
 		t.Print()
 		return nil
 	}
-	workspaces, err := shared.RetrieveWorkspaces()
+	projects, err := shared.RetrieveProjects()
 	if err != nil {
 		return err
 	}
-	found, ok := workspaces[c.Name]
+	found, ok := projects[c.Name]
 	if !ok {
 		return fmt.Errorf("project %s not found", c.Name)
 	}
@@ -170,19 +170,19 @@ func (c ProjectGetCommand) Execute() error {
 }
 
 func (c ProjectRenameCommand) Execute() error {
-	if c.FromName == shared.PersonalWorkspaceName {
+	if c.FromName == shared.PersonalProjectName {
 		return fmt.Errorf("the personal project cannot be renamed")
 	}
-	if shared.RepositoryProjectName(c.ToName) == shared.PersonalWorkspaceName {
-		return fmt.Errorf("project name %s is reserved", shared.PersonalWorkspaceName)
+	if shared.RepositoryProjectName(c.ToName) == shared.PersonalProjectName {
+		return fmt.Errorf("project name %s is reserved", shared.PersonalProjectName)
 	}
 
 	shared.InitializeUCloudClient()
-	workspaces, err := shared.RetrieveWorkspaces()
+	projects, err := shared.RetrieveProjects()
 	if err != nil {
 		return err
 	}
-	w, ok := workspaces[c.FromName]
+	w, ok := projects[c.FromName]
 	if !ok {
 		return fmt.Errorf("project %s not found", c.FromName)
 	}

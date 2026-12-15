@@ -27,7 +27,7 @@ func (c *K8sClusterCreateCommand) executeTemplate() error {
 		return err
 	}
 
-	_, err = k8sInitialize(c.Workspace)
+	_, err = k8sInitialize(c.Project)
 	if err != nil {
 		return err
 	}

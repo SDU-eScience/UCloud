@@ -32,7 +32,7 @@ type K8sClusterRecoveryCommand struct {
 	Backup          string `flag:"backup" usage:"Backup id to restore (default: active or newest)"`
 	AcknowledgeRisk bool   `flag:"acknowledge-risk" usage:"Accept a backup with different cluster credentials"`
 	Wait            bool   `flag:"wait" usage:"Wait until verification finishes"`
-	Workspace       string `flag:"project" usage:"Project to use"`
+	Project         string `flag:"project" usage:"Project to use"`
 	Output          string `flag:"output" usage:"Output format: table or json"`
 }
 
@@ -91,7 +91,7 @@ func (c *K8sClusterRecoveryCommand) Execute() (resultErr error) {
 		}
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}

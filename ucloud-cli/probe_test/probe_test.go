@@ -343,7 +343,7 @@ func waitForVmState(t *testing.T, vmId string, state orcapi.JobState, timeout ti
 	}
 }
 
-func TestJobListProbeWithWorkspace(t *testing.T) {
+func TestJobListProbeWithProject(t *testing.T) {
 	input := []string{"job", "list", "--project", "test-project"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)

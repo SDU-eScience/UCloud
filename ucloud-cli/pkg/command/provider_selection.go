@@ -10,7 +10,7 @@ import (
 	"ucloud.dk/shared/pkg/termio"
 )
 
-func availableProvidersForWorkspace[S any](
+func availableProvidersForProject[S any](
 	products orcapi.SupportByProvider[S],
 	wallets []accapi.WalletV2,
 ) []string {
@@ -40,10 +40,10 @@ func availableProvidersForWorkspace[S any](
 	return providers
 }
 
-func chooseWorkspaceProvider(requested string, providers []string, resource string) (string, error) {
+func chooseProjectProvider(requested string, providers []string, resource string) (string, error) {
 	requested = strings.TrimSpace(requested)
 	if len(providers) == 0 {
-		return "", fmt.Errorf("no %s providers are available for the active workspace", resource)
+		return "", fmt.Errorf("no %s providers are available for the active project", resource)
 	}
 
 	if requested != "" {
@@ -53,7 +53,7 @@ func chooseWorkspaceProvider(requested string, providers []string, resource stri
 			}
 		}
 		return "", fmt.Errorf(
-			"provider %s is not available for the active workspace; available providers:%s",
+			"provider %s is not available for the active project; available providers:%s",
 			termio.QuoteName(requested),
 			formatProviderList(providers),
 		)
@@ -64,7 +64,7 @@ func chooseWorkspaceProvider(requested string, providers []string, resource stri
 	}
 
 	return "", fmt.Errorf(
-		"multiple %s providers are available for the active workspace; choose one with --provider:%s",
+		"multiple %s providers are available for the active project; choose one with --provider:%s",
 		resource,
 		formatProviderList(providers),
 	)

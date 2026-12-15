@@ -21,7 +21,7 @@ const testPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJmYVqwRf2mciOlSNAsgN
 
 func TestMain(m *testing.M) {
 	login()
-	_, err := shared.FindWorkspaceByName(Project)
+	_, err := shared.FindProjectByName(Project)
 	if err == nil {
 		fmt.Println("Test project already exists, skipping test setup")
 	} else if err := CreateAllocationsForTesting(); err != nil {
@@ -427,7 +427,7 @@ func createTestJobWithFolder(t *testing.T, name string, folder string) string {
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.JobCreateCommand)
 	assert.Equal(t, "terminal-ubuntu", concrete.App)
-	assert.Equal(t, "test-project", concrete.Workspace)
+	assert.Equal(t, "test-project", concrete.Project)
 	assert.Equal(t, name, concrete.Name)
 	assert.Equal(t, "1h30m", concrete.Duration)
 	assert.True(t, concrete.SSH)
@@ -1139,7 +1139,7 @@ func TestVMList(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.VMListCommand)
-	assert.Equal(t, "", concrete.Workspace)
+	assert.Equal(t, "", concrete.Project)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
@@ -1150,7 +1150,7 @@ func TestVMListWithProject(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.VMListCommand)
-	assert.Equal(t, Project, concrete.Workspace)
+	assert.Equal(t, Project, concrete.Project)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
@@ -1161,7 +1161,7 @@ func TestVMMachineTypeWithProject(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.VMMachineTypeCommand)
-	assert.Equal(t, Project, concrete.Workspace)
+	assert.Equal(t, Project, concrete.Project)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }

@@ -100,13 +100,13 @@ func retrieveInteractiveSession(jobId string, rank int, targetName string, openD
 	return &session.Responses[0], nil
 }
 
-func JobShell(jobId string, rank int, browser bool, workspaceName ...string) error {
+func JobShell(jobId string, rank int, browser bool, projectName ...string) error {
 	cfg := InitializeUCloudClient()
-	workspace := ""
-	if len(workspaceName) > 0 {
-		workspace = workspaceName[0]
+	project := ""
+	if len(projectName) > 0 {
+		project = projectName[0]
 	}
-	if _, err := SetOrUseDefaultWorkspace(cfg, workspace); err != nil {
+	if _, err := SetOrUseDefaultProject(cfg, project); err != nil {
 		return err
 	}
 	job, err := findJobById(jobId)
@@ -303,7 +303,7 @@ func writeTerminalOutput(w io.Writer, data string) error {
 	return nil
 }
 
-func JobLogs(jobId string, workspaceName, provider string, follow bool) error {
+func JobLogs(jobId string, projectName, provider string, follow bool) error {
 	cfg := InitializeUCloudClient()
 	origin := cfg.Environments[cfg.DefaultEnvironment].URL
 	wsUrl := strings.Replace(origin, "https://", "wss://", 1)
@@ -315,14 +315,13 @@ func JobLogs(jobId string, workspaceName, provider string, follow bool) error {
 	}
 	defer ws.Close()
 
-	projectName := workspaceName
 	if projectName == "" {
-		projectName = cfg.CurrentWorkspace.GetOrDefault(PersonalWorkspaceName)
+		projectName = cfg.CurrentProject.GetOrDefault(PersonalProjectName)
 	}
 
 	var project util.Option[string]
-	if projectName != PersonalWorkspaceName {
-		ws2, err := FindWorkspaceByName(projectName)
+	if projectName != PersonalProjectName {
+		ws2, err := FindProjectByName(projectName)
 		if err != nil {
 			return err
 		}
@@ -563,7 +562,7 @@ func OpenCreatorInterface(jobID string, version string) error {
 	OpenBrowser(origin + ApplicationCreatorURL(ApplicationCreatorRoute{
 		Operation:       "newVersion",
 		ApplicationKind: "managed",
-		Workspace:       "personal",
+		Project:         "personal",
 		Name:            job.Specification.Application.Name,
 		Version:         inputVersion,
 		ReturnTo:        "/applications/studio/a/" + job.Specification.Application.Name,

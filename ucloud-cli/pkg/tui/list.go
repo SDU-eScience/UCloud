@@ -32,7 +32,7 @@ func (m ListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m ListModel) View() tea.View {
 	var b strings.Builder
 
-	b.WriteString("Workspaces:\n\n")
+	b.WriteString("Projects:\n\n")
 
 	b.WriteString("\n(q to quit)")
 
