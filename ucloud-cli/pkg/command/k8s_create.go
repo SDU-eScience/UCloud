@@ -24,15 +24,15 @@ import (
 type K8sClusterCreateCommand struct {
 	Name                string `positional:"name" usage:"Cluster name (omit when --file supplies it, or to generate a random name)"`
 	NameFlag            string `flag:"name" usage:"Override the cluster name when a file is used"`
-	File                string `flag:"file" short:"f" usage:"Read the cluster from a YAML file, or - for standard input"`
-	Workspace           string `flag:"workspace" usage:"Workspace to use"`
+	File                string `flag:"file" short:"f" usage:"Read the cluster from a YAML file, or - for standard input" completion:"file"`
+	Project             string `flag:"project" usage:"Project to use"`
 	Provider            string `flag:"provider" usage:"Service provider"`
 	K8sVersion          string `flag:"k8s-version" usage:"Kubernetes release (default: the newest supported release)"`
 	ControlPlaneMachine string `flag:"control-plane.machine" usage:"Control plane machine type"`
 	ControlPlaneNodes   int    `flag:"control-plane.nodes" usage:"Control plane node count, odd from 1 to 7 (default 1)"`
 	ControlPlaneDisk    int    `flag:"control-plane.disk" usage:"Control plane disk size in GB, 10 to 1024 (default 50)"`
 	Template            bool   `flag:"template" usage:"Write a YAML template for a simple cluster instead of creating one"`
-	Save                string `flag:"save" usage:"Template file path (default: <name>.yaml)"`
+	Save                string `flag:"save" usage:"Template file path (default: <name>.yaml)" completion:"file"`
 	Stdout              bool   `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
 	Force               bool   `flag:"force" usage:"Overwrite the template file if it already exists"`
 	DryRun              bool   `flag:"dry-run" usage:"Resolve and validate the request without creating a cluster"`
@@ -73,7 +73,7 @@ func (c *K8sClusterCreateCommand) ParseArguments(args []string) error {
 	stringFlags := map[string]*string{
 		"file":                  &c.File,
 		"name":                  &c.NameFlag,
-		"workspace":             &c.Workspace,
+		"project":               &c.Project,
 		"provider":              &c.Provider,
 		"k8s-version":           &c.K8sVersion,
 		"control-plane.machine": &c.ControlPlaneMachine,
@@ -207,10 +207,10 @@ func (c *K8sClusterCreateCommand) ParseArguments(args []string) error {
 func (c *K8sClusterCreateCommand) HelpNotes() []string {
 	return []string{
 		"-f is an alias for --file. Use -f - to read from standard input.",
-		"--file cannot be combined with cluster flags. --name, --workspace, --dry-run, --wait and --output are allowed.",
+		"--file cannot be combined with cluster flags. --name, --project, --dry-run, --wait and --output are allowed.",
 		"Set worker pool fields with quoted bracketed flags, for example '--worker-pools[0].name' workers-1.",
 		"The worker pool fields are name, machine, nodes and disk.",
-		"The service provider is required. Use --provider, or set provider in the file. With --template, --provider is optional when the workspace has access to exactly one provider.",
+		"The service provider is required. Use --provider, or set provider in the file. With --template, --provider is optional when the project has access to exactly one provider.",
 		"Use --template to write a YAML template with one control-plane node and one worker node. The machine type is selected automatically from the usable VM products of the provider.",
 		"When --template is used, the file defaults to <name>.yaml. Use --save to change the path, --stdout to print it, and --force to overwrite an existing file.",
 		"When --template is used without a cluster name, a random name is generated.",
@@ -250,7 +250,7 @@ func (c *K8sClusterCreateCommand) Execute() (resultErr error) {
 		return err
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}
@@ -376,7 +376,7 @@ func (c *K8sClusterCreateCommand) readInput() (k8sCreateSpec, error) {
 	if c.File != "" {
 		if c.clusterFlagsSet {
 			return input, fmt.Errorf(
-				"--file cannot be combined with --provider, --k8s-version or control-plane/worker-pool flags; --name, --workspace, --dry-run, --wait and --output are allowed",
+				"--file cannot be combined with --provider, --k8s-version or control-plane/worker-pool flags; --name, --project, --dry-run, --wait and --output are allowed",
 			)
 		}
 		if c.Name != "" {
@@ -815,7 +815,7 @@ func k8sCreatePrintRequest(request k8sapi.DeployRequest, output string) error {
 	}
 
 	summary := k8sClusterFrame(request.Name)
-	summary.AppendField("Provider", termio.EscapeName(request.Provider))
+	summary.AppendField("Provider", termio.EscapeName(k8sStatusProviderLabel(request.Provider)))
 	summary.AppendField("Kubernetes", request.K8sVersion)
 	summary.AppendField("Control plane", fmt.Sprintf(
 		"%s (%d node%s, %d GB disk)",

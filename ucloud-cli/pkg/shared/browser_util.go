@@ -13,7 +13,7 @@ import (
 type ApplicationCreatorRoute struct {
 	Operation             string // "newManaged" | "newCustom" | "newVersion" | "fork"
 	ApplicationKind       string // "managed" | "custom"
-	Workspace             string
+	Project               string
 	Name                  string
 	Version               string
 	Provider              string
@@ -36,7 +36,7 @@ func ApplicationCreatorURL(route ApplicationCreatorRoute) string {
 	}
 	set("operation", route.Operation)
 	set("applicationKind", route.ApplicationKind)
-	set("workspace", route.Workspace)
+	set("project", route.Project)
 	set("name", route.Name)
 	set("version", route.Version)
 	set("provider", route.Provider)

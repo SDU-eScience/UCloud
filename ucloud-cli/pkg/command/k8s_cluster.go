@@ -39,8 +39,11 @@ func k8sCommandTree() *CommandNode {
 		"pool": commandLeaf(func() Command {
 			return &K8sClusterPoolCommand{Nodes: -1, Disk: -1}
 		}),
-		"delete": commandLeaf(func() Command {
-			return &K8sClusterDeleteCommand{}
+		"remove": commandLeaf(func() Command {
+			return &K8sClusterRemoveCommand{}
+		}),
+		"rm": commandLeaf(func() Command {
+			return &K8sClusterRemoveCommand{}
 		}),
 		"recovery": commandLeaf(func() Command {
 			return &K8sClusterRecoveryCommand{}
@@ -50,28 +53,28 @@ func k8sCommandTree() *CommandNode {
 }
 
 type K8sClusterReleasesCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
+	Project string `flag:"project" usage:"Project to use"`
+	Output  string `flag:"output" usage:"Output format: table or json"`
 }
 
 type K8sClusterListCommand struct {
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
-	Limit     int    `flag:"limit" usage:"Maximum number of clusters to return"`
-	Next      string `flag:"next" usage:"Continuation cursor for the next batch"`
-	All       bool   `flag:"all" usage:"Return all remaining clusters"`
-	limitSet  bool
+	Project  string `flag:"project" usage:"Project to use"`
+	Output   string `flag:"output" usage:"Output format: table or json"`
+	Limit    int    `flag:"limit" usage:"Maximum number of clusters to return"`
+	Next     string `flag:"next" usage:"Continuation cursor for the next batch"`
+	All      bool   `flag:"all" usage:"Return all remaining clusters"`
+	limitSet bool
 }
 
 type K8sClusterStatusCommand struct {
-	Name      string `positional:"name" usage:"Cluster name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
+	Name    string `positional:"name" usage:"Cluster name" required:"true"`
+	Project string `flag:"project" usage:"Project to use"`
+	Output  string `flag:"output" usage:"Output format: table or json"`
 }
 
 type K8sClusterKubeconfigCommand struct {
-	Name      string `positional:"name" usage:"Cluster name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
+	Name    string `positional:"name" usage:"Cluster name" required:"true"`
+	Project string `flag:"project" usage:"Project to use"`
 }
 
 type k8sClusterListEntry struct {
@@ -110,14 +113,14 @@ func (c *K8sClusterListCommand) ParseArguments(args []string) error {
 func (c *K8sClusterListCommand) HelpNotes() []string {
 	return []string{
 		"Clusters are returned in backend order. The default limit is defaults.itemsPerPage, or 100 when it is not set.",
-		"Use --next with a cursor from a previous result to continue in the same workspace.",
+		"Use --next with a cursor from a previous result to continue in the same project.",
 		"Use --all to fetch all remaining clusters, including after --next. It cannot be combined with --limit.",
 		"JSON output contains items and next; next is null when there are no more clusters.",
 	}
 }
 
 func (c *K8sClusterReleasesCommand) Execute() error {
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}
@@ -147,7 +150,7 @@ func (c *K8sClusterListCommand) Execute() error {
 		return fmt.Errorf("--all cannot be combined with --limit")
 	}
 
-	cfg, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	cfg, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}
@@ -165,11 +168,11 @@ func (c *K8sClusterListCommand) Execute() error {
 		return err
 	}
 
-	workspace := c.Workspace
-	if workspace == "" {
-		workspace = shared.GetActiveWorkspace(cfg)
+	project := c.Project
+	if project == "" {
+		project = shared.GetActiveProject(cfg)
 	}
-	return k8sPrintClusters(stacks, next, limit, workspace, output)
+	return k8sPrintClusters(stacks, next, limit, project, output)
 }
 
 func (c *K8sClusterStatusCommand) HelpNotes() []string {
@@ -183,7 +186,7 @@ func (c *K8sClusterStatusCommand) Execute() error {
 		return fmt.Errorf("a cluster name is required")
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}
@@ -224,7 +227,7 @@ func (c *K8sClusterKubeconfigCommand) Execute() error {
 		return fmt.Errorf("a cluster name is required")
 	}
 
-	if _, err := k8sInitialize(c.Workspace); err != nil {
+	if _, err := k8sInitialize(c.Project); err != nil {
 		return err
 	}
 
@@ -259,16 +262,16 @@ func (c *K8sClusterKubeconfigCommand) Execute() error {
 	return nil
 }
 
-func k8sInitialize(workspace string) (*shared.Config, error) {
+func k8sInitialize(project string) (*shared.Config, error) {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, project); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-func k8sInitializeOutput(workspace string, explicit string) (*shared.Config, string, error) {
-	cfg, err := k8sInitialize(workspace)
+func k8sInitializeOutput(project string, explicit string) (*shared.Config, string, error) {
+	cfg, err := k8sInitialize(project)
 	if err != nil {
 		return nil, "", err
 	}
@@ -300,7 +303,7 @@ func k8sConnectApp(ctx context.Context, provider util.Option[string]) (*iapp.Cli
 	if err != nil {
 		if provider.Present {
 			return nil, fmt.Errorf(
-				"could not connect to the Kubernetes service in provider %s; check that the provider is available for this workspace: %w",
+				"could not connect to the Kubernetes service in provider %s; check that the provider is available for this project: %w",
 				termio.QuoteName(provider.Value),
 				err,
 			)
@@ -482,7 +485,7 @@ func k8sPrintReleases(response k8sapi.ReleasesResponse, output string) error {
 	return nil
 }
 
-func k8sPrintClusters(stacks []orcapi.Stack, next util.Option[string], limit int, workspace string, output string) error {
+func k8sPrintClusters(stacks []orcapi.Stack, next util.Option[string], limit int, project string, output string) error {
 	if output == "json" {
 		entries := make([]k8sClusterListEntry, 0, len(stacks))
 		for _, stack := range stacks {
@@ -509,8 +512,8 @@ func k8sPrintClusters(stacks []orcapi.Stack, next util.Option[string], limit int
 	fmt.Printf("\nShowing %d result%s.\n", len(stacks), k8sCreatePlural(len(stacks)))
 	if next.Present {
 		fmt.Printf(
-			"Next: ucloud k8s list --workspace %s --output table --limit %d --next %s\n",
-			orcapi.EscapeBash(workspace),
+			"Next: ucloud k8s list --project %s --output table --limit %d --next %s\n",
+			orcapi.EscapeBash(project),
 			limit,
 			orcapi.EscapeBash(next.Value),
 		)
@@ -664,7 +667,7 @@ func k8sStatusProviderLabel(providerId string) string {
 		return providerId
 	}
 
-	return fmt.Sprintf("%s (%s)", shortTitle, providerId)
+	return shortTitle
 }
 
 func k8sStatusPhaseCell(phase string) termio.StyledString {

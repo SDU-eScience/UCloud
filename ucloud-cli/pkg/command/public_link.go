@@ -15,27 +15,27 @@ import (
 var linkNameRegex = regexp.MustCompile(`-(.*?)\.`)
 
 type PublicLinkListCommand struct {
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list links from"`
+	Project string `flag:"project" usage:"Project to list links from"`
 }
 
 type PublicLinkGetCommand struct {
-	Name      string `positional:"name" usage:"Public link name"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to get link from"`
+	Name    string `positional:"name" usage:"Public link name"`
+	Project string `flag:"project" usage:"Project to get link from"`
 }
 
 type PublicLinkCreateCommand struct {
-	Provider  string `flag:"provider"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to create link in"`
-	Name      string `positional:"name" usage:"Public link name"`
-	Domain    string `flag:"domain" usage:"Domain"`
-	Product   string `flag:"product" usage:"Product"`
+	Provider string `flag:"provider"`
+	Project  string `flag:"project" usage:"Project to create link in"`
+	Name     string `positional:"name" usage:"Public link name"`
+	Domain   string `flag:"domain" usage:"Domain"`
+	Product  string `flag:"product" usage:"Product"`
 	//Internal use
 	Id string
 }
 
-type PublicLinkDeleteCommand struct {
-	Name      []string `positional:"name" usage:"Public link name"`
-	Workspace string   `flag:"workspace" short:"ws" usage:"Workspace to delete link from"`
+type PublicLinkRemoveCommand struct {
+	Name    []string `positional:"name" usage:"Public link name"`
+	Project string   `flag:"project" usage:"Project to remove link from"`
 }
 
 var PublicLinkCommands = map[string]CommandFunc{
@@ -45,8 +45,11 @@ var PublicLinkCommands = map[string]CommandFunc{
 	"create": func() Command {
 		return &PublicLinkCreateCommand{}
 	},
-	"delete": func() Command {
-		return &PublicLinkDeleteCommand{}
+	"remove": func() Command {
+		return &PublicLinkRemoveCommand{}
+	},
+	"rm": func() Command {
+		return &PublicLinkRemoveCommand{}
 	},
 }
 
@@ -60,7 +63,7 @@ func retrievePublicLinks() (map[string]orcapi.Ingress, error) {
 	result, httpErr := orcapi.IngressesBrowse.Invoke(request)
 
 	links := make(map[string]orcapi.Ingress)
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to retrieve public links", httpErr)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +95,7 @@ func printPublicLinks(links map[string]orcapi.Ingress) {
 }
 func (c PublicLinkListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -106,7 +109,7 @@ func (c PublicLinkListCommand) Execute() error {
 
 func (c PublicLinkGetCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -136,7 +139,7 @@ func FindPublicLinkId(name string) (string, error) {
 
 func (c *PublicLinkCreateCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -179,9 +182,9 @@ func (c *PublicLinkCreateCommand) Execute() error {
 	return nil
 }
 
-func (c PublicLinkDeleteCommand) Execute() error {
+func (c PublicLinkRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -192,13 +195,13 @@ func (c PublicLinkDeleteCommand) Execute() error {
 		return err
 	}
 
-	deletedLinks := make([]string, 0)
+	removedLinks := make([]string, 0)
 	notFoundLinks := make([]string, 0)
 	for _, name := range c.Name {
 		found, ok := links[name]
 		if ok {
 			request.Items = append(request.Items, fnd.FindByStringId{Id: found.Id})
-			deletedLinks = append(deletedLinks, name)
+			removedLinks = append(removedLinks, name)
 		} else {
 			notFoundLinks = append(notFoundLinks, name)
 		}
@@ -209,9 +212,9 @@ func (c PublicLinkDeleteCommand) Execute() error {
 	}
 	_, httpDeleteErr := orcapi.IngressesDelete.Invoke(request)
 	if httpDeleteErr.AsError() != nil {
-		return fmt.Errorf("failed to delete public link: %s", httpDeleteErr.Why)
+		return fmt.Errorf("failed to remove public link: %s", httpDeleteErr.Why)
 	}
-	fmt.Printf("Successfully deleted public link %v\n", deletedLinks)
+	fmt.Printf("Successfully removed public link %v\n", removedLinks)
 	if len(notFoundLinks) > 0 {
 		fmt.Printf("public link with name %v wasn't found\n", notFoundLinks)
 	}

@@ -27,23 +27,15 @@ func LoginDirectlyIntoDev() {
 	}
 }
 
-func HandleHttpErr(httpErr *util.HttpError) error {
-	if httpErr == nil {
-		return nil
-	}
-	switch httpErr.StatusCode {
-	case 403:
-		return fmt.Errorf("Your session may have expired. Try re-connecting with: ucloud connect")
-	}
-	return httpErr.AsError()
-}
-
 func HandleHttpErrCtx(context string, httpErr *util.HttpError) error {
 	if httpErr == nil {
 		return nil
 	}
 	if httpErr.StatusCode == 403 {
-		return HandleHttpErr(httpErr)
+		return fmt.Errorf("Your session may have expired. Try re-connecting with: ucloud connect")
+	}
+	if httpErr.StatusCode == 502 {
+		return fmt.Errorf("Please ensure you have a selected an environment: ucloud env use <name>")
 	}
 	return fmt.Errorf("%s: %s", context, httpErr.Why)
 }

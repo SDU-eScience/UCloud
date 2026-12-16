@@ -95,7 +95,7 @@ func (c *JobCreateCommand) executeTemplate() error {
 		return fmt.Errorf("an application is required with --template")
 	}
 
-	if _, err := sharedInitializeCreateTemplateWorkspace(c.Workspace); err != nil {
+	if _, err := sharedInitializeCreateTemplateProject(c.Project); err != nil {
 		return err
 	}
 
@@ -116,9 +116,9 @@ func (c *JobCreateCommand) executeTemplate() error {
 	return k8sTemplateWrite(content, defaultName, c.Save, c.Stdout, c.Force)
 }
 
-func sharedInitializeCreateTemplateWorkspace(workspace string) (bool, error) {
+func sharedInitializeCreateTemplateProject(project string) (bool, error) {
 	cfg := shared.InitializeUCloudClient()
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, project)
 	return err == nil, err
 }
 
@@ -133,10 +133,10 @@ func generateJobCreateTemplate(app *orcapi.Application, appName string, name str
 	if name != "" {
 		fmt.Fprintf(&builder, "name: %s\n", nameValue)
 	} else {
-		builder.WriteString("# name: my-job\n")
+		builder.WriteString("name: my-job\n")
 	}
 	fmt.Fprintf(&builder, "machine: %s\n", machineValue)
-	builder.WriteString("# duration: 1h30m\n")
+	builder.WriteString("duration: 1h30m\n")
 	builder.WriteString("ssh: false\n")
 	builder.WriteString("# folder: /id/myfolder/\n")
 	builder.WriteString("# publicLink: example-domain\n")
@@ -250,7 +250,7 @@ func (c *VMCreateCommand) executeTemplate() error {
 		return fmt.Errorf("a virtual machine image is required with --template")
 	}
 
-	if _, err := sharedInitializeCreateTemplateWorkspace(c.Workspace); err != nil {
+	if _, err := sharedInitializeCreateTemplateProject(c.Project); err != nil {
 		return err
 	}
 

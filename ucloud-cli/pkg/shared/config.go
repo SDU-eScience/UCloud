@@ -14,7 +14,7 @@ import (
 
 type Config struct {
 	Username           string                 `yaml:"username"`
-	CurrentWorkspace   util.Option[string]    `yaml:"currentWorkspace"`
+	CurrentProject     util.Option[string]    `yaml:"currentWorkspace"`
 	DefaultEnvironment string                 `yaml:"defaultEnvironment"`
 	Environments       map[string]Environment `yaml:"environments"`
 	Defaults           Defaults               `yaml:"defaults"`
@@ -27,7 +27,7 @@ type Environment struct {
 	TokenRef string `yaml:"tokenRef,omitempty"`
 }
 
-type Workspace struct {
+type Project struct {
 	Id   string `yaml:"Id"`
 	Name string `yaml:"name"`
 }
@@ -145,8 +145,8 @@ func UpdateConfig(config *Config) (*Config, error) {
 		return nil, err
 	}
 	cfg.Username = selectChange(cfg.Username, config.Username)
-	if cfg.CurrentWorkspace != config.CurrentWorkspace {
-		cfg.CurrentWorkspace = config.CurrentWorkspace
+	if cfg.CurrentProject != config.CurrentProject {
+		cfg.CurrentProject = config.CurrentProject
 	}
 	cfg.DefaultEnvironment = selectChange(cfg.DefaultEnvironment, config.DefaultEnvironment)
 	if config.Environments != nil {
@@ -162,6 +162,22 @@ func UpdateConfig(config *Config) (*Config, error) {
 		}
 	}
 	return SaveConfig(cfg)
+}
+
+func HasDefaultEnv() bool {
+	cfg, err := ReadConfig()
+	if err != nil {
+		return false
+	}
+	return cfg.DefaultEnvironment != ""
+}
+
+func GetDefaultEnvURL() bool {
+	cfg, err := ReadConfig()
+	if err != nil {
+		return false
+	}
+	return cfg.Environments[cfg.DefaultEnvironment].URL != ""
 }
 
 func (cfg *Config) initUCloudClient() {
@@ -184,24 +200,27 @@ func InitializeUCloudClient() *Config {
 	if err != nil {
 		panic(err)
 	}
+	if cfg.DefaultEnvironment == "" {
+		panic("No default environment set, please select a environment with: ucloud env use <env-name>")
+	}
 	cfg.InitUCloudClient()
 	return cfg
 }
 
-func GetActiveWorkspace(cfg *Config) string {
-	if cfg.CurrentWorkspace.Present {
-		return cfg.CurrentWorkspace.Value
+func GetActiveProject(cfg *Config) string {
+	if cfg.CurrentProject.Present {
+		return cfg.CurrentProject.Value
 	}
-	return PersonalWorkspaceName
+	return PersonalProjectName
 }
 
 func PrintConfig(cfg *Config) {
 	t := termio.Table{}
 	t.AppendHeader("Username")
-	t.AppendHeader("CurrentWorkspace")
+	t.AppendHeader("CurrentProject")
 	t.AppendHeader("DefaultEnvironment")
 	t.Cell("%v", cfg.Username)
-	t.Cell("%v", cfg.CurrentWorkspace)
+	t.Cell("%v", cfg.CurrentProject.GetOrDefault(""))
 	t.Cell("%v", cfg.DefaultEnvironment)
 	t.Print()
 }
@@ -209,7 +228,11 @@ func PrintConfig(cfg *Config) {
 func PrintCurrentEnvironment(cfg *Config) {
 	t := termio.Table{}
 	t.AppendHeader("Current Environment")
-	t.Cell("%v", cfg.DefaultEnvironment)
+	if cfg.DefaultEnvironment == "" {
+		t.Cell("No default environment set, please select a environment with: ucloud env use <env-name>")
+	} else {
+		t.Cell("%v", cfg.DefaultEnvironment)
+	}
 	t.Print()
 }
 

@@ -34,31 +34,35 @@ func JobAppCommandGroup() *CommandNode {
 	})
 }
 
+func jobAppGroupHelp() string {
+	return "Find applications with 'search', inspect parameters and versions with 'get', or browse all with 'list'."
+}
+
 type JobGetCommand struct {
 	JobID  string `positional:"job-id" usage:"Job ID" required:"true"`
 	Output string `flag:"output" usage:"Output format: table or json"`
 }
 
 type JobListCommand struct {
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to list jobs for"`
-	State     string `flag:"state" usage:"Job state"`
-	App       string `flag:"app" usage:"Application name"`
-	Provider  string `flag:"provider" usage:"Provider name"`
+	Project  string `flag:"project" usage:"Project to list jobs for"`
+	State    string `flag:"state" usage:"Job state"`
+	App      string `flag:"app" usage:"Application name"`
+	Provider string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
-	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)"`
-	Machine    string            `flag:"machine" usage:"Product name"`
+	App        string            `flag:"app" usage:"Application name (use name:version to pin a version). Find application names with: ucloud job app ls"`
+	Machine    string            `flag:"machine" usage:"Machine type"`
 	Name       string            `flag:"name" usage:"Job name"`
-	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
+	Duration   string            `flag:"duration" usage:"Job expiry time, using h/m/s units, e.g. 1h, 90m or 1h30m (defaults to 1h)"`
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
 	Folder     string            `flag:"folder" usage:"Folder path to mount, e.g. /19/mysubdrive/"`
 	PublicLink string            `flag:"public-link" usage:"Public link"`
-	Workspace  string            `flag:"workspace" short:"ws" usage:"Workspace to create the job in"`
+	Project    string            `flag:"project" usage:"Project to create the job in"`
 	Parameters map[string]string `flag:"param" usage:"eg. image=ubuntu"`
 	Wait       bool              `flag:"wait" usage:"Wait until the job starts running"`
-	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input"`
+	File       string            `flag:"file" usage:"Read the job from a YAML file, or - for standard input" completion:"file"`
 	Template   bool              `flag:"template" usage:"Write a YAML template instead of creating a job"`
-	Save       string            `flag:"save" usage:"Template file path"`
+	Save       string            `flag:"save" usage:"Template file path" completion:"file"`
 	Stdout     bool              `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
 	Force      bool              `flag:"force" usage:"Overwrite the template file if it already exists"`
 
@@ -72,13 +76,13 @@ type JobRenameCommand struct {
 }
 
 type JobSearchCommand struct {
-	JobName   string `positional:"job-name" usage:"Job name" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
+	JobName string `positional:"job-name" usage:"Search your existing jobs by name, application, or ID (not applications; use 'ucloud job app search <query>' for that)" required:"true"`
+	Project string `flag:"project" usage:"Project to search jobs in"`
 }
 
 type JobExtendCommand struct {
 	JobID    string `positional:"job-id" usage:"Job ID" required:"true"`
-	Duration string `positional:"duration" usage:"Using duration string eg. 1h30m" required:"true"`
+	Duration string `positional:"duration" usage:"Time to add to the job, using h/m/s units, e.g. 1h, 90m or 1h30m" required:"true"`
 }
 
 type JobResumeCommand struct {
@@ -90,22 +94,22 @@ type JobTerminateCommand struct {
 }
 
 type JobLogsCommand struct {
-	JobID     string `positional:"job-id" usage:"Job ID"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace to search jobs in"`
-	Provider  string `flag:"provider" usage:"Provider"`
-	Follow    bool   `flag:"follow" usage:"Follow logs"`
+	JobID    string `positional:"job-id" usage:"Job ID" required:"true"`
+	Project  string `flag:"project" usage:"Project to search jobs in"`
+	Provider string `flag:"provider" usage:"Provider"`
+	Follow   bool   `flag:"follow" usage:"Follow logs"`
 }
 
 type JobMachineTypeCommand struct {
-	Provider  string `flag:"provider" usage:"Provider"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Provider string `flag:"provider" usage:"Provider"`
+	Project  string `flag:"project" usage:"Project"`
 }
 
 type JobShellCommand struct {
-	JobID     string `positional:"job-id" usage:"Job ID"`
-	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
-	Browser   bool   `flag:"browser" usage:"Browser to use"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	JobID   string `positional:"job-id" usage:"Job ID"`
+	Rank    int    `flag:"rank" usage:"Rank" default:"0"`
+	Browser bool   `flag:"browser" usage:"Browser to use"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 // open primary interface to the job, if one eixst (web or VNC in a browser)
@@ -138,6 +142,7 @@ func jobCommandTree() *CommandNode {
 		"get":          commandLeaf(func() Command { return &JobGetCommand{} }),
 		"create":       commandLeaf(func() Command { return &JobCreateCommand{} }),
 		"terminate":    commandLeaf(func() Command { return &JobTerminateCommand{} }),
+		"rm":           commandLeaf(func() Command { return &JobTerminateCommand{} }),
 		"resume":       commandLeaf(func() Command { return &JobResumeCommand{} }),
 		"attach":       commandLeaf(func() Command { return &JobAttachCommand{} }),
 		"detach":       commandLeaf(func() Command { return &JobDetachCommand{} }),
@@ -176,55 +181,71 @@ func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
 }
 
 func printJobs(jobsMap map[string][]orcapi.Job) error {
-	providers := make(map[string]orcapi.ProviderBranding)
-	if len(jobsMap) > 0 {
-		result, httpErr := orcapi.ProviderBrandingBrowse.Invoke(util.Empty{})
-		if httpErr != nil {
-			return fmt.Errorf("failed to retrieve provider branding: %s", httpErr.Why)
-		}
-		providers = result.Providers
-	}
-
 	t := termio.Table{}
+	t.AppendHeader("Id")
 	t.AppendHeader("Provider")
 	t.AppendHeader("Application")
-	t.AppendHeader("Id")
 	t.AppendHeader("Name")
 	t.AppendHeader("Status")
 	t.AppendHeader("Owner")
 	t.AppendHeader("SubmissionTime")
+	t.AppendHeader("ExpiresAt")
 
+	// Flatten to a stable, sorted list (newest first) instead of map
+	// iteration order.
+	jobs := make([]orcapi.Job, 0)
 	for _, jobMap := range jobsMap {
-		for _, job := range jobMap {
-			t.Cell("%v", jobProviderLabel(job.Specification.Product.Provider, providers))
-			t.Cell("%v", job.Specification.Application.Name)
-			t.Cell(job.Id)
-			t.Cell("%v", job.Specification.Name)
-			t.Cell("%v", job.Status.State)
-			t.Cell("%v", job.Owner.Project.GetOrDefault(""))
-			t.Cell("%v", cli.FormatTime(job.CreatedAt))
+		jobs = append(jobs, jobMap...)
+	}
+	sort.SliceStable(jobs, func(i, j int) bool {
+		return jobs[i].CreatedAt.Time().After(jobs[j].CreatedAt.Time())
+	})
+
+	providerLabels := make(map[string]string)
+	for _, job := range jobs {
+		providerId := job.Specification.Product.Provider
+		label, ok := providerLabels[providerId]
+		if !ok {
+			label = k8sStatusProviderLabel(providerId)
+			providerLabels[providerId] = label
 		}
+		t.Cell("%v", job.Id)
+		t.Cell("%v", label)
+		t.Cell("%v", job.Specification.Application.Name)
+		t.Cell("%v", job.Specification.Name)
+		t.Cell("%v", jobStatusLabel(job.Status.State))
+		t.Cell("%v", job.Owner.Project.GetOrDefault(""))
+		t.Cell("%v", cli.FormatTime(job.CreatedAt))
+		t.Cell("%v", jobExpiresAt(job))
 	}
 	t.Print()
 	return nil
 }
 
-func jobProviderLabel(providerId string, providers map[string]orcapi.ProviderBranding) string {
-	branding, ok := providers[providerId]
-	if !ok {
-		return providerId
+func jobExpiresAt(job orcapi.Job) string {
+	if job.Status.ExpiresAt.Present {
+		return cli.FormatTime(job.Status.ExpiresAt.Value)
 	}
-	title := strings.TrimSpace(branding.ShortTitle)
-	if title == "" {
-		title = strings.TrimSpace(branding.Title)
+	return "-"
+}
+
+func jobStatusLabel(state orcapi.JobState) string {
+	switch state {
+	case orcapi.JobStateInQueue:
+		return "In queue"
+	case orcapi.JobStateRunning:
+		return "Running"
+	case orcapi.JobStateSuccess:
+		return "Success"
+	case orcapi.JobStateFailure:
+		return "Failure"
+	case orcapi.JobStateExpired:
+		return "Expired"
+	case orcapi.JobStateSuspended:
+		return "Suspended"
+	default:
+		return strings.ToLower(strings.ReplaceAll(string(state), "_", " "))
 	}
-	if title == "" {
-		return providerId
-	}
-	if strings.EqualFold(title, providerId) || strings.HasSuffix(strings.ToLower(title), "/"+strings.ToLower(providerId)) {
-		return title
-	}
-	return title + "/" + providerId
 }
 
 func (c JobRenameCommand) Execute() error {
@@ -256,9 +277,9 @@ func (c JobSearchCommand) Execute() error {
 		return fmt.Errorf("this command requires a job name, use: ucloud job search <job-name>")
 	}
 
-	// Jobs are searched in the context of a workspace (defaults to the
-	// active workspace if none is given).
-	wsName, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	// Jobs are searched in the context of a project (defaults to the
+	// active project if none is given).
+	projectName, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -275,7 +296,7 @@ func (c JobSearchCommand) Execute() error {
 		repoName := shared.RepositoryProjectName(job.Specification.Name)
 		jobs[repoName] = append(jobs[repoName], job)
 	}
-	fmt.Printf("Jobs of %v\n", wsName)
+	fmt.Printf("Jobs of %v\n", projectName)
 	return printJobs(jobs)
 }
 
@@ -323,7 +344,9 @@ func (c JobGetCommand) Execute() error {
 
 	switch c.Output {
 	case "", "table":
-		printJobDetails(job)
+		if err := printJobDetails(job); err != nil {
+			return err
+		}
 	case "json":
 		data, err := json.MarshalIndent(job, "", "  ")
 		if err != nil {
@@ -337,36 +360,40 @@ func (c JobGetCommand) Execute() error {
 	return nil
 }
 
-func printJobDetails(job orcapi.Job) {
-	t := termio.Table{}
-	t.AppendHeader("Field")
-	t.AppendHeader("Value")
-	t.Cell("JobId")
-	t.Cell(job.Id)
-	t.Cell("JobName")
-	t.Cell("%v", job.Specification.Name)
-	t.Cell("Application")
-	t.Cell("%v", job.Specification.Application.Name)
-	t.Cell("Version")
-	t.Cell("%v", job.Specification.Application.Version)
-	t.Cell("Provider")
-	t.Cell("%v", job.Specification.Product.Provider)
-	t.Cell("Machine")
-	t.Cell("%v", job.Specification.Product.Id)
-	t.Cell("ProductCategory")
-	t.Cell("%v", job.Specification.Product.Category)
-	t.Cell("State")
-	t.Cell("%v", job.Status.State)
-	t.Cell("Owner")
-	t.Cell("%v", job.Owner.Project.GetOrDefault(""))
-	t.Cell("CreatedAt")
-	t.Cell("%v", cli.FormatTime(job.CreatedAt))
-	t.Print()
+func printJobDetails(job orcapi.Job) error {
+	project := "Personal"
+	if projectId := job.Owner.Project.GetOrDefault(""); projectId != "" {
+		proj, err := shared.FindProjectById(projectId)
+		if err != nil {
+			return fmt.Errorf("failed to retrieve the job's project: %w", err)
+		}
+		project = proj.Name
+	}
+
+	jobName := strings.TrimSpace(job.Specification.Name)
+	if jobName == "" {
+		jobName = "-"
+	}
+
+	frame := termio.Frame{}
+	frame.AppendField("Job ID", job.Id)
+	frame.AppendField("Name", jobName)
+	frame.AppendField("Application", job.Specification.Application.Name)
+	frame.AppendField("Version", job.Specification.Application.Version)
+	frame.AppendField("Provider", k8sStatusProviderLabel(job.Specification.Product.Provider))
+	frame.AppendField("Machine type", job.Specification.Product.Id)
+	frame.AppendField("Machine category", job.Specification.Product.Category)
+	frame.AppendField("Status", jobStatusLabel(job.Status.State))
+	frame.AppendField("Project", project)
+	frame.AppendField("Created at", cli.FormatTime(job.CreatedAt))
+	frame.AppendField("Expires at", jobExpiresAt(job))
+	frame.Print()
+	return nil
 }
 
 func (c JobListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	currentWs, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	currentWs, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -450,7 +477,7 @@ func appVersionNotFoundError(name, version, why string) error {
 }
 
 // Picks a compute product capable of running the given application.
-// Only products in categories the active workspace has allocations for are considered.
+// Only products in categories the active project has allocations for are considered.
 // productName may be given as "name" or "provider/name"; when empty the first
 // supported product is used.
 func findProductForApp(app *orcapi.Application, productName string) (apm.ProductReference, error) {
@@ -468,7 +495,7 @@ func findProductForApp(app *orcapi.Application, productName string) (apm.Product
 		return apm.ProductReference{}, fmt.Errorf("failed to retrieve products: %s", httpErr.Why)
 	}
 
-	// Categories the active workspace has allocations for.
+	// Categories the active project has allocations for.
 	wallets, httpErr := apm.WalletsBrowse.Invoke(apm.WalletsBrowseRequest{})
 	if httpErr != nil {
 		return apm.ProductReference{}, fmt.Errorf("failed to retrieve wallets: %s", httpErr.Why)
@@ -677,6 +704,8 @@ func createApp(job *JobCreateCommand, app *orcapi.Application, extraResources ..
 			return err
 		}
 		spec.TimeAllocation = util.OptValue(*duration)
+	} else {
+		spec.TimeAllocation = util.OptValue(orcapi.SimpleDuration{Hours: 1})
 	}
 	if job.Folder != "" {
 		file := orcapi.AppParameterValue{
@@ -748,9 +777,9 @@ func (c *JobCreateCommand) Execute() error {
 
 	cfg := shared.InitializeUCloudClient()
 
-	// Jobs are created in the context of a workspace (defaults to the
-	// personal workspace if none is active).
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	// Jobs are created in the context of a project (defaults to the
+	// personal project if none is active).
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -909,17 +938,17 @@ func (c JobOpenCommand) Execute() error {
 }
 
 func (c JobShellCommand) Execute() error {
-	return shared.JobShell(c.JobID, c.Rank, c.Browser, c.Workspace)
+	return shared.JobShell(c.JobID, c.Rank, c.Browser, c.Project)
 }
 
 func (c JobLogsCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	return shared.JobLogs(c.JobID, c.Workspace, c.Provider, c.Follow)
+	return shared.JobLogs(c.JobID, c.Project, c.Provider, c.Follow)
 }
 
 func (c JobMachineTypeCommand) Execute() error {
 	return ListProducts(ComputeProductsCommand{
-		Provider:  c.Provider,
-		Workspace: c.Workspace,
+		Provider: c.Provider,
+		Project:  c.Project,
 	}, MachineTypeSupportJob)
 }

@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,15 +19,16 @@ type SSHKeyListCommand struct{}
 
 type SSHKeyAddCommand struct {
 	Name string `positional:"name" usage:"SSH key name" required:"true"`
-	Path string `positional:"public-key" usage:"Path to public key file" required:"true"`
+	Path string `positional:"public-key" usage:"Path to public key file" required:"true" completion:"file"`
+	Id   string
 }
 
 type SSHKeyGetCommand struct {
-	Name string `positional:"name" usage:"SSH key name" required:"true"`
+	Id string `positional:"id" usage:"SSH key ID" required:"true"`
 }
 
-type SSHKeyDeleteCommand struct {
-	Name string `positional:"name" usage:"SSH key name" required:"true"`
+type SSHKeyRemoveCommand struct {
+	Id string `positional:"id" usage:"SSH key ID" required:"true"`
 }
 
 var SSHKeyCommands = map[string]CommandFunc{
@@ -34,7 +36,8 @@ var SSHKeyCommands = map[string]CommandFunc{
 	"ls":     func() Command { return &SSHKeyListCommand{} },
 	"add":    func() Command { return &SSHKeyAddCommand{} },
 	"get":    func() Command { return &SSHKeyGetCommand{} },
-	"delete": func() Command { return &SSHKeyDeleteCommand{} },
+	"remove": func() Command { return &SSHKeyRemoveCommand{} },
+	"rm":     func() Command { return &SSHKeyRemoveCommand{} },
 }
 
 func browseSshKeys() ([]orcapi.SshKey, error) {
@@ -52,9 +55,7 @@ func (c SSHKeyListCommand) Execute() error {
 	if err != nil {
 		return err
 	}
-	for _, sshKey := range sshKeys {
-		printSshkey(sshKey)
-	}
+	printSshkeys(sshKeys)
 	return nil
 }
 
@@ -80,7 +81,7 @@ func readSshKey(path string) (string, error) {
 	return string(key), nil
 }
 
-func (c SSHKeyAddCommand) Execute() error {
+func (c *SSHKeyAddCommand) Execute() error {
 	key, err := readSshKey(c.Path)
 	if err != nil {
 		return err
@@ -91,66 +92,78 @@ func (c SSHKeyAddCommand) Execute() error {
 			Items: []orcapi.SshKeySpecification{{Title: c.Name, Key: key}},
 		})
 	if httpErr.AsError() != nil {
-		return fmt.Errorf("failed to create ssh key: %s", httpErr.Why)
+		return fmt.Errorf("failed to add SSH key: %s", httpErr.Why)
 	}
-	t := termio.Table{}
-	t.AppendHeader("Id")
-	for _, sshKey := range result.Responses {
-		t.Cell(sshKey.Id)
+	if len(result.Responses) != 1 {
+		return fmt.Errorf("failed to add SSH key: expected one ID, received %d", len(result.Responses))
 	}
-	t.Print()
+	c.Id = result.Responses[0].Id
+	fmt.Printf("Successfully added SSH key %s\n", c.Id)
 	return nil
 }
 
 func printSshkey(sshKey orcapi.SshKey) {
+	printSshkeys([]orcapi.SshKey{sshKey})
+}
+
+func printSshkeys(sshKeys []orcapi.SshKey) {
+	t := sshKeysTable(sshKeys)
+	t.Print()
+}
+
+func sshKeysTable(sshKeys []orcapi.SshKey) termio.Table {
 	t := termio.Table{}
 	t.AppendHeader("Id")
 	t.AppendHeader("Title")
 	t.AppendHeader("Owner")
 	t.AppendHeader("Fingerprint")
 	t.AppendHeader("Key")
-	t.AppendHeader("CreatedAt")
-	t.Cell(sshKey.Id)
-	t.Cell(sshKey.Specification.Title)
-	t.Cell(sshKey.Owner)
-	t.Cell(sshKey.Fingerprint)
-	t.Cell(sshKey.Specification.Key)
-	t.Cell("%v", cli.FormatTime(sshKey.CreatedAt))
-	t.Print()
+	t.AppendHeader("Created")
+	t.SetRowSeparators(true)
+	for _, sshKey := range sshKeys {
+		t.Cell(sshKey.Id)
+		t.Cell(sshKey.Specification.Title)
+		t.Cell(sshKey.Owner)
+		t.Cell(sshKey.Fingerprint)
+		t.Cell(sshKey.Specification.Key)
+		t.Cell("%v", cli.FormatTime(sshKey.CreatedAt))
+	}
+	return t
 }
 
-func findSshKeyByName(name string) (*orcapi.SshKey, error) {
-	retrieved, err := browseSshKeys()
-	if err != nil {
-		return nil, err
-	}
-	for _, sshKey := range retrieved {
-		if sshKey.Specification.Title == name {
-			return &sshKey, nil
+func retrieveSshKeyById(id string) (orcapi.SshKey, error) {
+	sshKey, httpErr := orcapi.SshRetrieve.Invoke(fnd.FindByStringId{Id: id})
+	if httpErr != nil {
+		if httpErr.StatusCode == http.StatusNotFound {
+			return orcapi.SshKey{}, fmt.Errorf("ssh key %s not found", id)
 		}
+		return orcapi.SshKey{}, httpErr.AsError()
 	}
-	return nil, fmt.Errorf("ssh key %s was not found", name)
+	return sshKey, nil
 }
 
 func (c SSHKeyGetCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	found, err := findSshKeyByName(c.Name)
+	found, err := retrieveSshKeyById(c.Id)
 	if err != nil {
 		return err
 	}
-	printSshkey(*found)
+	printSshkey(found)
 	return nil
 }
 
-func (c SSHKeyDeleteCommand) Execute() error {
+func (c SSHKeyRemoveCommand) Execute() error {
 	shared.InitializeUCloudClient()
-	found, err := findSshKeyByName(c.Name)
+	found, err := retrieveSshKeyById(c.Id)
 	if err != nil {
 		return err
 	}
-	orcapi.SshDelete.Invoke(fnd.BulkRequest[fnd.FindByStringId]{
+	_, httpErr := orcapi.SshDelete.Invoke(fnd.BulkRequest[fnd.FindByStringId]{
 		Items: []fnd.FindByStringId{{Id: found.Id}},
 	})
-	fmt.Printf("SSH key %s deleted\n", c.Name)
+	if err := httpErr.AsError(); err != nil {
+		return fmt.Errorf("failed to remove SSH key %s: %w", c.Id, err)
+	}
+	fmt.Printf("Successfully removed SSH key %s\n", c.Id)
 	return nil
 }

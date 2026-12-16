@@ -41,7 +41,7 @@ type k8sMaintenanceRequest struct {
 	Day                     string   `flag:"day" usage:"Schedule only: maintenance day: mon, tue, wed, thu, fri, sat or sun"`
 	Hour                    int      `flag:"hour" usage:"Schedule only: maintenance period start hour UTC, 0 to 23"`
 	Yes                     bool     `flag:"yes" short:"y" usage:"Skip the maintenance run confirmation"`
-	Workspace               string   `flag:"workspace" usage:"Workspace to use"`
+	Project                 string   `flag:"project" usage:"Project to use"`
 	Output                  string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
@@ -95,7 +95,7 @@ func (c *k8sMaintenanceRequest) execute() (resultErr error) {
 		return fmt.Errorf("a cluster name is required")
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}
@@ -133,8 +133,8 @@ func (c *k8sMaintenanceRequest) execute() (resultErr error) {
 
 func (c *k8sMaintenanceRequest) validateActionFlags(action string) error {
 	allowed := map[string]bool{
-		"workspace": true,
-		"output":    true,
+		"project": true,
+		"output":  true,
 	}
 	switch action {
 	case "status":

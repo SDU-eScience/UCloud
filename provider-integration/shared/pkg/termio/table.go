@@ -13,6 +13,7 @@ type Table struct {
 	emptyMessage  string
 	fill          bool
 	brightBorders bool
+	rowSeparators bool
 }
 
 const tableEmptyMessage = " No data available"
@@ -57,6 +58,10 @@ func (t *Table) SetFill(fill bool) {
 	t.fill = fill
 }
 
+func (t *Table) SetRowSeparators(enabled bool) {
+	t.rowSeparators = enabled
+}
+
 func (t *Table) SetDimBorders(dim bool) {
 	t.brightBorders = !dim
 }
@@ -96,7 +101,7 @@ func (t *Table) stringWithWidth(ptyCols int, styled bool) string {
 	if t.fill {
 		fillColumn = t.fillColumn()
 	}
-	return t.stringWithWidths(ptyCols, styled, t.preferredWidths(), fillColumn, t.brightBorders)
+	return t.stringWithWidths(ptyCols, styled, t.preferredWidths(), fillColumn, t.brightBorders, t.rowSeparators)
 }
 
 func (t *Table) preferredWidths() []int {
@@ -145,6 +150,7 @@ func (t *Table) stringWithWidths(
 	preferredWidths []int,
 	fillColumn int,
 	brightBorders bool,
+	rowSeparators bool,
 ) string {
 	if len(t.header) == 0 {
 		return ""
@@ -245,7 +251,20 @@ func (t *Table) stringWithWidths(
 		builder.WriteString(border(boxVerticalBar))
 		builder.WriteString("\n")
 	} else {
-		for _, row := range t.rows {
+		for rowIndex, row := range t.rows {
+			if rowSeparators && rowIndex > 0 {
+				builder.WriteString(border(boxVerticalRight))
+				for col := range t.header {
+					builder.WriteString(border(strings.Repeat(boxHorizontalBar, spaceAssignment[col]+2)))
+					if col == len(t.header)-1 {
+						builder.WriteString(border(boxVerticalLeft))
+					} else {
+						builder.WriteString(border(boxCross))
+					}
+				}
+				builder.WriteString("\n")
+			}
+
 			wrappedCells := make([][]StyledString, len(t.header))
 			rowHeight := 1
 
@@ -381,7 +400,7 @@ func (s *TableSet) String() string {
 			fillColumn = section.table.fillColumn()
 		}
 
-		builder.WriteString(section.table.stringWithWidths(ptyCols, styled, widths, fillColumn, s.brightBorders))
+		builder.WriteString(section.table.stringWithWidths(ptyCols, styled, widths, fillColumn, s.brightBorders, section.table.rowSeparators))
 	}
 
 	return builder.String()

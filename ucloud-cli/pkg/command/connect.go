@@ -43,23 +43,16 @@ func successPage() (string, error) {
 func cliAuth(w http.ResponseWriter, r *http.Request) error {
 	token := r.URL.Query().Get("token")
 	username := r.URL.Query().Get("username")
-	page, err := successPage()
-	if err != nil {
-		return err
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, err = io.WriteString(w, page)
-
-	// We flush to signal that the page is ready to be displayed.
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
 	if token == "" {
 		return fmt.Errorf("no token received")
 	}
 
-	return saveConfig(token, username)
+	if err := saveConfig(token, username); err != nil {
+		return err
+	}
+
+	http.Redirect(w, r, "/connected", http.StatusSeeOther)
+	return nil
 }
 func shutdownServer(server *http.Server) {
 	if server == nil {
@@ -80,8 +73,24 @@ func startAuthServer(authServerCtx context.Context, ready chan<- struct{}, authD
 	assetsHandler := connect.ConnectAssetsHandler()
 
 	mux.Handle("/assets/", http.StripPrefix("/assets/", assetsHandler))
+	mux.HandleFunc("/connected", func(w http.ResponseWriter, r *http.Request) {
+		page, err := successPage()
+		if err != nil {
+			http.Error(w, "Failed to load the connection confirmation page.", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, page)
+	})
+	mux.HandleFunc("/auth-error", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Authorization could not be completed. Return to the CLI for details.", http.StatusInternalServerError)
+	})
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
 		err := cliAuth(w, r)
+		if err != nil {
+			http.Redirect(w, r, "/auth-error", http.StatusSeeOther)
+		}
 
 		go func() {
 			// Keep the local server alive briefly so the browser can fetch assets.
@@ -138,6 +147,12 @@ func saveConfig(token string, username string) error {
 }
 
 func performConnection() error {
+	if !shared.HasDefaultEnv() {
+		return fmt.Errorf("No default environment set, please select an environment with: ucloud env use <env-name> or ucloud env add <env-name> --url <url>")
+	}
+	if !shared.GetDefaultEnvURL() {
+		return fmt.Errorf("URL isn't set for your default environment, do: ucloud env add <env-name> --url <url> or chose an existing environment with: ucloud env use <env-name>")
+	}
 	ready := make(chan struct{})
 	authDone := make(chan error, 1)
 	serverErr := make(chan error, 1)

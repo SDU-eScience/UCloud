@@ -18,11 +18,12 @@ import (
 var hiddenCommands = map[string]struct{}{"folder": {}}
 
 type FlagSpec struct {
-	Name      string
-	Usage     string
-	InputType string
-	Required  bool
-	FlagType  string
+	Name           string
+	Usage          string
+	InputType      string
+	Required       bool
+	FlagType       string
+	FileCompletion bool
 }
 
 type CommandSpec struct {
@@ -57,8 +58,9 @@ type completionLeaf struct {
 }
 
 type completionPositional struct {
-	Word int
-	Spec string
+	Word           int
+	Spec           string
+	FileCompletion bool
 }
 
 func commandsToCommandSpec() ([]CommandSpec, error) {
@@ -134,22 +136,24 @@ func commandFlagsAndNotes(cmd Command) ([]FlagSpec, []string, error) {
 			continue
 		}
 		flag := FlagSpec{
-			Name:      name,
-			Usage:     field.Tag.Get("usage"),
-			InputType: field.Type.Kind().String(),
-			Required:  field.Tag.Get("required") == "true",
-			FlagType:  flagType,
+			Name:           name,
+			Usage:          field.Tag.Get("usage"),
+			InputType:      field.Type.Kind().String(),
+			Required:       field.Tag.Get("required") == "true",
+			FlagType:       flagType,
+			FileCompletion: field.Tag.Get("completion") == "file",
 		}
 		flags = append(flags, flag)
 
 		if flagType == "flag" {
 			if short := field.Tag.Get("short"); short != "" {
 				flags = append(flags, FlagSpec{
-					Name:      "-" + short,
-					Usage:     field.Tag.Get("usage"),
-					InputType: field.Type.Kind().String(),
-					Required:  field.Tag.Get("required") == "true",
-					FlagType:  flagType,
+					Name:           "-" + short,
+					Usage:          field.Tag.Get("usage"),
+					InputType:      field.Type.Kind().String(),
+					Required:       field.Tag.Get("required") == "true",
+					FlagType:       flagType,
+					FileCompletion: field.Tag.Get("completion") == "file",
 				})
 			}
 		}
@@ -238,8 +242,9 @@ func completionCollectNode(data *completionData, path []string, node *CommandNod
 			continue
 		}
 		leaf.Positionals = append(leaf.Positionals, completionPositional{
-			Word: len(path) + 2 + positionals,
-			Spec: completionEscape(flag.Name + ":" + flag.Usage),
+			Word:           len(path) + 2 + positionals,
+			Spec:           completionEscape(flag.Name + ":" + flag.Usage),
+			FileCompletion: flag.FileCompletion,
 		})
 		positionals++
 	}
@@ -255,7 +260,7 @@ func completionCollectNode(data *completionData, path []string, node *CommandNod
 	leaf.Flags = append(leaf.Flags, completionEscape("--help"))
 
 	for _, flag := range flags {
-		if flag.FlagType == "flag" && completionFileFlag(flag.Name) {
+		if flag.FlagType == "flag" && flag.FileCompletion {
 			leaf.FileFlags = append(leaf.FileFlags, completionEscape(flag.Name))
 		}
 	}
@@ -263,16 +268,6 @@ func completionCollectNode(data *completionData, path []string, node *CommandNod
 
 	data.Leaves = append(data.Leaves, leaf)
 	return nil
-}
-
-// completionFileFlag marks flag names whose value is a path.
-func completionFileFlag(name string) bool {
-	switch name {
-	case "--file", "-f", "--save":
-		return true
-	default:
-		return false
-	}
 }
 
 func completionTemplate() (*gonjaexec.Template, error) {
@@ -310,9 +305,19 @@ func GenerateCompletionScript() error {
 		return err
 	}
 
-	tpl, err := completionTemplate()
+	str, err := renderCompletionScript(data)
 	if err != nil {
 		return err
+	}
+	fmt.Print(str)
+
+	return nil
+}
+
+func renderCompletionScript(data completionData) (string, error) {
+	tpl, err := completionTemplate()
+	if err != nil {
+		return "", err
 	}
 
 	params := map[string]interface{}{
@@ -322,11 +327,9 @@ func GenerateCompletionScript() error {
 	}
 	str, err := tpl.ExecuteToString(gonjaexec.NewContext(params))
 	if err != nil {
-		return err
+		return "", err
 	}
-	fmt.Print(str)
-
-	return nil
+	return str, nil
 }
 
 func completionEscape(value string) string {

@@ -50,9 +50,9 @@ Automatic checks are skipped in these cases:
 
 Run `ucloud update --check` to check manually. Run `ucloud update` to install the newest version. Run `ucloud version` to print the current version.
 
-## Workspaces
+## Projects
 
-Commands use your personal workspace when no workspace is selected. Run `ucloud workspace use personal` to return to it. Run `ucloud workspace use <name>` to select a project.
+Commands use your personal project when no project is selected. Run `ucloud project use personal` to return to it. Run `ucloud project use <name>` to select a project.
 
 ## Build and publish the download image
 

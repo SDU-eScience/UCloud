@@ -14,26 +14,26 @@ import (
 )
 
 type K8sClusterScaleCommand struct {
-	Name      string `positional:"name" usage:"Cluster name" required:"true"`
-	Pool      string `flag:"pool" usage:"Pool name (required)"`
-	Nodes     int    `flag:"nodes" usage:"Target number of nodes in the pool (required; 0 removes the pool)"`
-	Disk      int    `flag:"disk" usage:"Disk size in GB for new nodes (default: the pool disk)"`
-	Wait      bool   `flag:"wait" usage:"Wait until the scale operation finishes"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
+	Name    string `positional:"name" usage:"Cluster name" required:"true"`
+	Pool    string `flag:"pool" usage:"Pool name (required)"`
+	Nodes   int    `flag:"nodes" usage:"Target number of nodes in the pool (required; 0 removes the pool)"`
+	Disk    int    `flag:"disk" usage:"Disk size in GB for new nodes (default: the pool disk)"`
+	Wait    bool   `flag:"wait" usage:"Wait until the scale operation finishes"`
+	Project string `flag:"project" usage:"Project to use"`
+	Output  string `flag:"output" usage:"Output format: table or json"`
 }
 
 type K8sClusterPoolCommand struct {
-	Action    string `positional:"action" usage:"Pool action: add or rm" required:"true"`
-	Name      string `positional:"cluster" usage:"Cluster name" required:"true"`
-	PoolName  string `flag:"name" usage:"Name of the new pool (add only)"`
-	Pool      string `flag:"pool" usage:"Name of the pool to remove (rm only)"`
-	Machine   string `flag:"machine" usage:"Machine type for the pool (add only)"`
-	Nodes     int    `flag:"nodes" usage:"Number of nodes in the new pool (default 1)"`
-	Disk      int    `flag:"disk" usage:"Disk size in GB for each node (default 50)"`
-	Wait      bool   `flag:"wait" usage:"Wait until the new nodes finish bootstrap and are ready"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
+	Action   string `positional:"action" usage:"Pool action: add or rm" required:"true"`
+	Name     string `positional:"cluster" usage:"Cluster name" required:"true"`
+	PoolName string `flag:"name" usage:"Name of the new pool (add only)"`
+	Pool     string `flag:"pool" usage:"Name of the pool to remove (rm only)"`
+	Machine  string `flag:"machine" usage:"Machine type for the pool (add only)"`
+	Nodes    int    `flag:"nodes" usage:"Number of nodes in the new pool (default 1)"`
+	Disk     int    `flag:"disk" usage:"Disk size in GB for each node (default 50)"`
+	Wait     bool   `flag:"wait" usage:"Wait until the new nodes finish bootstrap and are ready"`
+	Project  string `flag:"project" usage:"Project to use"`
+	Output   string `flag:"output" usage:"Output format: table or json"`
 }
 
 type k8sScaleResult struct {
@@ -69,7 +69,7 @@ func (c *K8sClusterScaleCommand) Execute() (resultErr error) {
 		return fmt.Errorf("--nodes is required")
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}
@@ -198,13 +198,13 @@ func (c *K8sClusterPoolCommand) Execute() (resultErr error) {
 			return fmt.Errorf("--pool is required")
 		}
 		return (&K8sClusterScaleCommand{
-			Name:      name,
-			Pool:      poolName,
-			Nodes:     0,
-			Disk:      -1,
-			Wait:      c.Wait,
-			Workspace: c.Workspace,
-			Output:    c.Output,
+			Name:    name,
+			Pool:    poolName,
+			Nodes:   0,
+			Disk:    -1,
+			Wait:    c.Wait,
+			Project: c.Project,
+			Output:  c.Output,
 		}).Execute()
 	default:
 		return fmt.Errorf("unknown pool action %q; use add or rm", action)
@@ -248,7 +248,7 @@ func (c *K8sClusterPoolCommand) Execute() (resultErr error) {
 		return err
 	}
 
-	_, output, err := k8sInitializeOutput(c.Workspace, c.Output)
+	_, output, err := k8sInitializeOutput(c.Project, c.Output)
 	if err != nil {
 		return err
 	}

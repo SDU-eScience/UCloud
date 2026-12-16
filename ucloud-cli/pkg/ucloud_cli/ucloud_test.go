@@ -14,16 +14,16 @@ import (
 	"ucloud.dk/ucloud_cli/pkg/shared"
 )
 
-var Workspace = "test-workspace"
+var Project = "test-project"
 
 // Generated dummy ssh-key
 const testPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJmYVqwRf2mciOlSNAsgNKeYiTB0RmtfCde64CZlAUBR ucloud-cli-test"
 
 func TestMain(m *testing.M) {
 	login()
-	_, err := shared.FindWorkspaceByName(Workspace)
+	_, err := shared.FindProjectByName(Project)
 	if err == nil {
-		fmt.Println("Test workspace already exists, skipping test setup")
+		fmt.Println("Test project already exists, skipping test setup")
 	} else if err := CreateAllocationsForTesting(); err != nil {
 		panic(err)
 	}
@@ -62,8 +62,8 @@ func TestReadConfig(t *testing.T) {
 	assert.Equal(t, shared.GetConfigPath(), expectedPath)
 }
 
-func TestWorkspaceUse(t *testing.T) {
-	input := []string{"workspace", "use", "test-workspace"}
+func TestProjectUse(t *testing.T) {
+	input := []string{"project", "use", "test-project"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -71,8 +71,8 @@ func TestWorkspaceUse(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestWorkspaceCreate(t *testing.T) {
-	cmd := command.WorkspaceCreateCommand{
+func TestProjectCreate(t *testing.T) {
+	cmd := command.ProjectCreateCommand{
 		Name: "test-juju",
 	}
 	assert.NotNil(t, cmd)
@@ -80,14 +80,14 @@ func TestWorkspaceCreate(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestWorkspaceRename(t *testing.T) {
-	input := []string{"workspace", "rename", "test-juju", "test-juju-renamed"}
+func TestProjectRename(t *testing.T) {
+	input := []string{"project", "rename", "test-juju", "test-juju-renamed"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
 	assert.NoError(t, err)
-	input = []string{"workspace", "rename", "test-juju-renamed", "test-juju"}
+	input = []string{"project", "rename", "test-juju-renamed", "test-juju"}
 	cmd, err = Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -95,8 +95,8 @@ func TestWorkspaceRename(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestWorkspaceList(t *testing.T) {
-	input := []string{"workspace", "list"}
+func TestProjectList(t *testing.T) {
+	input := []string{"project", "list"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -104,8 +104,8 @@ func TestWorkspaceList(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestWorkspaceGet(t *testing.T) {
-	input := []string{"workspace", "get", Workspace}
+func TestProjectGet(t *testing.T) {
+	input := []string{"project", "get", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -113,8 +113,8 @@ func TestWorkspaceGet(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestWorkspaceGetMissingName(t *testing.T) {
-	input := []string{"workspace", "get"}
+func TestProjectGetMissingName(t *testing.T) {
+	input := []string{"project", "get"}
 	_, err := Parse(input)
 	// expects error, since we are missing name
 	assert.Error(t, err)
@@ -280,8 +280,16 @@ func TestVMCreateTemplateFlags(t *testing.T) {
 	assert.True(t, concrete.Stdout)
 }
 
+func TestVMCreateMachineFlag(t *testing.T) {
+	cmd, err := Parse([]string{"vm", "create", "--image", "vm-ubuntu", "--machine", "cpu-intel-skylake-1"})
+	assert.NoError(t, err)
+	concrete, ok := cmd.(*command.VMCreateCommand)
+	assert.True(t, ok)
+	assert.Equal(t, "cpu-intel-skylake-1", concrete.Machine)
+}
+
 func TestJobList(t *testing.T) {
-	input := []string{"job", "list", "--workspace", "test-workspace", "--provider", "k8s", "--app", "terminal-ubuntu"}
+	input := []string{"job", "list", "--project", "test-project", "--provider", "k8s", "--app", "terminal-ubuntu"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -290,7 +298,7 @@ func TestJobList(t *testing.T) {
 }
 
 func TestJobListAllFlags(t *testing.T) {
-	input := []string{"job", "list", "--workspace", "test-workspace", "--state", "SUCCESS", "--app", "terminal-ubuntu", "--provider", "k8s"}
+	input := []string{"job", "list", "--project", "test-project", "--state", "SUCCESS", "--app", "terminal-ubuntu", "--provider", "k8s"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -302,7 +310,7 @@ func TestJobCreateWithVersion(t *testing.T) {
 	input := []string{
 		"job", "create",
 		"--app", "terminal-almalinux:Jan2026",
-		"--workspace", "test-workspace",
+		"--project", "test-project",
 		"--name", "test-job",
 	}
 	cmd, err := Parse(input)
@@ -333,7 +341,7 @@ func TestJobCreateWithProviderProduct(t *testing.T) {
 		"--app", "terminal-almalinux",
 		"--machine", productStr,
 		"--folder", "/5/",
-		"--workspace", "test-workspace",
+		"--project", "test-project",
 		"--name", "test-job",
 		"--wait",
 	}
@@ -365,7 +373,7 @@ func TestJobCreateWithPublicLink(t *testing.T) {
 		"job", "create",
 		"--app", "terminal-almalinux",
 		"--machine", productStr,
-		"--workspace", "test-workspace",
+		"--project", "test-project",
 		"--public-link", fullLink,
 		"--name", "test-job",
 	}
@@ -385,7 +393,7 @@ func TestJobCreateWithInvalidPublicLink(t *testing.T) {
 		"job", "create",
 		"--app", "terminal-almalinux",
 		"--machine", productStr,
-		"--workspace", "test-workspace",
+		"--project", "test-project",
 		"--public-link", "no-such-link-exists",
 		"--name", "test-invalid-public-link-job",
 	}
@@ -408,7 +416,7 @@ func createTestJobWithFolder(t *testing.T, name string, folder string) string {
 	input := []string{
 		"job", "create",
 		"--app", "terminal-ubuntu",
-		"--workspace", "test-workspace",
+		"--project", "test-project",
 		"--name", name,
 		"--duration", "1h30m",
 		"--ssh",
@@ -419,7 +427,7 @@ func createTestJobWithFolder(t *testing.T, name string, folder string) string {
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.JobCreateCommand)
 	assert.Equal(t, "terminal-ubuntu", concrete.App)
-	assert.Equal(t, "test-workspace", concrete.Workspace)
+	assert.Equal(t, "test-project", concrete.Project)
 	assert.Equal(t, name, concrete.Name)
 	assert.Equal(t, "1h30m", concrete.Duration)
 	assert.True(t, concrete.SSH)
@@ -558,7 +566,7 @@ func TestJobRenameMissingName(t *testing.T) {
 }
 
 func TestJobSearch(t *testing.T) {
-	input := []string{"job", "search", "test-currently-job2", "--workspace", "test-workspace"}
+	input := []string{"job", "search", "test-currently-job2", "--project", "test-project"}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -665,20 +673,57 @@ func TestSshKeyList(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestSshKeyAdd(t *testing.T) {
+func createSshKeyForTest(t *testing.T) (string, func()) {
+	t.Helper()
 	keyPath := filepath.Join(t.TempDir(), "id_test.pub")
 	err := os.WriteFile(keyPath, []byte(testPublicKey), 0o600)
-	assert.NoError(t, err)
-	input := []string{"ssh-key", "add", "myfoobarkey", keyPath}
+	if !assert.NoError(t, err) {
+		return "", func() {}
+	}
+
+	name := fmt.Sprintf("ssh-key-test-%s", util.UUid())
+	input := []string{"ssh-key", "add", name, keyPath}
 	cmd, err := Parse(input)
-	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) || !assert.NotNil(t, cmd) {
+		return "", func() {}
+	}
+	concrete := cmd.(*command.SSHKeyAddCommand)
+	if !assert.NoError(t, cmd.Execute()) {
+		return "", func() {}
+	}
+	if !assert.NotEmpty(t, concrete.Id) {
+		return "", func() {}
+	}
+
+	removed := false
+	remove := func() {
+		if removed {
+			return
+		}
+		removeCmd, err := Parse([]string{"ssh-key", "remove", concrete.Id})
+		if !assert.NoError(t, err) || !assert.NotNil(t, removeCmd) {
+			return
+		}
+		if !assert.NoError(t, removeCmd.Execute()) {
+			return
+		}
+		removed = true
+	}
+	t.Cleanup(remove)
+	return concrete.Id, remove
+}
+
+func TestSshKeyAdd(t *testing.T) {
+	id, _ := createSshKeyForTest(t)
+	assert.NotEmpty(t, id)
 }
 
 func TestSshKeyGet(t *testing.T) {
-	input := []string{"ssh-key", "get", "myfoobarkey"}
+	id, _ := createSshKeyForTest(t)
+	if !assert.NotEmpty(t, id) {
+		return
+	}
+	input := []string{"ssh-key", "get", id}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -686,13 +731,36 @@ func TestSshKeyGet(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestSshKeyDelete(t *testing.T) {
-	input := []string{"ssh-key", "delete", "myfoobarkey"}
-	cmd, err := Parse(input)
+func TestSshKeyRemove(t *testing.T) {
+	_, remove := createSshKeyForTest(t)
+	remove()
+}
+
+func TestSshKeyRmAlias(t *testing.T) {
+	cmd, err := Parse([]string{"ssh-key", "rm", "5"})
 	assert.NoError(t, err)
-	assert.NotNil(t, cmd)
-	err = cmd.Execute()
-	assert.NoError(t, err)
+	assert.IsType(t, &command.SSHKeyRemoveCommand{}, cmd)
+}
+
+func TestRemoveRmAliasesParse(t *testing.T) {
+	tests := []struct {
+		args []string
+		want command.Command
+	}{
+		{args: []string{"vm", "rm", "123"}, want: &command.VMRemoveCommand{}},
+		{args: []string{"private-network", "rm", "test"}, want: &command.PrivateNetworkRemoveCommand{}},
+		{args: []string{"public-ip", "rm", "123"}, want: &command.PublicIPRemoveCommand{}},
+		{args: []string{"public-link", "rm", "test"}, want: &command.PublicLinkRemoveCommand{}},
+		{args: []string{"k8s", "rm", "test"}, want: &command.K8sClusterRemoveCommand{}},
+		{args: []string{"k8s-clusters", "rm", "test"}, want: &command.K8sClusterRemoveCommand{}},
+	}
+
+	for _, test := range tests {
+		cmd, err := Parse(test.args)
+		if assert.NoError(t, err, "Parse(%v)", test.args) {
+			assert.IsType(t, test.want, cmd, "Parse(%v)", test.args)
+		}
+	}
 }
 
 func TestPublicIPList(t *testing.T) {
@@ -704,8 +772,23 @@ func TestPublicIPList(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func createPublicIPIp(t *testing.T) string {
+	id := createPublicIP(t)
+	page, httpErr := orcapi.PublicIpsBrowse.Invoke(orcapi.PublicIpsBrowseRequest{})
+	if httpErr.AsError() != nil {
+		t.Fatalf("failed to list public ips: %s", httpErr.Why)
+	}
+	for _, ip := range page.Items {
+		if ip.Id == id {
+			return ip.Status.IpAddress.GetOrDefault("")
+		}
+	}
+	t.Fatal("created public ip not found in browse")
+	return ""
+}
+
 func createPublicIP(t *testing.T) string {
-	input := []string{"public-ip", "create", "--rule", "1234-2345/tcp", "--rule", "12344/udp", "--ws", Workspace}
+	input := []string{"public-ip", "create", "--rule", "1234-2345/tcp", "--rule", "12344/udp", "--project", Project}
 	cmd, err := Parse(input)
 	concrete := cmd.(*command.PublicIPCreateCommand)
 	assert.NoError(t, err)
@@ -720,7 +803,7 @@ func TestPublicIPCreate(t *testing.T) {
 }
 
 func TestPublicIPListByIP(t *testing.T) {
-	input := []string{"public-ip", "list", "--ip", "10.99.0.2-10.99.0.4", "--ws", Workspace}
+	input := []string{"public-ip", "list", "--ip", "10.99.0.0-10.99.0.255", "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -728,9 +811,9 @@ func TestPublicIPListByIP(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestPublicIPDelete(t *testing.T) {
-	createPublicIP(t)
-	input := []string{"public-ip", "delete", "--ip", "10.99.0.4-10.99.0.20", "--ip", "10.99.0.2"}
+func TestPublicIPRemove(t *testing.T) {
+	ip := createPublicIPIp(t)
+	input := []string{"public-ip", "remove", "--ip", ip}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -738,9 +821,9 @@ func TestPublicIPDelete(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestPublicIPDeleteCidr(t *testing.T) {
-	createPublicIP(t)
-	input := []string{"public-ip", "delete", "--ip", "10.99.0.2"}
+func TestPublicIPRemoveCidr(t *testing.T) {
+	ip := createPublicIPIp(t)
+	input := []string{"public-ip", "remove", "--ip", ip}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -748,9 +831,9 @@ func TestPublicIPDeleteCidr(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestPublicIPDeleteById(t *testing.T) {
+func TestPublicIPRemoveById(t *testing.T) {
 	id := createPublicIP(t)
-	input := []string{"public-ip", "delete", "--id", id}
+	input := []string{"public-ip", "rm", id}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -770,7 +853,7 @@ func TestPublicIPGet(t *testing.T) {
 
 func TestPublicIPFirewall(t *testing.T) {
 	id := createPublicIP(t)
-	input := []string{"public-ip", "firewall", id, "--rule", "1337/tcp", "--rule", "8821-8825/udp", "--workspace", Workspace}
+	input := []string{"public-ip", "firewall", id, "--rule", "1337/tcp", "--rule", "8821-8825/udp", "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -779,7 +862,8 @@ func TestPublicIPFirewall(t *testing.T) {
 }
 
 func TestPublicIPFirewallByIp(t *testing.T) {
-	input := []string{"public-ip", "firewall", "--ip", "10.99.0.3", "--rule", "1337/tcp", "--rule", "1234-1235/udp", "--workspace", Workspace}
+	ip := createPublicIPIp(t)
+	input := []string{"public-ip", "firewall", "--ip", ip, "--rule", "1337/tcp", "--rule", "1234-1235/udp", "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -789,7 +873,7 @@ func TestPublicIPFirewallByIp(t *testing.T) {
 
 func TestPublicIPFirewallByIdAndIp(t *testing.T) {
 	id := createPublicIP(t)
-	input := []string{"public-ip", "firewall", id, "--ip", "10.99.0.3", "--rule", "1337/tcp", "--rule", "1234-1235/udp", "--workspace", Workspace}
+	input := []string{"public-ip", "firewall", id, "--rule", "1337/tcp", "--rule", "1234-1235/udp", "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -831,11 +915,11 @@ func TestPublicLinkGet(t *testing.T) {
 	assert.NoError(t, err)
 
 	// deleting the link to be able to rerun the test
-	deletePublicLink(t, "get-test-link")
+	removePublicLink(t, "get-test-link")
 }
 
-func deletePublicLink(t *testing.T, name string) {
-	input := []string{"public-link", "delete", name, "--workspace", Workspace}
+func removePublicLink(t *testing.T, name string) {
+	input := []string{"public-link", "remove", name, "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -843,8 +927,8 @@ func deletePublicLink(t *testing.T, name string) {
 	assert.NoError(t, err)
 }
 
-func TestPublicLinkDelete(t *testing.T) {
-	deletePublicLink(t, "foobarlink")
+func TestPublicLinkRemove(t *testing.T) {
+	removePublicLink(t, "foobarlink")
 }
 
 func TestPrivateNetworkList(t *testing.T) {
@@ -865,7 +949,7 @@ func TestPrivateNetworkGet(t *testing.T) {
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
 	assert.NoError(t, err)
-	deletePrivateNetwork(t, name)
+	removePrivateNetwork(t, name)
 }
 
 func createPrivateNetwork(t *testing.T, name string) string {
@@ -883,8 +967,8 @@ func TestPrivateNetworkCreate(t *testing.T) {
 	createPrivateNetwork(t, "mynetwork")
 }
 
-func deletePrivateNetwork(t *testing.T, name ...string) {
-	input := []string{"private-network", "delete"}
+func removePrivateNetwork(t *testing.T, name ...string) {
+	input := []string{"private-network", "remove"}
 	input = append(input, name...)
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
@@ -893,20 +977,20 @@ func deletePrivateNetwork(t *testing.T, name ...string) {
 	assert.NoError(t, err)
 }
 
-func TestPrivateNetworkDelete(t *testing.T) {
-	deletePrivateNetwork(t, "mynetwork", "lolex")
+func TestPrivateNetworkRemove(t *testing.T) {
+	removePrivateNetwork(t, "mynetwork", "lolex")
 }
 
 func TestPrivateNetworkMembers(t *testing.T) {
 	name := "my-private-network"
 	createPrivateNetwork(t, name)
-	input := []string{"private-network", "members", name, "--workspace", Workspace}
+	input := []string{"private-network", "members", name, "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
 	assert.NoError(t, err)
-	deletePrivateNetwork(t, name)
+	removePrivateNetwork(t, name)
 }
 
 func waitForJobState(t *testing.T, jobId string, state orcapi.JobState, timeout time.Duration) orcapi.Job {
@@ -1055,29 +1139,40 @@ func TestVMList(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.VMListCommand)
-	assert.Equal(t, "", concrete.Workspace)
+	assert.Equal(t, "", concrete.Project)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
 
-func TestVMListWithWorkspace(t *testing.T) {
-	input := []string{"vm", "list", "--workspace", Workspace}
+func TestVMListWithProject(t *testing.T) {
+	input := []string{"vm", "list", "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.VMListCommand)
-	assert.Equal(t, Workspace, concrete.Workspace)
+	assert.Equal(t, Project, concrete.Project)
 	err = cmd.Execute()
 	assert.NoError(t, err)
 }
 
-func TestVMMachineTypeWithWorkspace(t *testing.T) {
-	input := []string{"vm", "machine-type", "--provider", "K8", "--workspace", Workspace}
+func TestVMMachineTypeWithProject(t *testing.T) {
+	input := []string{"vm", "machine-type", "--provider", "K8", "--project", Project}
 	cmd, err := Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	concrete := cmd.(*command.VMMachineTypeCommand)
-	assert.Equal(t, Workspace, concrete.Workspace)
+	assert.Equal(t, Project, concrete.Project)
 	err = cmd.Execute()
 	assert.NoError(t, err)
+}
+
+func TestVMMachineTypeWithoutProvider(t *testing.T) {
+	input := []string{"vm", "machine-type"}
+	cmd, err := Parse(input)
+	assert.NoError(t, err)
+	assert.NotNil(t, cmd)
+
+	concrete := cmd.(*command.VMMachineTypeCommand)
+	assert.Empty(t, concrete.Provider)
+	assert.NoError(t, cmd.Execute())
 }

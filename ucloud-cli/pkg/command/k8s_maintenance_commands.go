@@ -6,9 +6,9 @@ import (
 )
 
 type K8sMaintenanceStatusCommand struct {
-	Name      string `positional:"cluster" usage:"Cluster name" required:"true"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
+	Name    string `positional:"cluster" usage:"Cluster name" required:"true"`
+	Project string `flag:"project" usage:"Project to use"`
+	Output  string `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
 }
@@ -28,30 +28,30 @@ type K8sMaintenanceRunCommand struct {
 	MaxParallel             int      `flag:"max-parallel" usage:"Maximum parallel nodes per group (default 1)"`
 	Wait                    bool     `flag:"wait" usage:"Wait until the run finishes"`
 	Yes                     bool     `flag:"yes" short:"y" usage:"Skip the run confirmation"`
-	Workspace               string   `flag:"workspace" usage:"Workspace to use"`
+	Project                 string   `flag:"project" usage:"Project to use"`
 	Output                  string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
 }
 
 type K8sMaintenanceCancelCommand struct {
-	Name      string   `positional:"cluster" usage:"Cluster name" required:"true"`
-	RunUid    string   `flag:"run" usage:"Maintenance run uid (defaults to the active update run)"`
-	Nodes     []string `flag:"node" usage:"Target node"`
-	Wait      bool     `flag:"wait" usage:"Wait until cancellation finishes"`
-	Workspace string   `flag:"workspace" usage:"Workspace to use"`
-	Output    string   `flag:"output" usage:"Output format: table or json"`
+	Name    string   `positional:"cluster" usage:"Cluster name" required:"true"`
+	RunUid  string   `flag:"run" usage:"Maintenance run uid (defaults to the active update run)"`
+	Nodes   []string `flag:"node" usage:"Target node"`
+	Wait    bool     `flag:"wait" usage:"Wait until cancellation finishes"`
+	Project string   `flag:"project" usage:"Project to use"`
+	Output  string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
 }
 
 type K8sMaintenanceRetryCommand struct {
-	Name      string   `positional:"cluster" usage:"Cluster name" required:"true"`
-	RunUid    string   `flag:"run" usage:"Maintenance run uid (defaults to the active update run)"`
-	Nodes     []string `flag:"node" usage:"Target node"`
-	Wait      bool     `flag:"wait" usage:"Wait until the run finishes"`
-	Workspace string   `flag:"workspace" usage:"Workspace to use"`
-	Output    string   `flag:"output" usage:"Output format: table or json"`
+	Name    string   `positional:"cluster" usage:"Cluster name" required:"true"`
+	RunUid  string   `flag:"run" usage:"Maintenance run uid (defaults to the active update run)"`
+	Nodes   []string `flag:"node" usage:"Target node"`
+	Wait    bool     `flag:"wait" usage:"Wait until the run finishes"`
+	Project string   `flag:"project" usage:"Project to use"`
+	Output  string   `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
 }
@@ -62,17 +62,17 @@ type K8sMaintenanceScheduleCommand struct {
 	OsEnabled  bool   `flag:"os-enabled" usage:"Include operating-system updates in scheduled maintenance"`
 	Day        string `flag:"day" usage:"Maintenance day: mon, tue, wed, thu, fri, sat or sun"`
 	Hour       int    `flag:"hour" usage:"Maintenance period start hour UTC, 0 to 23"`
-	Workspace  string `flag:"workspace" usage:"Workspace to use"`
+	Project    string `flag:"project" usage:"Project to use"`
 	Output     string `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
 }
 
 type K8sMaintenanceBackupCommand struct {
-	Name      string `positional:"cluster" usage:"Cluster name" required:"true"`
-	Wait      bool   `flag:"wait" usage:"Wait until the backup finishes"`
-	Workspace string `flag:"workspace" usage:"Workspace to use"`
-	Output    string `flag:"output" usage:"Output format: table or json"`
+	Name    string `positional:"cluster" usage:"Cluster name" required:"true"`
+	Wait    bool   `flag:"wait" usage:"Wait until the backup finishes"`
+	Project string `flag:"project" usage:"Project to use"`
+	Output  string `flag:"output" usage:"Output format: table or json"`
 
 	visited map[string]bool
 }
@@ -111,7 +111,7 @@ func (c *K8sMaintenanceStatusCommand) ParseArguments(args []string) error {
 }
 
 func (c *K8sMaintenanceStatusCommand) Execute() error {
-	return k8sMaintenanceExecute("status", c.Name, c.Workspace, c.Output, c.visited, nil)
+	return k8sMaintenanceExecute("status", c.Name, c.Project, c.Output, c.visited, nil)
 }
 
 func (c *K8sMaintenanceStatusCommand) HelpNotes() []string {
@@ -131,7 +131,7 @@ func (c *K8sMaintenanceRunCommand) ParseArguments(args []string) error {
 }
 
 func (c *K8sMaintenanceRunCommand) Execute() error {
-	return k8sMaintenanceExecute("run", c.Name, c.Workspace, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
+	return k8sMaintenanceExecute("run", c.Name, c.Project, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
 		cmd.Task = c.Task
 		cmd.Nodes = c.Nodes
 		cmd.Pools = c.Pools
@@ -180,7 +180,7 @@ func (c *K8sMaintenanceCancelCommand) ParseArguments(args []string) error {
 }
 
 func (c *K8sMaintenanceCancelCommand) Execute() error {
-	return k8sMaintenanceExecute("cancel", c.Name, c.Workspace, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
+	return k8sMaintenanceExecute("cancel", c.Name, c.Project, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
 		cmd.RunUid = c.RunUid
 		cmd.Nodes = c.Nodes
 		cmd.Wait = c.Wait
@@ -206,7 +206,7 @@ func (c *K8sMaintenanceRetryCommand) ParseArguments(args []string) error {
 }
 
 func (c *K8sMaintenanceRetryCommand) Execute() error {
-	return k8sMaintenanceExecute("retry", c.Name, c.Workspace, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
+	return k8sMaintenanceExecute("retry", c.Name, c.Project, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
 		cmd.RunUid = c.RunUid
 		cmd.Nodes = c.Nodes
 		cmd.Wait = c.Wait
@@ -232,7 +232,7 @@ func (c *K8sMaintenanceScheduleCommand) ParseArguments(args []string) error {
 }
 
 func (c *K8sMaintenanceScheduleCommand) Execute() error {
-	return k8sMaintenanceExecute("schedule", c.Name, c.Workspace, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
+	return k8sMaintenanceExecute("schedule", c.Name, c.Project, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
 		cmd.K8sEnabled = c.K8sEnabled
 		cmd.OsEnabled = c.OsEnabled
 		cmd.Day = c.Day
@@ -258,7 +258,7 @@ func (c *K8sMaintenanceBackupCommand) ParseArguments(args []string) error {
 }
 
 func (c *K8sMaintenanceBackupCommand) Execute() error {
-	return k8sMaintenanceExecute("backup", c.Name, c.Workspace, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
+	return k8sMaintenanceExecute("backup", c.Name, c.Project, c.Output, c.visited, func(cmd *k8sMaintenanceRequest) {
 		cmd.Wait = c.Wait
 	})
 }
@@ -289,7 +289,7 @@ func k8sMaintenanceParseClusterArgs(args []string, cmd any) (string, map[string]
 func k8sMaintenanceExecute(
 	action string,
 	name string,
-	workspace string,
+	project string,
 	output string,
 	visited map[string]bool,
 	configure func(cmd *k8sMaintenanceRequest),
@@ -297,7 +297,7 @@ func k8sMaintenanceExecute(
 	cmd := &k8sMaintenanceRequest{
 		Action:      action,
 		Name:        name,
-		Workspace:   workspace,
+		Project:     project,
 		Output:      output,
 		Timeout:     -1,
 		MaxParallel: 1,

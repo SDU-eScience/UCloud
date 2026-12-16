@@ -40,8 +40,18 @@ func TestConnectCommand(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestSSHKeyRemoveAndRmAliasesProbe(t *testing.T) {
+	for _, alias := range []string{"remove", "rm"} {
+		cmd, err := ucloud_cli.Parse([]string{"ssh-key", alias, "probe-key"})
+		if !assert.NoError(t, err) || !assert.NotNil(t, cmd) {
+			continue
+		}
+		assert.IsType(t, &command.SSHKeyRemoveCommand{}, cmd)
+	}
+}
+
 func TestJobListProbe(t *testing.T) {
-	input := []string{"job", "list", "--workspace", "personal"}
+	input := []string{"job", "list", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -133,7 +143,7 @@ func TestVMCreateProbe(t *testing.T) {
 	waitForVmState(t, concrete.Id, orcapi.JobStateRunning, time.Second)
 }
 
-func TestVMDeleteProbe(t *testing.T) {
+func TestVMRemoveProbe(t *testing.T) {
 	create := []string{"vm", "create", "--image", "vm-ubuntu"}
 	createCmd, err := ucloud_cli.Parse(create)
 	assert.NoError(t, err)
@@ -141,7 +151,7 @@ func TestVMDeleteProbe(t *testing.T) {
 	vmId := createCmd.(*command.VMCreateCommand).Id
 	assert.NotEmpty(t, vmId)
 
-	input := []string{"vm", "delete", vmId}
+	input := []string{"vm", "remove", vmId}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -157,7 +167,7 @@ func TestVMStopProbe(t *testing.T) {
 	vmId := createCmd.(*command.VMCreateCommand).Id
 	assert.NotEmpty(t, vmId)
 	t.Cleanup(func() {
-		terminate := []string{"vm", "delete", vmId}
+		terminate := []string{"vm", "remove", vmId}
 		termCmd, termErr := ucloud_cli.Parse(terminate)
 		assert.NoError(t, termErr)
 		if termCmd != nil {
@@ -194,7 +204,7 @@ func TestVMShellProbe(t *testing.T) {
 	vmId := createCmd.(*command.VMCreateCommand).Id
 	assert.NotEmpty(t, vmId)
 	t.Cleanup(func() {
-		terminate := []string{"vm", "delete", vmId}
+		terminate := []string{"vm", "remove", vmId}
 		termCmd, termErr := ucloud_cli.Parse(terminate)
 		assert.NoError(t, termErr)
 		if termCmd != nil {
@@ -220,7 +230,7 @@ func TestVMCreateWithPublicIpProbe(t *testing.T) {
 	ipId := ipCreateCmd.(*command.PublicIPCreateCommand).Id
 	assert.NotEmpty(t, ipId)
 	t.Cleanup(func() {
-		ipDelete := []string{"public-ip", "delete", "--id", ipId}
+		ipDelete := []string{"public-ip", "remove", ipId}
 		ipDeleteCmd, ipDeleteErr := ucloud_cli.Parse(ipDelete)
 		assert.NoError(t, ipDeleteErr)
 		if ipDeleteCmd != nil {
@@ -235,11 +245,11 @@ func TestVMCreateWithPublicIpProbe(t *testing.T) {
 	vmId := vmCreateCmd.(*command.VMCreateCommand).Id
 	assert.NotEmpty(t, vmId)
 	t.Cleanup(func() {
-		vmDelete := []string{"vm", "delete", vmId}
-		vmDeleteCmd, vmDeleteErr := ucloud_cli.Parse(vmDelete)
-		assert.NoError(t, vmDeleteErr)
-		if vmDeleteCmd != nil {
-			_ = vmDeleteCmd.Execute()
+		vmRemove := []string{"vm", "remove", vmId}
+		vmRemoveCmd, vmRemoveErr := ucloud_cli.Parse(vmRemove)
+		assert.NoError(t, vmRemoveErr)
+		if vmRemoveCmd != nil {
+			_ = vmRemoveCmd.Execute()
 		}
 	})
 
@@ -269,11 +279,11 @@ func TestVMCreateWithPublicLinkProbe(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, linkCreateCmd.Execute())
 	t.Cleanup(func() {
-		linkDelete := []string{"public-link", "delete", linkName}
-		linkDeleteCmd, linkDeleteErr := ucloud_cli.Parse(linkDelete)
-		assert.NoError(t, linkDeleteErr)
-		if linkDeleteCmd != nil {
-			_ = linkDeleteCmd.Execute()
+		linkRemove := []string{"public-link", "remove", linkName}
+		linkRemoveCmd, linkRemoveErr := ucloud_cli.Parse(linkRemove)
+		assert.NoError(t, linkRemoveErr)
+		if linkRemoveCmd != nil {
+			_ = linkRemoveCmd.Execute()
 		}
 	})
 	fullLink := fmt.Sprintf("app-%s.%s", linkName, "dev.cloud.sdu.dk")
@@ -285,11 +295,11 @@ func TestVMCreateWithPublicLinkProbe(t *testing.T) {
 	vmId := vmCreateCmd.(*command.VMCreateCommand).Id
 	assert.NotEmpty(t, vmId)
 	t.Cleanup(func() {
-		vmDelete := []string{"vm", "delete", vmId}
-		vmDeleteCmd, vmDeleteErr := ucloud_cli.Parse(vmDelete)
-		assert.NoError(t, vmDeleteErr)
-		if vmDeleteCmd != nil {
-			_ = vmDeleteCmd.Execute()
+		vmRemove := []string{"vm", "remove", vmId}
+		vmRemoveCmd, vmRemoveErr := ucloud_cli.Parse(vmRemove)
+		assert.NoError(t, vmRemoveErr)
+		if vmRemoveCmd != nil {
+			_ = vmRemoveCmd.Execute()
 		}
 	})
 
@@ -333,8 +343,8 @@ func waitForVmState(t *testing.T, vmId string, state orcapi.JobState, timeout ti
 	}
 }
 
-func TestJobListProbeWithWorkspace(t *testing.T) {
-	input := []string{"job", "list", "--workspace", "test-workspace"}
+func TestJobListProbeWithProject(t *testing.T) {
+	input := []string{"job", "list", "--project", "test-project"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -405,7 +415,7 @@ func TestAppVMGetProbe(t *testing.T) {
 }
 
 func TestVMAttachProbe(t *testing.T) {
-	input := []string{"vm", "attach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	input := []string{"vm", "attach", "3971", "--public-link", "testinglink", "--port", "1234", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -414,7 +424,7 @@ func TestVMAttachProbe(t *testing.T) {
 }
 
 func TestPublicLinkListProbe(t *testing.T) {
-	input := []string{"public-link", "list", "--ws", "personal"}
+	input := []string{"public-link", "list", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -423,7 +433,7 @@ func TestPublicLinkListProbe(t *testing.T) {
 }
 
 func TestVMDeAttachProbe(t *testing.T) {
-	input := []string{"vm", "detach", "3971", "--public-link", "testinglink", "--port", "1234", "--ws", "personal"}
+	input := []string{"vm", "detach", "3971", "--public-link", "testinglink", "--port", "1234", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -432,7 +442,7 @@ func TestVMDeAttachProbe(t *testing.T) {
 }
 
 func TestVMAttachWithPublicIpProbe(t *testing.T) {
-	input := []string{"vm", "attach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	input := []string{"vm", "attach", "3971", "--public-ip", "10.44.17.10", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -440,7 +450,7 @@ func TestVMAttachWithPublicIpProbe(t *testing.T) {
 }
 
 func TestVMDetachWithPublicIpProbe(t *testing.T) {
-	input := []string{"vm", "detach", "3971", "--public-ip", "10.44.17.10", "--ws", "personal"}
+	input := []string{"vm", "detach", "3971", "--public-ip", "10.44.17.10", "--project", "personal"}
 	cmd, err := ucloud_cli.Parse(input)
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
@@ -457,7 +467,7 @@ func createTestYaml(t *testing.T) {
 
 func TestJobCreateFromFileProbe(t *testing.T) {
 	createTestYaml(t)
-	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "star.yaml", "--ws", "personal"})
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "star.yaml", "--project", "personal"})
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()
@@ -466,7 +476,7 @@ func TestJobCreateFromFileProbe(t *testing.T) {
 
 func TestJobCreateFromFileWithParamsProbe(t *testing.T) {
 	createTestYaml(t)
-	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--ws", "personal"})
+	cmd, err := ucloud_cli.Parse([]string{"job", "create", "--file", "terminal_app_params.yaml", "--project", "personal"})
 	assert.NoError(t, err)
 	assert.NotNil(t, cmd)
 	err = cmd.Execute()

@@ -31,7 +31,12 @@ _ucloud() {
 {%- endif %}
 {%- for positional in leaf.Positionals %}
         if (( CURRENT == {{ positional.Word }} )); then
+{%- if positional.FileCompletion %}
+            _files
+            return
+{%- else %}
             flags+=( '{{ positional.Spec }}' '' )
+{%- endif %}
         fi
 {%- endfor %}
         if (( CURRENT >= {{ leaf.FlagsWord }} )); then

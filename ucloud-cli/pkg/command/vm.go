@@ -12,48 +12,48 @@ import (
 const supportedVMs = "vm-ubuntu"
 
 type VMListCommand struct {
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 type VMGetCommand struct {
-	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	VMId    string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Project string `flag:"project" usage:"Project"`
 }
 
-type VMDeleteCommand struct {
-	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+type VMRemoveCommand struct {
+	VMId    string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 type VMStopCommand struct {
-	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	VMId    string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 type VMStartCommand struct {
-	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	VMId    string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 type VMShellCommand struct {
-	VMId      string `positional:"vm-id" usage:"VM Id" required:"true"`
-	Rank      int    `flag:"rank" usage:"Rank" default:"0"`
-	Browser   bool   `flag:"browser" usage:"Open the shell in a browser"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	VMId    string `positional:"vm-id" usage:"VM Id" required:"true"`
+	Rank    int    `flag:"rank" usage:"Rank" default:"0"`
+	Browser bool   `flag:"browser" usage:"Open the shell in a browser"`
+	Project string `flag:"project" usage:"Project"`
 }
 
 type VMCreateCommand struct {
-	Image          string `flag:"image" usage:"Image"`
-	Machine        string `flag:"product" usage:"Product"`
+	Image          string `flag:"image" usage:"Image name (find image names with: ucloud vm image ls)"`
+	Machine        string `flag:"machine" usage:"Machine type"`
 	SSH            bool   `flag:"ssh" usage:"Enable SSH"`
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
 	PublicLink     string `flag:"public-link" usage:"Public Link"`
 	PrivateNetwork string `flag:"private-network" usage:"Private Network"`
-	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Project        string `flag:"project" usage:"Project"`
 	Wait           bool   `flag:"wait" usage:"Wait until the VM starts running"`
-	File           string `flag:"file" short:"f" usage:"Read the VM from a YAML file, or - for standard input"`
+	File           string `flag:"file" short:"f" usage:"Read the VM from a YAML file, or - for standard input" completion:"file"`
 	Template       bool   `flag:"template" usage:"Write a YAML template instead of creating a VM"`
-	Save           string `flag:"save" usage:"Template file path"`
+	Save           string `flag:"save" usage:"Template file path" completion:"file"`
 	Stdout         bool   `flag:"stdout" usage:"Print the template to standard output instead of writing a file"`
 	Force          bool   `flag:"force" usage:"Overwrite the template file if it already exists"`
 
@@ -61,8 +61,8 @@ type VMCreateCommand struct {
 }
 
 type VMMachineTypeCommand struct {
-	Provider  string `flag:"provider" usage:"Provider"`
-	Workspace string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Provider string `flag:"provider" usage:"Provider"`
+	Project  string `flag:"project" usage:"Project"`
 }
 type VMDetachCommand struct {
 	VMId         string `positional:"vm-id" usage:"VM Id" required:"true"`
@@ -73,7 +73,7 @@ type VMDetachCommand struct {
 	PublicLink string `flag:"public-link" usage:"The name of the public link eg. testlink"`
 
 	PublicLinkPort int    `flag:"port" usage:"Public Link Port"`
-	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Project        string `flag:"project" usage:"Project"`
 }
 
 type VMAttachCommand struct {
@@ -85,7 +85,7 @@ type VMAttachCommand struct {
 	PublicLink string `flag:"public-link" usage:"The name of the public link eg. testlink"`
 
 	PublicLinkPort int    `flag:"port" usage:"Public Link Port"`
-	Workspace      string `flag:"workspace" short:"ws" usage:"Workspace"`
+	Project        string `flag:"project" usage:"Project"`
 }
 
 func (c *VMCreateCommand) HelpNotes() []string {
@@ -99,7 +99,8 @@ func vmCommandTree() *CommandNode {
 	return commandGroup(map[string]*CommandNode{
 		"list":         commandLeaf(func() Command { return &VMListCommand{} }),
 		"get":          commandLeaf(func() Command { return &VMGetCommand{} }),
-		"delete":       commandLeaf(func() Command { return &VMDeleteCommand{} }),
+		"remove":       commandLeaf(func() Command { return &VMRemoveCommand{} }),
+		"rm":           commandLeaf(func() Command { return &VMRemoveCommand{} }),
 		"shell":        commandLeaf(func() Command { return &VMShellCommand{} }),
 		"create":       commandLeaf(func() Command { return &VMCreateCommand{} }),
 		"stop":         commandLeaf(func() Command { return &VMStopCommand{} }),
@@ -107,12 +108,15 @@ func vmCommandTree() *CommandNode {
 		"machine-type": commandLeaf(func() Command { return &VMMachineTypeCommand{} }),
 		"attach":       commandLeaf(func() Command { return &VMAttachCommand{} }),
 		"detach":       commandLeaf(func() Command { return &VMDetachCommand{} }),
-		"app":          vMAppCommandGroup(),
+		"image":        vMImageCommandGroup(),
 	})
 }
 
-func vMAppCommandGroup() *CommandNode {
+func vMImageCommandGroup() *CommandNode {
 	return commandGroup(map[string]*CommandNode{
+		"search": commandLeaf(func() Command {
+			return &AppVMSearchCommand{}
+		}),
 		"get": commandLeaf(func() Command {
 			return &AppVMGetCommand{}
 		}),
@@ -127,7 +131,7 @@ func vMAppCommandGroup() *CommandNode {
 
 func (c *VMListCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 	jobs, httpErr := retrieveJobs(orcapi.JobFlags{
@@ -141,7 +145,7 @@ func (c *VMListCommand) Execute() error {
 
 func (c *VMGetCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 	jobs, httpErr := retrieveJobs(orcapi.JobFlags{
@@ -155,9 +159,9 @@ func (c *VMGetCommand) Execute() error {
 	return printJobs(jobs)
 }
 
-func (c *VMDeleteCommand) Execute() error {
+func (c *VMRemoveCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 
@@ -165,19 +169,19 @@ func (c *VMDeleteCommand) Execute() error {
 		Id: c.VMId,
 	}))
 	if httpErr != nil {
-		return fmt.Errorf("failed to delete VM: %s", httpErr.Why)
+		return fmt.Errorf("failed to remove VM: %s", httpErr.Why)
 	}
 
-	fmt.Printf("VM deleted: %s\n", c.VMId)
+	fmt.Printf("VM removed: %s\n", c.VMId)
 	return nil
 }
 
 func (c *VMShellCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
-	return shared.JobShell(c.VMId, c.Rank, c.Browser, c.Workspace)
+	return shared.JobShell(c.VMId, c.Rank, c.Browser, c.Project)
 }
 
 func (c *VMCreateCommand) Execute() error {
@@ -215,7 +219,7 @@ func (c *VMCreateCommand) Execute() error {
 		return fmt.Errorf("--private-network is not implemented yet")
 	}
 
-	_, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace)
+	_, err := shared.SetOrUseDefaultProject(cfg, c.Project)
 	if err != nil {
 		return err
 	}
@@ -248,7 +252,7 @@ func (c *VMCreateCommand) Execute() error {
 		Machine:    c.Machine,
 		SSH:        c.SSH,
 		PublicLink: c.PublicLink,
-		Workspace:  c.Workspace,
+		Project:    c.Project,
 	}
 	if err := createApp(job, foundApp, resources...); err != nil {
 		return err
@@ -262,7 +266,7 @@ func (c *VMCreateCommand) Execute() error {
 
 func (c *VMStopCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 
@@ -279,7 +283,7 @@ func (c *VMStopCommand) Execute() error {
 
 func (c *VMStartCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 
@@ -295,12 +299,9 @@ func (c *VMStartCommand) Execute() error {
 }
 
 func (c VMMachineTypeCommand) Execute() error {
-	if c.Provider == "" {
-		return fmt.Errorf("provider is required")
-	}
 	return ListProducts(ComputeProductsCommand{
-		Provider:  c.Provider,
-		Workspace: c.Workspace,
+		Provider: c.Provider,
+		Project:  c.Project,
 	}, MachineTypeSupportVM)
 }
 
@@ -313,7 +314,7 @@ func detachNetwork(vmId, resourceId string) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to detached", httpErr)
 	if err != nil {
 		return err
 	}
@@ -329,7 +330,7 @@ func attachNetwork(vmId, resourceId string) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to attach network", httpErr)
 	if err != nil {
 		return err
 	}
@@ -346,7 +347,7 @@ func attachPublicLink(vmId string, resourceId string, port int) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to attach public link", httpErr)
 	if err != nil {
 		return err
 	}
@@ -363,7 +364,7 @@ func detachPublicLink(vmId string, resourceId string, port int) error {
 		},
 	})
 
-	err := shared.HandleHttpErr(httpErr)
+	err := shared.HandleHttpErrCtx("Failed to detached", httpErr)
 	if err != nil {
 		return err
 	}
@@ -372,7 +373,7 @@ func detachPublicLink(vmId string, resourceId string, port int) error {
 
 func (c VMAttachCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 	publicIpId := c.PublicIpId
@@ -414,7 +415,7 @@ func (c VMAttachCommand) Execute() error {
 
 func (c VMDetachCommand) Execute() error {
 	cfg := shared.InitializeUCloudClient()
-	if _, err := shared.SetOrUseDefaultWorkspace(cfg, c.Workspace); err != nil {
+	if _, err := shared.SetOrUseDefaultProject(cfg, c.Project); err != nil {
 		return err
 	}
 	publicIpId := c.PublicIpId
