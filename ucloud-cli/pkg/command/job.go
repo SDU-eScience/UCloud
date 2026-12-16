@@ -46,7 +46,7 @@ type JobListCommand struct {
 	Provider string `flag:"provider" usage:"Provider name"`
 }
 type JobCreateCommand struct {
-	App        string            `flag:"app" usage:"Application name (use name:version to pin a version)"`
+	App        string            `flag:"app" usage:"Application name (use name:version to pin a version). Find application names with: ucloud job app ls"`
 	Machine    string            `flag:"machine" usage:"Machine type"`
 	Name       string            `flag:"name" usage:"Job name"`
 	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
@@ -72,7 +72,7 @@ type JobRenameCommand struct {
 }
 
 type JobSearchCommand struct {
-	JobName string `positional:"job-name" usage:"Job name" required:"true"`
+	JobName string `positional:"job-name" usage:"Search your existing jobs by name, application, or ID (not applications; use 'ucloud job app search <query>' for that)" required:"true"`
 	Project string `flag:"project" usage:"Project to search jobs in"`
 }
 
@@ -177,6 +177,7 @@ func retrieveJobs(filter orcapi.JobFlags) (map[string][]orcapi.Job, error) {
 
 func printJobs(jobsMap map[string][]orcapi.Job) error {
 	t := termio.Table{}
+	t.AppendHeader("Id")
 	t.AppendHeader("Provider")
 	t.AppendHeader("Application")
 	t.AppendHeader("Name")
@@ -193,6 +194,7 @@ func printJobs(jobsMap map[string][]orcapi.Job) error {
 				label = k8sStatusProviderLabel(providerId)
 				providerLabels[providerId] = label
 			}
+			t.Cell("%v", job.Id)
 			t.Cell("%v", label)
 			t.Cell("%v", job.Specification.Application.Name)
 			t.Cell("%v", job.Specification.Name)

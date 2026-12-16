@@ -26,13 +26,16 @@ type AppCategoriesCommand struct{}
 type AppSearchCommand struct {
 	Query string `positional:"query" usage:"Search query"`
 }
+type AppVMSearchCommand struct {
+	Query string `positional:"query" usage:"Search query"`
+}
 
 type AppJobGetCommand struct {
 	Application string `positional:"application" usage:"Application flavor name" required:"true"`
 	Verbose     bool   `flag:"verbose" usage:"Show verbose output"`
 }
 type AppVMGetCommand struct {
-	Application string `positional:"application" usage:"Application flavor name" required:"true"`
+	Application string `positional:"application" usage:"Image flavor name" required:"true"`
 	Verbose     bool   `flag:"verbose" usage:"Show verbose output"`
 }
 
@@ -62,10 +65,8 @@ func (c AppCategoriesCommand) Execute() error {
 	}
 	t := termio.Table{}
 	t.AppendHeader("Category")
-	t.AppendHeader("Description")
 	for _, v := range categories {
 		t.Cell("%v", shared.RepositoryProjectName(v.Specification.Title))
-		t.Cell("%v", v.Specification.Description.GetOrDefault(""))
 	}
 	t.Print()
 	return nil
@@ -90,6 +91,7 @@ func retrieveApps(category string, appName string, categorySupport CategoryTypeS
 				fmt.Errorf("failed to retrieve app category: %s", httpErr.Why)
 		}
 		found.Status.Groups = res.Status.Groups
+		populateGroupApplications(found.Status.Groups)
 		categories[category] = found
 		if appName != "" {
 			foundApp := findAppInGroup(found, strings.Split(appName, ":"))
@@ -115,6 +117,9 @@ func retrieveApps(category string, appName string, categorySupport CategoryTypeS
 		}
 
 		v.Status.Groups = res.Status.Groups
+		if appName == "" {
+			populateGroupApplications(v.Status.Groups)
+		}
 		categories[key] = v
 
 		if appName != "" {
@@ -126,6 +131,18 @@ func retrieveApps(category string, appName string, categorySupport CategoryTypeS
 	}
 
 	return categories, foundApp, nil
+}
+
+func populateGroupApplications(groups []orcapi.ApplicationGroup) {
+	for i := range groups {
+		foundGroup, httpErr := orcapi.AppsRetrieveGroup.Invoke(
+			orcapi.AppCatalogRetrieveGroupRequest{Id: int64(groups[i].Metadata.Id)},
+		)
+		if httpErr.AsError() != nil {
+			continue
+		}
+		groups[i].Status.Applications = foundGroup.Status.Applications
+	}
 }
 
 func findAppInGroup(v orcapi.ApplicationCategory, nameVersion []string) *orcapi.Application {
@@ -181,23 +198,27 @@ func (c AppJobListCommand) Execute() error {
 
 func printCategories(categories map[string]orcapi.ApplicationCategory) {
 	t := termio.Table{}
-	t.AppendHeader("Title")
 	t.AppendHeader("Flavor")
+	t.AppendHeader("Title")
 	t.AppendHeader("Category")
 	t.AppendHeader("Description")
+	t.AppendHeader("Version")
 	t.SetRowSeparators(true)
 	for cat, v := range categories {
 		for _, group := range v.Status.Groups {
-			t.Cell("%v", group.Specification.Title)
-			t.Cell("%v", group.Specification.DefaultFlavor)
-			t.Cell("%v", cat)
-			t.Cell("%v", renderMarkdown(group.Specification.Description))
+			for _, app := range group.Status.Applications {
+				t.Cell("%v", app.Metadata.FlavorName.GetOrDefault(app.Metadata.NameAndVersion.Name))
+				t.Cell("%v", app.Metadata.Title)
+				t.Cell("%v", cat)
+				t.Cell("%v", renderMarkdown(app.Metadata.Description))
+				t.Cell("%v", app.Metadata.Version)
+			}
 		}
 	}
 	t.Print()
 }
 
-func searchForApp(query string) ([]orcapi.Application, error) {
+func searchForApp(query string, categorySupport CategoryTypeSupport) ([]orcapi.Application, error) {
 	shared.InitializeUCloudClient()
 	apps := make([]orcapi.Application, 0)
 	result, httpErr := orcapi.AppsSearch.Invoke(orcapi.AppCatalogSearchRequest{
@@ -207,8 +228,12 @@ func searchForApp(query string) ([]orcapi.Application, error) {
 		return nil, fmt.Errorf("failed to search for applications: %s", httpErr.Why)
 	}
 	for _, app := range result.Items {
-		// Skipping vm apps for now
-		if strings.HasPrefix(app.Metadata.NameAndVersion.Name, "vm") {
+		if categorySupport == CategoryTypeJob && strings.HasPrefix(app.Metadata.NameAndVersion.Name, "vm") {
+			// Skipping vm apps for job searches
+			continue
+		}
+		if categorySupport == CategoryTypeVM && !strings.HasPrefix(app.Metadata.NameAndVersion.Name, "vm") {
+			// Skipping non-vm apps for VM searches
 			continue
 		}
 		apps = append(apps, app)
@@ -217,7 +242,16 @@ func searchForApp(query string) ([]orcapi.Application, error) {
 }
 
 func (c AppSearchCommand) Execute() error {
-	apps, err := searchForApp(c.Query)
+	return searchAppExecute(c.Query, CategoryTypeJob)
+}
+
+func (c AppVMSearchCommand) Execute() error {
+	return searchAppExecute(c.Query, CategoryTypeVM)
+}
+
+func searchAppExecute(query string, categorySupport CategoryTypeSupport) error {
+	c := AppSearchCommand{Query: query}
+	apps, err := searchForApp(c.Query, categorySupport)
 	if err != nil {
 		return err
 	}

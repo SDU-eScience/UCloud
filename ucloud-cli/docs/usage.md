@@ -18,7 +18,7 @@ Most commands take a name or ID as positional argument, plus `--project`, `--out
 | `environment` | Manage UCloud environments (`use`, `list`, `add`, `remove`) |
 | `ssh-key` | Manage SSH keys (`list`, `add`, `get`, `remove`) |
 | `job` | Jobs: `create`, `list`, `get`, `logs`, `shell`, `open`, `extend`, `terminate`, `resume`, `rename`, `attach`, `detach`, `machine-type`, `search`, `app` |
-| `vm` | Virtual machines: `create`, `list`, `get`, `start`, `stop`, `shell`, `attach`, `detach`, `machine-type`, `remove`, `app` |
+| `vm` | Virtual machines: `create`, `list`, `get`, `start`, `stop`, `shell`, `attach`, `detach`, `machine-type`, `remove`, `image` |
 | `k8s` | Kubernetes clusters: `create`, `list`, `status`, `kubeconfig`, `scale`, `pool`, `releases`, `remove`, `recovery`, `maintenance` |
 | `connect` | Log in to UCloud |
 | `shell` | Start an interactive shell |
@@ -42,6 +42,19 @@ ucloud job shell <id>                          # shell into a job
 ucloud vm list --output json                   # VMs as JSON
 ucloud k8s kubeconfig my-cluster               # fetch kubeconfig
 ```
+
+## Shells
+
+The CLI offers interactive shells connected to UCloud:
+
+```sh
+ucloud shell <path>    # open a shell in a folder (starts a job with a terminal)
+ucloud job shell <id>   # open a shell in a running job
+ucloud vm shell <id>   # open a shell in a running virtual machine
+```
+
+To exit a shell, type `exit` or press `Ctrl+D` — just like a regular
+terminal session.
 
 ## Templates: save and reuse creation parameters
 

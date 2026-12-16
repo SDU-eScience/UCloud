@@ -43,7 +43,7 @@ type VMShellCommand struct {
 }
 
 type VMCreateCommand struct {
-	Image          string `flag:"image" usage:"Image"`
+	Image          string `flag:"image" usage:"Image name (find image names with: ucloud vm image ls)"`
 	Machine        string `flag:"machine" usage:"Machine type"`
 	SSH            bool   `flag:"ssh" usage:"Enable SSH"`
 	PublicIp       string `flag:"public-ip" usage:"Public IP"`
@@ -108,12 +108,15 @@ func vmCommandTree() *CommandNode {
 		"machine-type": commandLeaf(func() Command { return &VMMachineTypeCommand{} }),
 		"attach":       commandLeaf(func() Command { return &VMAttachCommand{} }),
 		"detach":       commandLeaf(func() Command { return &VMDetachCommand{} }),
-		"app":          vMAppCommandGroup(),
+		"image":        vMImageCommandGroup(),
 	})
 }
 
-func vMAppCommandGroup() *CommandNode {
+func vMImageCommandGroup() *CommandNode {
 	return commandGroup(map[string]*CommandNode{
+		"search": commandLeaf(func() Command {
+			return &AppVMSearchCommand{}
+		}),
 		"get": commandLeaf(func() Command {
 			return &AppVMGetCommand{}
 		}),

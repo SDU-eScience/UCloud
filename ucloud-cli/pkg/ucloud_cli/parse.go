@@ -23,7 +23,7 @@ func Parse(commands []string) (com.Command, error) {
 	tree := com.CommandTree()
 	node, ok := tree[commands[0]]
 	if !ok {
-		return nil, fmt.Errorf("unknown command %s", commands[0])
+		return nil, fmt.Errorf("unknown command '%s'", commands[0])
 	}
 
 	consumed := 1
@@ -37,7 +37,7 @@ func Parse(commands []string) (com.Command, error) {
 	}
 
 	if node.Factory == nil {
-		return nil, fmt.Errorf("missing subcommand for %s", strings.Join(commands[:consumed], " "))
+		return nil, fmt.Errorf("missing subcommand for '%s'", strings.Join(commands[:consumed], " "))
 	}
 
 	cmd := node.Factory()

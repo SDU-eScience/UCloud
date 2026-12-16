@@ -29,6 +29,7 @@ var commandDescriptions = map[string]string{
 	"update":          "Check for and install updates",
 	"version":         "Print the CLI version",
 	"vm":              "Manage virtual machines",
+	"vm image":        "Browse VM images",
 	"project":         "Manage projects",
 
 	"private-network remove":            "Remove one or more private networks",
@@ -94,7 +95,7 @@ var commandAliases = map[string]string{
 	"public-link rm":     "public-link remove",
 	"ssh-key ls":         "ssh-key list",
 	"ssh-key rm":         "ssh-key remove",
-	"vm app ls":          "vm app list",
+	"image ls":           "image list",
 	"vm rm":              "vm remove",
 }
 
