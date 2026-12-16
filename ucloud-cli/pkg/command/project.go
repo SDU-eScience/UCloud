@@ -25,13 +25,15 @@ type ProjectRenameCommand struct {
 type ProjectCreateCommand struct {
 	Name string `positional:"name" usage:"Project name" required:"true"`
 }
+type ProjectCurrentCommand struct{}
 
 var ProjectCommands = map[string]CommandFunc{
-	"list":   func() Command { return &ProjectListCommand{} },
-	"ls":     func() Command { return &ProjectListCommand{} },
-	"use":    func() Command { return &ProjectUseCommand{} },
-	"get":    func() Command { return &ProjectGetCommand{} },
-	"rename": func() Command { return &ProjectRenameCommand{} },
+	"list":    func() Command { return &ProjectListCommand{} },
+	"ls":       func() Command { return &ProjectListCommand{} },
+	"use":      func() Command { return &ProjectUseCommand{} },
+	"current":  func() Command { return &ProjectCurrentCommand{} },
+	"get":      func() Command { return &ProjectGetCommand{} },
+	"rename":    func() Command { return &ProjectRenameCommand{} },
 }
 
 func (c ProjectCreateCommand) Execute() error {
@@ -51,8 +53,22 @@ func (c ProjectCreateCommand) Execute() error {
 	return nil
 }
 
+func (c ProjectCurrentCommand) Execute() error {
+	cfg, err := shared.ReadConfig()
+	if err != nil {
+		return err
+	}
+	fmt.Println(shared.GetActiveProject(cfg))
+	return nil
+}
+
 func (c ProjectListCommand) Execute() error {
 	shared.InitializeUCloudClient()
+	cfg, err := shared.ReadConfig()
+	if err != nil {
+		return err
+	}
+	current := shared.GetActiveProject(cfg)
 	projects, err := shared.RetrieveProjects()
 	if err != nil {
 		return err
@@ -62,16 +78,23 @@ func (c ProjectListCommand) Execute() error {
 	t.AppendHeader("Id")
 	t.AppendHeader("Created")
 
-	t.Cell("%v", shared.PersonalProjectName)
+	t.Cell("%v", projectLabel(shared.PersonalProjectName, current))
 	t.Cell("%v", "-")
 	t.Cell("%v", "-")
 	for key, v := range projects {
-		t.Cell("%v", key)
+		t.Cell("%v", projectLabel(key, current))
 		t.Cell("%v", v.Id)
 		t.Cell("%v", cli.FormatTime(v.CreatedAt))
 	}
 	t.Print()
 	return nil
+}
+
+func projectLabel(name string, current string) string {
+	if name == current {
+		return fmt.Sprintf("%s (current)", name)
+	}
+	return name
 }
 
 func checkIfEnviromentExists(name string) bool {

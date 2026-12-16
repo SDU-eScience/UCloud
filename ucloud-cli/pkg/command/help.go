@@ -30,7 +30,28 @@ var commandDescriptions = map[string]string{
 	"version":         "Print the CLI version",
 	"vm":              "Manage virtual machines",
 	"vm image":        "Browse VM images",
-	"project":         "Manage projects",
+
+	"project list":     "List your projects; the current project is marked with (current)",
+	"project use":      "Switch the active project",
+	"project current":   "Print the active project",
+	"project get":       "Show a project's details and members",
+	"project rename":    "Rename a project",
+
+	"job app":          "Browse, search and inspect applications available for jobs",
+	"job create":       "Create a job (or generate a YAML template with --template)",
+	"job list":         "List jobs, newest first",
+	"job get":           "Show details of a single job",
+	"job search":       "Search your jobs by name, application or ID",
+	"job extend":       "Extend the expiry time of a running job",
+	"job logs":         "Fetch the standard output/error logs of a job",
+	"job shell":        "Open a shell inside a running job",
+	"job open":          "Open the job's web or VNC interface in a browser",
+	"job terminate":     "Terminate a job",
+	"job resume":       "Resume a suspended job",
+	"job rename":       "Rename a job",
+	"job machine-type": "List machine types available for jobs",
+
+	"public-ip get":     "Show one or more public IPs by ID (use 'ucloud public-ip list' to browse)",
 
 	"private-network remove":            "Remove one or more private networks",
 	"public-ip remove":                  "Remove one or more public IPs",
@@ -78,6 +99,8 @@ var commandAliases = map[string]string{
 	"-v":                 "version",
 	"env":                "environment",
 	"project ls":         "project list",
+	"project rm":         "project rename",
+	"job rm":             "job terminate",
 	"k8s":                "k8s-clusters",
 	"k8s rm":             "k8s remove",
 	"k8s-clusters rm":    "k8s-clusters remove",
@@ -103,6 +126,7 @@ var commandGroupNotes = map[string][]string{
 	"k8s maintenance": {
 		"Place flags after the action name, for example: ucloud k8s maintenance run dev --yes.",
 	},
+	"job app": {jobAppGroupHelp()},
 }
 
 type HelpCommand struct {

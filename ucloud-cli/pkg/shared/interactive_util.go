@@ -307,9 +307,10 @@ func JobLogs(jobId string, projectName, provider string, follow bool) error {
 	cfg := InitializeUCloudClient()
 	origin := cfg.Environments[cfg.DefaultEnvironment].URL
 	wsUrl := strings.Replace(origin, "https://", "wss://", 1)
-	wsUrl = wsUrl + "/api/jobs"
+	wsUrl = wsUrl + orcapi.JobsFollowEndpoint
 
-	ws, err := websocket.Dial(wsUrl, "", origin)
+	// The server requires the 'binary' websocket subprotocol.
+	ws, err := websocket.Dial(wsUrl, "binary", origin)
 	if err != nil {
 		return err
 	}

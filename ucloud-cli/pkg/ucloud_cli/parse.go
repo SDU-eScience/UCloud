@@ -37,7 +37,11 @@ func Parse(commands []string) (com.Command, error) {
 	}
 
 	if node.Factory == nil {
-		return nil, fmt.Errorf("missing subcommand for '%s'", strings.Join(commands[:consumed], " "))
+		return nil, fmt.Errorf(
+			"missing subcommand for '%s'. Run 'ucloud help %s' to see the available subcommands",
+			strings.Join(commands[:consumed], " "),
+			strings.Join(commands[:consumed], " "),
+		)
 	}
 
 	cmd := node.Factory()

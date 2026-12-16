@@ -34,6 +34,10 @@ func JobAppCommandGroup() *CommandNode {
 	})
 }
 
+func jobAppGroupHelp() string {
+	return "Find applications with 'search', inspect parameters and versions with 'get', or browse all with 'list'."
+}
+
 type JobGetCommand struct {
 	JobID  string `positional:"job-id" usage:"Job ID" required:"true"`
 	Output string `flag:"output" usage:"Output format: table or json"`
@@ -49,7 +53,7 @@ type JobCreateCommand struct {
 	App        string            `flag:"app" usage:"Application name (use name:version to pin a version). Find application names with: ucloud job app ls"`
 	Machine    string            `flag:"machine" usage:"Machine type"`
 	Name       string            `flag:"name" usage:"Job name"`
-	Duration   string            `flag:"duration" usage:"Duration eg. 1h30m"`
+	Duration   string            `flag:"duration" usage:"Job expiry time, using h/m/s units, e.g. 1h, 90m or 1h30m (defaults to 1h)"`
 	SSH        bool              `flag:"ssh" usage:"Use SSH"`
 	Folder     string            `flag:"folder" usage:"Folder path to mount, e.g. /19/mysubdrive/"`
 	PublicLink string            `flag:"public-link" usage:"Public link"`
@@ -78,7 +82,7 @@ type JobSearchCommand struct {
 
 type JobExtendCommand struct {
 	JobID    string `positional:"job-id" usage:"Job ID" required:"true"`
-	Duration string `positional:"duration" usage:"Using duration string eg. 1h30m" required:"true"`
+	Duration string `positional:"duration" usage:"Time to add to the job, using h/m/s units, e.g. 1h, 90m or 1h30m" required:"true"`
 }
 
 type JobResumeCommand struct {
@@ -90,7 +94,7 @@ type JobTerminateCommand struct {
 }
 
 type JobLogsCommand struct {
-	JobID    string `positional:"job-id" usage:"Job ID"`
+	JobID    string `positional:"job-id" usage:"Job ID" required:"true"`
 	Project  string `flag:"project" usage:"Project to search jobs in"`
 	Provider string `flag:"provider" usage:"Provider"`
 	Follow   bool   `flag:"follow" usage:"Follow logs"`
@@ -138,6 +142,7 @@ func jobCommandTree() *CommandNode {
 		"get":          commandLeaf(func() Command { return &JobGetCommand{} }),
 		"create":       commandLeaf(func() Command { return &JobCreateCommand{} }),
 		"terminate":    commandLeaf(func() Command { return &JobTerminateCommand{} }),
+		"rm":           commandLeaf(func() Command { return &JobTerminateCommand{} }),
 		"resume":       commandLeaf(func() Command { return &JobResumeCommand{} }),
 		"attach":       commandLeaf(func() Command { return &JobAttachCommand{} }),
 		"detach":       commandLeaf(func() Command { return &JobDetachCommand{} }),
@@ -184,27 +189,44 @@ func printJobs(jobsMap map[string][]orcapi.Job) error {
 	t.AppendHeader("Status")
 	t.AppendHeader("Owner")
 	t.AppendHeader("SubmissionTime")
+	t.AppendHeader("ExpiresAt")
+
+	// Flatten to a stable, sorted list (newest first) instead of map
+	// iteration order.
+	jobs := make([]orcapi.Job, 0)
+	for _, jobMap := range jobsMap {
+		jobs = append(jobs, jobMap...)
+	}
+	sort.SliceStable(jobs, func(i, j int) bool {
+		return jobs[i].CreatedAt.Time().After(jobs[j].CreatedAt.Time())
+	})
 
 	providerLabels := make(map[string]string)
-	for _, jobMap := range jobsMap {
-		for _, job := range jobMap {
-			providerId := job.Specification.Product.Provider
-			label, ok := providerLabels[providerId]
-			if !ok {
-				label = k8sStatusProviderLabel(providerId)
-				providerLabels[providerId] = label
-			}
-			t.Cell("%v", job.Id)
-			t.Cell("%v", label)
-			t.Cell("%v", job.Specification.Application.Name)
-			t.Cell("%v", job.Specification.Name)
-			t.Cell("%v", jobStatusLabel(job.Status.State))
-			t.Cell("%v", job.Owner.Project.GetOrDefault(""))
-			t.Cell("%v", cli.FormatTime(job.CreatedAt))
+	for _, job := range jobs {
+		providerId := job.Specification.Product.Provider
+		label, ok := providerLabels[providerId]
+		if !ok {
+			label = k8sStatusProviderLabel(providerId)
+			providerLabels[providerId] = label
 		}
+		t.Cell("%v", job.Id)
+		t.Cell("%v", label)
+		t.Cell("%v", job.Specification.Application.Name)
+		t.Cell("%v", job.Specification.Name)
+		t.Cell("%v", jobStatusLabel(job.Status.State))
+		t.Cell("%v", job.Owner.Project.GetOrDefault(""))
+		t.Cell("%v", cli.FormatTime(job.CreatedAt))
+		t.Cell("%v", jobExpiresAt(job))
 	}
 	t.Print()
 	return nil
+}
+
+func jobExpiresAt(job orcapi.Job) string {
+	if job.Status.ExpiresAt.Present {
+		return cli.FormatTime(job.Status.ExpiresAt.Value)
+	}
+	return "-"
 }
 
 func jobStatusLabel(state orcapi.JobState) string {
@@ -364,6 +386,7 @@ func printJobDetails(job orcapi.Job) error {
 	frame.AppendField("Status", jobStatusLabel(job.Status.State))
 	frame.AppendField("Project", project)
 	frame.AppendField("Created at", cli.FormatTime(job.CreatedAt))
+	frame.AppendField("Expires at", jobExpiresAt(job))
 	frame.Print()
 	return nil
 }
@@ -681,6 +704,8 @@ func createApp(job *JobCreateCommand, app *orcapi.Application, extraResources ..
 			return err
 		}
 		spec.TimeAllocation = util.OptValue(*duration)
+	} else {
+		spec.TimeAllocation = util.OptValue(orcapi.SimpleDuration{Hours: 1})
 	}
 	if job.Folder != "" {
 		file := orcapi.AppParameterValue{
