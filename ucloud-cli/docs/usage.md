@@ -2,12 +2,6 @@
 
 Command line client for UCloud. Run `ucloud help` at any time.
 
-## Install
-
-```sh
-curl -fsSL 'https://cloud.sdu.dk/cli/install.sh' | bash
-```
-
 ## Usage
 
 ```sh
@@ -43,8 +37,43 @@ Most commands take a name or ID as positional argument, plus `--project`, `--out
 ucloud connect                                # log in
 ucloud project use my-project                   # work in a project
 ucloud job list                                # list your jobs
-ucloud job create --application 'ubuntu:22'    # start a job
+ucloud job create --app 'ubuntu:22'            # start a job
 ucloud job shell <id>                          # shell into a job
 ucloud vm list --output json                   # VMs as JSON
 ucloud k8s kubeconfig my-cluster               # fetch kubeconfig
 ```
+
+## Templates: save and reuse creation parameters
+
+Instead of passing every parameter on the command line, you can generate a YAML
+template with all creation parameters, edit it, and later create jobs or VMs
+from it. This is convenient for repeated or complex setups.
+
+1. Generate a template instead of creating right away with `--template`. By
+   default it is written to `job-template.yaml` (jobs) or `vm-template.yaml`
+   (VMs); use `--save <path>` to choose another location, `--stdout` to print
+   it instead of writing a file, and `--force` to overwrite an existing file.
+
+   ```sh
+   ucloud job create --app 'ubuntu:22' --template          # writes job-template.yaml
+   ucloud job create --app 'ubuntu:22' --template --save my-job.yaml
+   ucloud vm create --image 'ubuntu:22' --template          # writes vm-template.yaml
+   ucloud vm create --image 'ubuntu:22' --template --stdout # print, don't write
+   ```
+
+   Any parameters you pass alongside `--template` (machine type, hours,
+   parameters, networks, etc.) are captured in the template.
+
+2. Edit the template file to tune values to your liking.
+
+3. Create from the template later with `--file`:
+
+   ```sh
+   ucloud job create --file my-job.yaml          # create a job from the template
+   ucloud vm create --file vm-template.yaml      # create a VM from the template
+   ucloud job create --file -                    # read the template from stdin
+   ```
+
+When using `--file`, most other creation flags are not needed (and several are
+not allowed); `--project`, `--output`, and similar non-creation flags still
+work.
