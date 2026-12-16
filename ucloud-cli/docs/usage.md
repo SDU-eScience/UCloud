@@ -39,7 +39,7 @@ ucloud project use my-project                   # work in a project
 ucloud job list                                # list your jobs
 ucloud job create --app 'ubuntu:22'            # start a job
 ucloud job shell <id>                          # shell into a job
-ucloud vm list --output json                   # VMs as JSON
+ucloud vm list                                 # list your vms
 ucloud k8s kubeconfig my-cluster               # fetch kubeconfig
 ```
 
