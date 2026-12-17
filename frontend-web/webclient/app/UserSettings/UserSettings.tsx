@@ -1,7 +1,6 @@
 import {Client} from "@/Authentication/HttpClientInstance";
 import {statusStore, usePage} from "@/Navigation/Redux";
 import * as React from "react";
-import {useDispatch} from "react-redux";
 import {ChangePassword} from "@/UserSettings/ChangePassword";
 import {Sessions} from "@/UserSettings/Sessions";
 import {TwoFactorSetup} from "./TwoFactorSetup";
@@ -16,19 +15,19 @@ import {ChangeFeatureSettings} from "./ChangeFeatureSettings";
 import {SidebarTabId} from "@/ui-components/SidebarComponents";
 import {SettingsNavSection, SettingsPage} from "@/ui-components/SettingsComponents";
 import {addDecimalSeparatorListener, removeDecimalSeparatorListener} from "@/Utilities/NumberFormatting";
+import { useForcedRender } from "@/Utilities/ReactUtilities";
 
 function UserSettings(): React.ReactNode {
 
     usePage("User Settings", SidebarTabId.NONE);
 
     const headerLoading = React.useSyncExternalStore(s => statusStore.subscribe(s), () => statusStore.loading);
-    const dispatch = useDispatch();
 
     const setHeaderLoading = React.useCallback((loading: boolean) => {
         statusStore.setStatusLoading(loading);
-    }, [dispatch]);
+    }, []);
 
-    const [, forceRender] = React.useReducer(x => x + 1, 0);
+    const forceRender = useForcedRender();
 
     React.useEffect(() => {
         const key = "user-settings-page";

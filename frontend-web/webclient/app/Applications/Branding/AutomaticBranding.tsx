@@ -1,53 +1,36 @@
-import * as React from "react";
-import {useCloudAPI} from "@/Authentication/DataHook";
-import {brandingApi, BrandingResponse, BrandingLoginPageType} from "@/UCloud/BrandingApi";
-import {useDispatch} from "react-redux";
-import {createSlice, PayloadAction} from "@reduxjs/toolkit";
+import {callAPI} from "@/Authentication/DataHook";
+import {brandingApi, BrandingLoginPageType, BrandingResponse} from "@/UCloud/BrandingApi";
+import {ExternalStoreBase} from "@/Utilities/ExternalStore";
+import {useSyncExternalStore} from "react";
 
-export const AutomaticBranding: React.FunctionComponent = () => {
-    const [branding, fetchBranding] = useCloudAPI<BrandingResponse>(
-        brandingApi.retrieve(),
-        {
-            deploymentName: "",
-            loginPage: {type: BrandingLoginPageType.DEIC, primaryLogoUrl: "", secondaryLogoUrls: []},
-        },
-    );
+const brandingStore = new class extends ExternalStoreBase {
+    branding: BrandingResponse = {
+        deploymentName: "",
+        loginPage: {
+            primaryLogoUrl: "",
+            secondaryLogoUrls: [],
+            type: BrandingLoginPageType.DEIC
+        }
+    };
 
-    React.useEffect(() => {
-        const intervalId = setInterval(() => {
-            fetchBranding(brandingApi.retrieve());
+    constructor() {
+        super();
+        setInterval(() => {
+            this.fetchBranding();
         }, 1000 * 60 * 60);
-        return () => {
-            clearInterval(intervalId);
-        };
-    }, []);
-    const dispatch = useDispatch();
+        this.fetchBranding();
+    }
 
-    React.useEffect(() => {
-        dispatch(addBranding(branding.data));
-    }, [branding.data]);
+    async fetchBranding() {
+        this.setBranding(await callAPI(brandingApi.retrieve()));
+    }
 
-    return null;
+    setBranding(branding: BrandingResponse) {
+        this.branding = branding;
+        this.emitChange();
+    }
 };
 
-export function initBranding(): BrandingResponse {
-    return {
-        deploymentName: "",
-        loginPage: {type: BrandingLoginPageType.DEIC, primaryLogoUrl: "", secondaryLogoUrls: []},
-    };
+export function useBranding(): BrandingResponse {
+    return useSyncExternalStore(s => brandingStore.subscribe(s), () => brandingStore.branding);
 }
-
-const brandingSlice = createSlice({
-    name: "branding",
-    initialState: initBranding(),
-    reducers: {
-        addBranding(state, action: PayloadAction<BrandingResponse>) {
-            for (const key of Object.keys(action.payload)) {
-                state[key] = action.payload[key];
-            }
-        }
-    }
-})
-
-export const {addBranding} = brandingSlice.actions;
-export const brandingReducer = brandingSlice.reducer;

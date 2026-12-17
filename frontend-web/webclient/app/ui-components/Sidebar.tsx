@@ -72,7 +72,6 @@ import {Command, CommandPalette, CommandScope, staticProvider, useProvideCommand
 import {NavigateFunction, useNavigate} from "react-router-dom";
 import {dispatchSetProjectAction} from "@/Project/ReduxState";
 import {Dispatch} from "redux";
-import {AutomaticBranding} from "@/Applications/Branding/AutomaticBranding";
 import {BrandingResponse} from "@/UCloud/BrandingApi";
 import {Feature, hasFeature} from "@/Features";
 import {useBackendFeatures} from "@/Features/backend";
@@ -80,6 +79,7 @@ import {useInferenceThreads} from "@/Inference/ThreadStore";
 import {avatarStore, useUserAvatar} from "@/UserSettings/Redux";
 import {statusStore} from "@/Navigation/Redux";
 import {sidebarStore, useSidebarAppFavorites} from "@/Applications/Redux/Reducer";
+import {useBranding} from "@/Applications/Branding/AutomaticBranding";
 
 const SecondarySidebarClass = injectStyle("secondary-sidebar", k => `
     ${k} {
@@ -502,7 +502,7 @@ export function Sidebar(): React.ReactNode {
 
 
     const tab = React.useSyncExternalStore(s => statusStore.subscribe(s), () => statusStore.tab);
-    const branding = useSelector((it: ReduxObject) => it.branding);
+    const branding = useBranding();
 
     React.useEffect(() => {
         if (Client.isLoggedIn) {
@@ -587,7 +587,6 @@ export function Sidebar(): React.ReactNode {
                     {/* (Typically) invisible elements here to run various background tasks */}
                     <AutomaticGiftClaim />
                     <VersionManager />
-                    <AutomaticBranding />
                 </>
 
                 <Flex flexDirection={"column"} gap={"18px"} alignItems={"center"}>

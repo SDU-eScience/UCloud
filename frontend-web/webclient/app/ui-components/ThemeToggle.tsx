@@ -1,5 +1,4 @@
 import * as React from "react";
-import {useDispatch} from "react-redux";
 import {isLightThemeStored} from "@/UtilityFunctions";
 import {toggleTheme} from "./theme";
 import Icon from "./Icon";

@@ -18,7 +18,7 @@ import Error from "./Error";
 import Input from "./Input";
 import {SidebarDialog} from "./Sidebar";
 import {sendFailureNotification, sendSuccessNotification} from "@/Notifications";
-import {useSelector} from "react-redux";
+import {useBranding} from "@/Applications/Branding/AutomaticBranding";
 
 type SystemStatus = "Decomissioned" | "Operational" | "Degraded" | "Down";
 
@@ -32,7 +32,7 @@ export default function Support({dialog, setOpenDialog}: SidebarDialog): React.R
     const [loading, invokeCommand] = useCloudCommand();
     const [statusUCloud, setUCloudStatus] = useState<SystemStatus | "">("");
     const [sizes, setSizes] = React.useState({ width: "", left: "", bottom: "" });
-    const branding = useSelector((it: ReduxObject) => it.branding);
+    const branding = useBranding();
 
     async function onSubmit(event: React.SubmitEvent): Promise<void> {
         event.preventDefault();

@@ -6,7 +6,6 @@ import {terminalReducer} from "@/Terminal/State";
 import {hookStoreReducer} from "@/Utilities/ReduxHooks";
 import {EnhancedStore, PayloadAction, ReducersMapObject, configureStore} from "@reduxjs/toolkit";
 import {noopCall} from "@/Authentication/DataHook";
-import {brandingReducer} from "@/Applications/Branding/AutomaticBranding";
 import {avatarStore} from "@/UserSettings/Redux";
 import {statusStore} from "@/Navigation/Redux";
 import {sidebarStore} from "@/Applications/Redux/Reducer";
@@ -40,7 +39,6 @@ function confStore(
 export const store = confStore(initObject(), {
     hookStore: hookStoreReducer,
     terminal: terminalReducer,
-    branding: brandingReducer,
     project: ProjectRedux.reducer,
 });
 

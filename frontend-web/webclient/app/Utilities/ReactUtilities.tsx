@@ -2,7 +2,7 @@ import * as React from "react";
 import {useCallback, useState, useEffect, useRef, useMemo, DependencyList} from "react";
 
 export function useForcedRender(): () => void {
-    const [generation, setGeneration] = useState(0);
+    const [, setGeneration] = useState(0);
     return useCallback(() => setGeneration(prev => prev + 1), []);
 }
 
@@ -75,4 +75,3 @@ export function useCallbackWithLogging<T extends (...args: any[]) => any>(callba
 
     return useCallback(callback, dependencies);
 }
-
